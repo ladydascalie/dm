@@ -872,3 +872,21 @@ func TestPopPaneBuildsAWindowWhenTheWorkspaceHasNone(t *testing.T) {
 		t.Fatal("a second pop accepted a pane that is no longer on the shelf")
 	}
 }
+
+// TestShelvedPaneAcceptsAWrite pins that the control plane can still type into
+// a shelf pane: it left the tree, not the session.
+func TestShelvedPaneAcceptsAWrite(t *testing.T) {
+	t.Parallel()
+	s, cl, conn, _, _, c := shelfServer(t, "rpcshelfwrite")
+	rpcCall(t, s, cl, conn, wire.Msg{Type: "req", Action: "shelve-pane", Target: c, ID: 1})
+	spy := spyPane(t, s, c)
+
+	m := rpcCall(t, s, cl, conn, wire.Msg{Type: "req", Action: "write-to", Target: c, Msg: "echo sin", Enter: true, ID: 2})
+	if got := replyPane(t, "write-to", m); got != c {
+		t.Fatalf("write-to reply = %q, want %q", got, c)
+	}
+	got := readSpy(t, spy)
+	if got.Msg != "echo sin" || !got.Enter {
+		t.Fatalf("pane received %+v", got)
+	}
+}

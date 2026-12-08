@@ -231,7 +231,9 @@ type writeOpts struct {
 func (s *server) writeTo(id, text string, o writeOpts) error {
 	s.mu.Lock()
 	pc := s.panes[id]
-	known := s.paneInTreeLocked(id)
+	// A shelf pane lives outside every tree but keeps its shell running, so a
+	// script may still type into it. Watch, read and wait already accept one.
+	known := s.paneInTreeLocked(id) || s.st.Shelved(id)
 	s.mu.Unlock()
 	if !known {
 		return fmt.Errorf("no pane %q", id)
