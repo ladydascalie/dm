@@ -5,6 +5,7 @@ package cli
 // -p opens the model, so it is the one switch that demands a key.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,7 +72,12 @@ func skill(t *testing.T, work, name, desc string, hidden bool) {
 // TestSinHeadlessFlags proves each report switch leaves 0 and prints its
 // section, so a pipe or a script can read one without the screen.
 func TestSinHeadlessFlags(t *testing.T) {
-	work, _ := sinWork(t)
+	work, sinDir := sinWork(t)
+	// shippedRow is how a presence row reads: label, path, verdict.
+	shipped := filepath.Join(sinDir, "tools")
+	shippedRow := func(state string) string {
+		return fmt.Sprintf("%-8s %-40s %s", "shipped", shipped, state)
+	}
 
 	tests := []struct {
 		name string
@@ -81,7 +87,12 @@ func TestSinHeadlessFlags(t *testing.T) {
 		{
 			name: "config prints the settings and the paths",
 			args: []string{"sin", "--config"},
-			want: []string{"model    ", "budget   ", "dir      ", "config   ", "state    ", "absent"},
+			want: []string{
+				"model    ", "budget   ", "dir      ", "config   ", "state    ", "absent",
+				// The shipped set is named on its own row, under state, and it
+				// reads absent until a registry build installs the kit.
+				shippedRow("absent"),
+			},
 		},
 		{
 			name: "prompt prints the parts and both prompts",
@@ -96,7 +107,12 @@ func TestSinHeadlessFlags(t *testing.T) {
 		{
 			name: "tools prints the registry",
 			args: []string{"sin", "--tools"},
-			want: []string{"bash       builtin", "read       builtin", "skill      builtin", "ask        builtin"},
+			want: []string{
+				"bash       builtin", "read       builtin", "skill      builtin", "ask        builtin",
+				// The five embedded wrappers were installed into state before
+				// discovery, so the report lists them by their shipped name.
+				"ved-edit   sin-tool-ved-edit",
+			},
 		},
 		{
 			name: "skills print the discovery",
@@ -141,5 +157,28 @@ func TestSinOneShotNeedsAKey(t *testing.T) {
 	})
 	if out != "" {
 		t.Fatalf("dm sin -p printed %q with no key, want nothing", out)
+	}
+}
+
+// TestSinConfigAfterInstall pins the other half of the shipped row: once a
+// registry build has materialized the kit under state, --config says present.
+// The two runs share one temp state, so nothing here reads the real one.
+func TestSinConfigAfterInstall(t *testing.T) {
+	_, sinDir := sinWork(t)
+	shipped := filepath.Join(sinDir, "tools")
+	shippedRow := fmt.Sprintf("%-8s %-40s %s", "shipped", shipped, "present")
+
+	testutil.CaptureStdout(t, func() {
+		if err := Run([]string{"sin", "--tools"}); err != nil {
+			t.Fatalf("dm sin --tools: %v", err)
+		}
+	})
+	out := testutil.CaptureStdout(t, func() {
+		if err := Run([]string{"sin", "--config"}); err != nil {
+			t.Fatalf("dm sin --config: %v", err)
+		}
+	})
+	if want := shippedRow; !strings.Contains(out, want) {
+		t.Errorf("missing %q:\n%s", want, out)
 	}
 }
