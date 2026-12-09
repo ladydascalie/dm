@@ -69,7 +69,7 @@ func DialMCPHTTP(ctx context.Context, s MCPServer) (MCPClient, error) {
 	}
 	timeout := resolved.Timeout
 	if timeout <= 0 {
-		timeout = mcpTimeout
+		timeout = defaultMCPTimeout
 	}
 	c := &mcpHTTP{
 		name:    resolved.Name,

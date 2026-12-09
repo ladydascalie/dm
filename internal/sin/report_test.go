@@ -159,6 +159,9 @@ func TestReports(t *testing.T) {
 // does, and discovery must then find all five. Before the build, the shipped
 // row in --config reads absent, so the operator can see the install happen.
 func TestReportShippedTools(t *testing.T) {
+	// The MCP file is the machine's own state; this build pins the shipped
+	// wrappers, so it reads a file that is not there.
+	t.Setenv(MCPConfigEnv, filepath.Join(t.TempDir(), "mcp.kdl"))
 	home := t.TempDir()
 	cfg := Config{
 		Model:     "test/model",

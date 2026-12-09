@@ -84,8 +84,8 @@ type Options struct {
 	// Env is what external tools are discovered from. Nil means the process
 	// environment, so a test can say "none".
 	Env func(string) string
-	// MCP overrides the MCP selection the tool surface connects. Nil reads
-	// pi's mcp.json and sin's mcp.kdl.
+	// MCP overrides the MCP definition the tool surface connects. Nil reads
+	// sin's mcp.kdl.
 	MCP *MCPConfig
 }
 

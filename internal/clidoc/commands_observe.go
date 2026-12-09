@@ -16,7 +16,7 @@ var observeCommands = []cliCommand{
 			{"config", "", "print the model, the budget, the dir and each path, present or absent"},
 			{"tools", "", "list every registered tool and its origin"},
 			{"skills", "", "list every discovered skill as advertised or hidden"},
-			{"mcp", "", "list pi's MCP servers and the tools sin selects, secrets redacted"},
+			{"mcp", "", "list sin's MCP servers and the tools each declares, secrets redacted"},
 			{"mcp-call", "", "connect one server, call one tool and print its text; no model and no key"},
 		},
 		example: `dm sin -p 'what changed today?'`,
