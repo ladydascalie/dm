@@ -200,3 +200,149 @@ func TestReportShippedTools(t *testing.T) {
 		t.Errorf("shipped dir: %v", err)
 	}
 }
+
+// reportConfig is the --config output for one runtime setting, with a PATH the
+// test owns.
+func reportConfig(t *testing.T, runtime string) string {
+	t.Helper()
+	var b bytes.Buffer
+	ReportConfig(&b, Config{
+		Model:   "test/model",
+		Budget:  32000,
+		Runtime: runtime,
+		Dir:     t.TempDir(),
+		State:   t.TempDir(),
+	})
+	return b.String()
+}
+
+// rowRuntime reads the interpreter the runtime row names.
+func rowRuntime(t *testing.T, out string) string {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(line, "runtime  ") {
+			continue
+		}
+		rest := strings.TrimPrefix(line, "runtime  ")
+		rest = strings.TrimPrefix(rest, "auto: ")
+		if i := strings.Index(rest, " "); i >= 0 {
+			return rest[:i]
+		}
+		return rest
+	}
+	t.Fatalf("no runtime row:\n%s", out)
+	return ""
+}
+
+// toolDefault reads the interpreter the run tool's description names as its
+// default.
+func toolDefault(t *testing.T, desc string) string {
+	t.Helper()
+	const marker = "defaults to "
+	i := strings.LastIndex(desc, marker)
+	if i < 0 {
+		t.Fatalf("description names no default: %s", desc)
+	}
+	rest := desc[i+len(marker):]
+	if j := strings.IndexAny(rest, ".,; "); j >= 0 {
+		rest = rest[:j]
+	}
+	return rest
+}
+
+// TestReportRuntimeRow pins the three answers --config gives for the batch
+// door: the probe found one, the config named one, and nothing resolved. Each
+// case owns the PATH, so the test never reads the machine's interpreters.
+func TestReportRuntimeRow(t *testing.T) {
+	withPython := t.TempDir()
+	fakeInterpreter(t, withPython, "python3", "")
+	none := t.TempDir()
+
+	tests := []struct {
+		name    string
+		path    string
+		runtime string
+		want    string
+	}{
+		{"the probe finds python3", withPython, RuntimeAuto, "runtime  auto: python3 (" + filepath.Join(withPython, "python3") + ")"},
+		{"the config names python3", withPython, "python3", "runtime  python3 (" + filepath.Join(withPython, "python3") + ")"},
+		{"nothing resolves", none, RuntimeAuto, "runtime  auto: none"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PATH", tc.path)
+			out := reportConfig(t, tc.runtime)
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("missing %q:\n%s", tc.want, out)
+			}
+			// The row sits with the settings: after the turn cap, before dir.
+			capAt := strings.Index(out, "turn cap ")
+			runAt := strings.Index(out, "runtime  ")
+			dirAt := strings.Index(out, "dir      ")
+			if capAt < 0 || runAt < 0 || dirAt < 0 || !(capAt < runAt && runAt < dirAt) {
+				t.Errorf("runtime row is not after the turn cap and before dir:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestRunToolNamesDefault pins the description the model reads: one clause,
+// naming the interpreter a call with no language gets. It never lists the probe
+// order.
+func TestRunToolNamesDefault(t *testing.T) {
+	dir := t.TempDir()
+	fakeInterpreter(t, dir, "python3", "")
+	t.Setenv("PATH", dir)
+
+	r := newRegistry(toolsConfig{root: t.TempDir(), runtime: RuntimeAuto})
+	decl, ok := r.fns["run"]
+	if !ok {
+		t.Fatal("the run tool is not registered")
+	}
+	desc := decl.decl.Function.Description
+	if got := toolDefault(t, desc); got != "python3" {
+		t.Errorf("tool default = %q, want python3: %s", got, desc)
+	}
+	for _, not := range []string{"lua", "node, deno", "probe"} {
+		if strings.Contains(desc, not) {
+			t.Errorf("description lists %q: %s", not, desc)
+		}
+	}
+	props, _ := decl.decl.Function.Parameters["properties"].(map[string]any)
+	lang, _ := props["language"].(map[string]any)
+	if got, _ := lang["description"].(string); !strings.Contains(got, "Defaults to python3.") {
+		t.Errorf("language description = %q, want the default named", got)
+	}
+}
+
+// TestRowAndToolNameOneRuntime holds the seam the plan asks for: for one config
+// the row the operator reads and the default the model reads name the same
+// interpreter, because both resolve through the same function.
+func TestRowAndToolNameOneRuntime(t *testing.T) {
+	dir := t.TempDir()
+	fakeInterpreter(t, dir, "python3", "")
+	fakeInterpreter(t, dir, "lua", "")
+	t.Setenv("PATH", dir)
+
+	tests := []struct {
+		runtime string
+		want    string
+	}{
+		{RuntimeAuto, "python3"},
+		{"lua", "lua"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.runtime, func(t *testing.T) {
+			row := rowRuntime(t, reportConfig(t, tc.runtime))
+			r := newRegistry(toolsConfig{root: t.TempDir(), runtime: tc.runtime})
+			decl := r.fns["run"]
+			tool := toolDefault(t, decl.decl.Function.Description)
+			if row != tool {
+				t.Fatalf("row names %q, tool names %q for runtime %q", row, tool, tc.runtime)
+			}
+			if row != tc.want {
+				t.Fatalf("both name %q, want %q", row, tc.want)
+			}
+		})
+	}
+}
