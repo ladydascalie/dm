@@ -1,8 +1,10 @@
 package sin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,6 +48,9 @@ type registry struct {
 	mcpClients map[string]MCPClient
 	mcpCtx     context.Context
 	mcpCancel  context.CancelFunc
+	// code is the session's script bridge. Nil when the host owns no pane, so
+	// a script has nowhere to live.
+	code *CodeBridge
 	// mcpFailed names every server that did not connect, so a search can say
 	// which server it could not offer.
 	mcpFailed []string
@@ -80,6 +85,9 @@ type toolsConfig struct {
 	loaded []string
 	// log is the session to record a load to. Nil records nothing.
 	log *Session
+	// stateDir is sin's state root. Its code directory holds the script
+	// bridge, so the bridge is regenerable and never a config path.
+	stateDir string
 }
 
 func newRegistry(c toolsConfig) *registry {
@@ -145,8 +153,18 @@ func newRegistry(c toolsConfig) *registry {
 	}, "command"), r.bash)
 
 	r.addRun()
-
 	r.addToolSearch()
+
+	// The script bridge is one program per session, materialized at the build
+	// and started on the first script. A host with no pane has none.
+	if bridge, err := NewCodeBridge(c.sh, c.log, c.stateDir); err == nil {
+		r.code = bridge
+	} else {
+		r.notes = append(r.notes, err.Error())
+	}
+	if r.code != nil {
+		r.code.OnToolCall(r.callTool)
+	}
 
 	if len(r.skills) > 0 {
 		r.add("skill", "Load a skill's full instructions by name.", object(map[string]any{
@@ -236,23 +254,34 @@ func (r *registry) list() []Tool {
 	return out
 }
 
-func (r *registry) run(ctx context.Context, name, rawArgs string) string {
+// callTool is the one execution path every door shares: the model's call, a
+// script's tools.<name>, and any later door. Hidden is refused here, so no door
+// reaches it.
+func (r *registry) callTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	spec, ok := r.fns[name]
 	if !ok {
-		return fmt.Sprintf("error: no tool named %q", name)
+		return "", fmt.Errorf("no tool named %q", name)
 	}
-	// Hidden is the one exposure with no door: not the model, not a script,
-	// not a debug call. The refusal names the tool so a reader knows why.
 	if spec.exposure == ExposureHidden {
-		return fmt.Sprintf("error: tool %q is hidden: no door reaches it", name)
+		return "", fmt.Errorf("tool %q is hidden: no door reaches it", name)
 	}
-	if strings.TrimSpace(rawArgs) == "" {
-		rawArgs = "{}"
+	if len(bytes.TrimSpace(args)) == 0 {
+		args = json.RawMessage("{}")
 	}
-	if !json.Valid([]byte(rawArgs)) {
-		return "error: arguments are not valid JSON"
+	if !json.Valid(args) {
+		return "", errors.New("arguments are not valid JSON")
 	}
-	return spec.run(ctx, json.RawMessage(rawArgs))
+	return spec.run(ctx, args), nil
+}
+
+// run is callTool with the model's error shape: a result's text, and a refusal
+// as a readable "error: ..." the model can act on.
+func (r *registry) run(ctx context.Context, name, rawArgs string) string {
+	out, err := r.callTool(ctx, name, json.RawMessage(rawArgs))
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return out
 }
 
 func (r *registry) read(_ context.Context, raw json.RawMessage) string {

@@ -175,11 +175,32 @@ func (r *dmRunner) write(ctx context.Context, line string) error {
 }
 
 func (r *dmRunner) interrupt() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = r.Interrupt(context.Background())
+}
+
+// Pane is the session's pane id, made on first use. The id it adopts came from
+// the log, so a restarted sin finds the shell it left behind.
+func (r *dmRunner) Pane(ctx context.Context) (string, error) {
+	if err := r.ensure(ctx); err != nil {
+		return "", err
+	}
+	return r.pane, nil
+}
+
+// Write sends one line, with its Enter, into the pane and does not wait. The
+// line runs in the pane's shell: the caller sends a script path, not a script.
+func (r *dmRunner) Write(ctx context.Context, line string) error {
+	return r.write(ctx, line)
+}
+
+// Interrupt sends ctrl-c into the pane.
+func (r *dmRunner) Interrupt(ctx context.Context) error {
+	writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	// keys is a byte slice on the wire, so ctrl-c goes as base64.
 	action := `{"action":"keys","target":` + jsonString(r.pane) + `,"keys":"` + base64.StdEncoding.EncodeToString([]byte{3}) + `"}`
-	_, _ = r.execAction(ctx, action)
+	_, err := r.execAction(writeCtx, action)
+	return err
 }
 
 func (r *dmRunner) alive(id string) bool {

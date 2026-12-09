@@ -141,6 +141,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		mcpNote:  mcpNote,
 		log:      log,
 		loaded:   loadedTools(log),
+		stateDir: cfg.State,
 	})
 	env := o.Env
 	if env == nil {

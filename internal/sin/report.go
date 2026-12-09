@@ -161,6 +161,7 @@ func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
 		toolsDir: toolsDir,
 		mcp:      mcp,
 		mcpNote:  mcpNote,
+		stateDir: cfg.State,
 		// The same runtime a live agent passes, so the run tool described by
 		// the listing names the default the config row names.
 		runtime: cfg.Runtime,
