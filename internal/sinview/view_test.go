@@ -106,6 +106,27 @@ func TestEnterSendsTheWholeLinePastTheRow(t *testing.T) {
 	}
 }
 
+// TestEnterSendsBothLines pins the newline as content: a two-line prompt sends
+// both lines to the model, and the trim takes the edges only.
+func TestEnterSendsBothLines(t *testing.T) {
+	m := newModel("main")
+	fake := &fakeChat{}
+	m.agent = fake
+	line := "one\ntwo\n"
+	m.setInput(line, len([]rune(line)))
+	cmds := m.key(tui.Key{Name: "enter"})
+	if len(cmds) != 1 || cmds[0].Read == nil {
+		t.Fatalf("enter asked for %+v, want one read", cmds)
+	}
+	m.apply(cmds[0].Read())
+	if got, want := fake.input, "one\ntwo"; got != want {
+		t.Fatalf("the loop saw %q, want %q", got, want)
+	}
+	if got := m.hist[len(m.hist)-1]; got != "one\ntwo" {
+		t.Errorf("the sent line is not in history: %q", got)
+	}
+}
+
 // TestEscAbortsTheTurn pins the abort path: esc cancels the turn in flight and
 // the notice names the cancellation, not a failure.
 func TestEscAbortsTheTurn(t *testing.T) {
@@ -319,6 +340,8 @@ func TestCtrlWDeletesTheWordBeforeTheCaret(t *testing.T) {
 		{"a line of only spaces", "   ", 3, "", 0},
 		{"a wide rune before the caret", "ab \u540d\u524d", 5, "ab ", 3},
 		{"an ideographic space", "ab\u3000cd", 4, "ab\u3000d", 3},
+		{"across a newline", "one\ntwo", 4, "two", 0},
+		{"stops at a newline", "one\ntwo", 7, "one\n", 4},
 	}
 	for _, c := range cases {
 		m := newModel("main")

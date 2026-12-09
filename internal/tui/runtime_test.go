@@ -37,10 +37,11 @@ func TestKeyDecode(t *testing.T) {
 		{"multi-byte", "é", "é", 2, true},
 		{"multi-byte wide", "→", "→", 3, true},
 
-		// KeySequences: enter is CR and LF, backspace is DEL and BS.
+		// KeySequences: enter is CR, backspace is DEL and BS. LF is not an
+		// enter alias: the client sends CR for the return key, so LF is ctrl+j.
 		{"space", " ", " ", 1, true},
 		{"enter cr", "\r", "enter", 1, true},
-		{"enter lf", "\n", "enter", 1, true},
+		{"ctrl+j lf", "\n", "ctrl+j", 1, true},
 		{"tab", "\t", "tab", 1, true},
 		{"backspace del", "\x7f", "backspace", 1, true},
 		{"backspace bs", "\x08", "backspace", 1, true},
@@ -65,6 +66,16 @@ func TestKeyDecode(t *testing.T) {
 		{"end", "\x1b[F", "end", 3, true},
 		{"end alt", "\x1b[4~", "end", 4, true},
 		{"delete", "\x1b[3~", "delete", 4, true},
+
+		// The kitty keyboard protocol's CSI u form: code ; mods u, with mods
+		// one plus a mask. Only shift and ctrl name a key.
+		{"enter csi u", "\x1b[13u", "enter", 5, true},
+		{"shift+enter csi u", "\x1b[13;2u", "shift+enter", 7, true},
+		{"ctrl+enter csi u", "\x1b[13;5u", "ctrl+enter", 7, true},
+		{"ctrl+j csi u", "\x1b[106;5u", "ctrl+j", 8, true},
+		// A code this vocabulary has no name for is consumed whole.
+		{"unknown code csi u", "\x1b[57441u", "", 8, true},
+		{"alt code csi u", "\x1b[106;3u", "", 8, true},
 
 		// KeySequences: ctrl+a to ctrl+z are the control bytes 0x01 to 0x1a.
 		{"ctrl+a", "\x01", "ctrl+a", 1, true},
@@ -116,13 +127,13 @@ func TestKeyDecode(t *testing.T) {
 }
 
 // TestKeyCtrlBytes walks every control byte, so ctrl+a to ctrl+z are covered
-// byte for byte: 0x08, 0x09, 0x0a and 0x0d are named backspace, tab and enter,
-// because those are the keys they are on a keyboard and the views bind those
-// names.
+// byte for byte: 0x08, 0x09 and 0x0d are named backspace, tab and enter, because
+// those are the keys they are on a keyboard and the views bind those names. 0x0a
+// is ctrl+j, not a second enter: CR is the enter byte every terminal sends.
 func TestKeyCtrlBytes(t *testing.T) {
 	want := []string{
 		"ctrl+@", "ctrl+a", "ctrl+b", "ctrl+c", "ctrl+d", "ctrl+e", "ctrl+f",
-		"ctrl+g", "backspace", "tab", "enter", "ctrl+k", "ctrl+l", "enter",
+		"ctrl+g", "backspace", "tab", "ctrl+j", "ctrl+k", "ctrl+l", "enter",
 		"ctrl+n", "ctrl+o", "ctrl+p", "ctrl+q", "ctrl+r", "ctrl+s", "ctrl+t",
 		"ctrl+u", "ctrl+v", "ctrl+w", "ctrl+x", "ctrl+y", "ctrl+z",
 		"esc", "ctrl+\\", "ctrl+]", "ctrl+^", "ctrl+_",
@@ -132,6 +143,24 @@ func TestKeyCtrlBytes(t *testing.T) {
 		if !ok || n != 1 || k.Name != name {
 			t.Errorf("Decode(0x%02x) = %q, %d, %v; want %q, 1, true", b, k.Name, n, ok, name)
 		}
+	}
+}
+
+// TestKeyDecodeMalformedCSIu: a CSI u body the grammar cannot read is consumed
+// whole and unnamed, so the key after it is still a key. A body still arriving
+// waits instead, and the next read finishes it.
+func TestKeyDecodeMalformedCSIu(t *testing.T) {
+	keys, rest := DecodeAll([]byte("\x1b[13;uj"))
+	if len(rest) != 0 {
+		t.Fatalf("rest = %q, want none", rest)
+	}
+	if len(keys) != 2 || keys[0].Name != "" || keys[1].Name != "j" {
+		t.Fatalf("keys = %q, want an unnamed sequence then j", names(keys))
+	}
+
+	k, n, ok := Decode([]byte("\x1b[13;2"))
+	if ok || n != 0 {
+		t.Fatalf("Decode(truncated csi u) = %q, %d, %v; want a wait", k.Name, n, ok)
 	}
 }
 

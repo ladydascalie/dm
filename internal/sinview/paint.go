@@ -809,8 +809,9 @@ func promptRoom(width int) int {
 }
 
 // promptRow is one row of the prompt block: the runes of the line it holds, as
-// indexes into the line. An empty range at the end of the line is the row a
-// caret past the last cell sits on.
+// indexes into the line. A newline between two rows belongs to neither, so it
+// paints nothing: the row break is what it does. An empty range at the end of
+// the line is the row a caret past the last cell sits on.
 type promptRow struct {
 	start, end int
 }
@@ -835,12 +836,13 @@ type promptFit struct {
 }
 
 // promptFitOf wraps the line to the room by cells, so the caret maps one to one
-// onto a row and a column. A row holds at most room cells of text; a wide rune
-// that does not fit what is left of the row starts the next one, so its two
-// cells are never split, and a cluster wider than the whole room takes a row of
-// its own. A caret at the end of a row that is already full needs a cell of its
-// own, so the block grows one empty row and the caret sits on it. An empty line
-// is one row.
+// onto a row and a column. A newline always starts a new row, before any wrap:
+// the typed newline is the row break, and the caret after it sits at column 0.
+// A row holds at most room cells of text; a wide rune that does not fit what is
+// left of the row starts the next one, so its two cells are never split, and a
+// cluster wider than the whole room takes a row of its own. A caret at the end
+// of a row that is already full needs a cell of its own, so the block grows one
+// empty row and the caret sits on it. An empty line is one row.
 func promptFitOf(prompt []rune, caret, room int) promptFit {
 	if room < 1 {
 		return promptFit{rows: []promptRow{{0, 0}}}
@@ -848,6 +850,11 @@ func promptFitOf(prompt []rune, caret, room int) promptFit {
 	rows := []promptRow{}
 	start, used := 0, 0
 	for i, r := range prompt {
+		if r == '\n' {
+			rows = append(rows, promptRow{start, i})
+			start, used = i+1, 0
+			continue
+		}
 		w := promptRuneCells(r)
 		if used+w > room && i > start {
 			rows = append(rows, promptRow{start, i})
@@ -858,22 +865,24 @@ func promptFitOf(prompt []rune, caret, room int) promptFit {
 	rows = append(rows, promptRow{start, len(prompt)})
 
 	caret = min(max(caret, 0), len(prompt))
-	// A caret that ends a row starts the next one, so only the last row can
-	// hold a caret at its own end.
-	row := len(rows) - 1
-	for i, r := range rows[:len(rows)-1] {
-		if caret < r.end {
-			row = i
+	// The caret belongs to the last row that starts at or before it. A soft
+	// wrap starts its next row at the index a caret at the row's end holds,
+	// so that caret goes to the next row. A newline does not start a row there,
+	// so a caret before the newline stays on the row it ends.
+	row := 0
+	for i := 1; i < len(rows); i++ {
+		if rows[i].start > caret {
 			break
 		}
+		row = i
 	}
 	col := cells.Cells(string(prompt[rows[row].start:caret]))
 	if col == room && caret == len(prompt) {
 		rows = append(rows, promptRow{caret, caret})
 		return promptFit{rows: rows, caretRow: len(rows) - 1, caretCol: 0}
 	}
-	// A cluster wider than the room paints clipped, so the caret marks its row
-	// rather than running past it.
+	// A cluster wider than the room, or a caret before a newline after a full
+	// row, paints clipped: the caret marks its row rather than running past it.
 	return promptFit{rows: rows, caretRow: row, caretCol: min(col, room-1)}
 }
 
@@ -883,11 +892,11 @@ func (m *model) promptHeight(width int) int {
 	return min(len(promptFitOf(m.prompt, m.caret, promptRoom(width)).rows), promptMaxRows)
 }
 
-// promptRowsOf lays the prompt block: one row per wrapped row of the line, the
-// rail glyph opening the line and two cells of indent on the rows after it, the
-// row's text, the caret as reverse video where it lands, and the row's ground
-// to the content width. Past promptMaxRows the block keeps its rows and windows
-// over the line, so the row the caret is on is always painted.
+// promptRowsOf lays the prompt block: one row per wrapped or newline-broken row
+// of the line, the rail glyph opening the line and two cells of indent on the
+// rows after it, the row's text, the caret as reverse video where it lands, and
+// the row's ground to the content width. Past promptMaxRows the block keeps its
+// rows and windows over the line, so the row the caret is on is always painted.
 func (m *model) promptRowsOf(l layout) []rowRun {
 	room := promptRoom(l.width)
 	height := max(l.promptRows, 1)
