@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"dm/internal/palette"
 	"dm/internal/segment"
@@ -258,6 +259,8 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		m.caret = len(m.prompt)
 	case "ctrl+u":
 		m.prompt, m.caret = nil, 0
+	case "ctrl+w":
+		m.deleteWord()
 	case "backspace":
 		if m.caret > 0 {
 			m.prompt = append(m.prompt[:m.caret-1], m.prompt[m.caret:]...)
@@ -800,6 +803,26 @@ func (m *model) recallDown() {
 	m.recalling = false
 	m.setInput(m.draft, m.draftPos)
 	m.draft = ""
+}
+
+// deleteWord drops the word before the caret: the run of space, then the run of
+// non-space before that, which is the rule every other prompt in the stack
+// keeps. At the head of the line there is nothing to drop. The caret stops where
+// the deleted text began, so it never moves past a rune the delete kept.
+func (m *model) deleteWord() {
+	at := min(max(m.caret, 0), len(m.prompt))
+	start := at
+	for start > 0 && unicode.IsSpace(m.prompt[start-1]) {
+		start--
+	}
+	for start > 0 && !unicode.IsSpace(m.prompt[start-1]) {
+		start--
+	}
+	if start == at {
+		return
+	}
+	m.prompt = append(m.prompt[:start], m.prompt[at:]...)
+	m.caret = start
 }
 
 // setInput replaces the line and puts the caret where the caller says.
