@@ -1,76 +1,191 @@
 package sinview
 
-// The sin view's model: the frame's geometry, the line being typed, and the
-// hardcoded turn it draws. Nothing here touches a terminal, so a test can build
-// a model at any size and read its rows.
+// The sin view's model: the frame's geometry, the conversation read from the
+// session log, the line being typed, and the commands that act on the session.
+// Nothing here touches a terminal, so a test builds a model at any size and
+// reads its rows.
 
 import (
+	"context"
+	"errors"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
 	"dm/internal/cells"
+	"dm/internal/segment"
+	"dm/internal/sin"
 	"dm/internal/tui"
 )
 
-// The frame's content is hardcoded: this view proves the shape, not a session
-// read. The bill and the tool name follow sin's own vocabulary.
-const (
-	modelName = "claude-sonnet-4-5"
-	billText  = "12.4k ctx · $0.42 · 18%"
-	humanTurn = "draw the sin view on dm's own engine"
-
-	toolName  = "Read"
-	toolArgs  = " internal/sinview/paint.go"
-	toolState = "working"
-)
-
-// toolLines are the tool block's body rows. A real block wraps a result here;
-// the shell draws one fixed result.
-var toolLines = []string{
-	"184 lines · 6.2 kB",
-	"package sinview",
-	"… 182 more lines",
+// chat is the loop the model sends a line to. *sin.Agent is the real one; a
+// test supplies its own.
+type chat interface {
+	Turn(ctx context.Context, input string) error
 }
 
-// action is what a key asks the loop for.
-type action int
+// turnDone is what a finished turn hands back to the loop.
+type turnDone struct{ err error }
 
-const (
-	// actionNone changes the frame and nothing else.
-	actionNone action = iota
-	// actionQuit ends the loop and gives the terminal back.
-	actionQuit
-)
+// rowsKey says what a cached transcript was built from. The log is append-only,
+// so its record count plus the render switches name every change a frame needs.
+type rowsKey struct {
+	width   int
+	session string
+	recs    int
+	think   bool
+	expand  bool
+}
 
-// model is one sin frame: its size, the session it names, and the line being
-// typed. The caret is an index into prompt, never a screen column.
+// model is one sin frame: its size, the session it names, the transcript read
+// from that session's log, and the line being typed. The caret is an index into
+// prompt, never a screen column.
 type model struct {
 	cols, rows int
 	session    string
-	prompt     []rune
-	caret      int
+	modelID    string
+	budget     int
+	// state is where the session logs live, so /session can list them.
+	state string
+
+	// prompt is the line being typed; caret is an index into it.
+	prompt []rune
+	caret  int
+
+	// offset is how many transcript rows the operator scrolled up from the
+	// tail. Zero follows the tail, which is where a conversation lives.
+	offset int
+
+	// showThink puts the model's reasoning in the transcript. Off by default:
+	// the answer is the product, the thinking is the working.
+	showThink bool
+	// expandTools lifts the line cap on every tool block.
+	expandTools bool
+
+	// live and think are the turn streaming now, drained from stream on a tick.
+	live, think string
+	stream      *streamBuffer
+
+	// turns joins the turn goroutine on shutdown, so the log is closed after
+	// the last write rather than under it.
+	turns sync.WaitGroup
+
+	// bill is the measured meter line, rebuilt with the transcript rows from
+	// the same snapshot.
+	bill string
+
+	// busy is a turn in flight; aborted is the operator's esc having cancelled
+	// it, so the error reads as a cancellation and not a failure.
+	busy    bool
+	aborted bool
+	label   string
+
+	// notice is one line for the footer: what the last action did.
+	notice    string
+	noticeErr bool
+	spin      int
+
+	// hist is every line sent, oldest first, rebuilt from the log at open. up
+	// walks back through it; down restores the draft the field held.
+	hist      []string
+	histIdx   int
+	recalling bool
+	draft     string
+	draftPos  int
+
+	// panel is a transient view over the session, such as the timetable or the
+	// session list. Any key dismisses it; it never enters the log.
+	panel []string
+
+	// log is the transcript's source. agent is the loop a plain line reaches.
+	// open opens another log and its loop, so /new and /session can move.
+	log    *sin.Session
+	agent  chat
+	open   func(id string) (*sin.Session, chat, error)
+	cancel context.CancelFunc
+
+	// cache is the transcript rows built for the last frame. A cache is a frame
+	// of thousands of rows, so rebuilding it on every tick would be work the
+	// operator cannot see.
+	cache    [][]segment.Seg
+	cacheKey rowsKey
 }
 
 // newModel builds the frame at the default pipe size. A terminal resize, or an
 // explicit option, replaces the geometry before the first paint.
-func newModel(session string) model {
+func newModel(session string) *model {
 	if session == "" {
 		session = "main"
 	}
-	return model{cols: 80, rows: 24, session: session}
+	return &model{cols: 80, rows: 24, session: session}
 }
 
-// key applies one key and names the action it asks of the loop. Editing moves
-// the caret, a printable rune inserts at it, and q and esc leave the line alone.
-func (m model) key(k tui.Key) (model, action) {
+// shortModel drops the vendor prefix: a header is not a catalogue entry.
+func shortModel(id string) string {
+	if i := strings.LastIndexByte(id, '/'); i >= 0 && i+1 < len(id) {
+		return id[i+1:]
+	}
+	if id == "" {
+		return "-"
+	}
+	return id
+}
+
+// key applies one key and returns the work it asks the loop for.
+func (m *model) key(k tui.Key) []tui.Cmd {
+	// ctrl+c is the quit key, and the abort key while a turn runs. q is a rune
+	// here: the prompt is a text field, so no letter may end the program.
+	if k.Name == "ctrl+c" {
+		if m.busy {
+			m.abort()
+			return nil
+		}
+		return []tui.Cmd{{Quit: true}}
+	}
+
+	// The panel is a glance, not a place: the next key puts the session back.
+	if m.panel != nil {
+		m.panel = nil
+		return nil
+	}
+
 	switch k.Name {
-	case "q", "ctrl+c":
-		return m, actionQuit
 	case "esc":
+		if m.busy {
+			m.abort()
+			return nil
+		}
 		// Cancel drops the line the operator was composing, the way sin
 		// cancels a turn.
 		m.prompt, m.caret = nil, 0
+	case "ctrl+t":
+		m.showThink = !m.showThink
+		m.notice, m.noticeErr = "thinking hidden", false
+		if m.showThink {
+			m.notice = "thinking shown"
+		}
+	case "ctrl+o":
+		m.expandTools = !m.expandTools
+		m.notice, m.noticeErr = "tool output collapsed", false
+		if m.expandTools {
+			m.notice = "tool output expanded"
+		}
+	case "pgup":
+		m.scrollBy(max(1, m.bodyRows()/2))
+	case "pgdown":
+		m.scrollBy(-max(1, m.bodyRows()/2))
+	case "home":
+		m.offset = 1 << 20
+	case "end":
+		m.offset = 0
 	case "enter":
-		// Send is a no-op on a static frame; it clears the line so the caret
-		// row still reads like a prompt.
-		m.prompt, m.caret = nil, 0
+		return m.enter()
+	case "up":
+		m.recallUp()
+	case "down":
+		m.recallDown()
 	case "left":
 		m.caret = max(0, m.caret-1)
 	case "right":
@@ -79,22 +194,28 @@ func (m model) key(k tui.Key) (model, action) {
 		m.caret = 0
 	case "ctrl+e":
 		m.caret = len(m.prompt)
+	case "ctrl+u":
+		m.prompt, m.caret = nil, 0
 	case "backspace":
 		if m.caret > 0 {
 			m.prompt = append(m.prompt[:m.caret-1], m.prompt[m.caret:]...)
 			m.caret--
 		}
+	case "delete":
+		if m.caret < len(m.prompt) {
+			m.prompt = append(m.prompt[:m.caret], m.prompt[m.caret+1:]...)
+		}
 	default:
 		r, ok := printable(k.Name)
 		if !ok || cells.Cells(string(m.prompt))+cells.Cells(string(r)) > m.promptLimit() {
-			return m, actionNone
+			return nil
 		}
 		m.prompt = append(m.prompt, 0)
 		copy(m.prompt[m.caret+1:], m.prompt[m.caret:])
 		m.prompt[m.caret] = r
 		m.caret++
 	}
-	return m, actionNone
+	return nil
 }
 
 // printable reads a decoded key name as the rune it inserts. The decoder names
@@ -111,6 +232,316 @@ func printable(name string) (rune, bool) {
 // promptLimit caps the line at the cells the prompt row can show, so the caret
 // never scrolls off a line the operator typed. It counts cells: a wide rune
 // takes two of them.
-func (m model) promptLimit() int {
+func (m *model) promptLimit() int {
 	return max(m.cols-4, 1)
+}
+
+// bodyRows is how many rows the transcript gets at this size. It is the same
+// arithmetic layoutOf does, kept here so scrolling needs no frame.
+func (m *model) bodyRows() int {
+	l := m.layoutOf()
+	return l.bodyRows
+}
+
+// scrollBy moves the transcript up by n rows. A negative n walks back toward
+// the tail. The window clamps the result when it paints.
+func (m *model) scrollBy(n int) {
+	m.offset = max(0, m.offset+n)
+}
+
+// enter sends the line, or runs the command it names.
+func (m *model) enter() []tui.Cmd {
+	if m.busy {
+		m.notice, m.noticeErr = "busy: finish or esc first", true
+		return nil
+	}
+	text := strings.TrimSpace(string(m.prompt))
+	if text == "" {
+		return nil
+	}
+	m.prompt, m.caret = nil, 0
+	m.remember(text)
+	if strings.HasPrefix(text, "/") {
+		return m.command(text)
+	}
+	return m.send(text)
+}
+
+// send starts one turn off the key path. The turn streams into the model's
+// buffer and its answer comes back through Apply, so the loop stays the only
+// place that starts a goroutine.
+func (m *model) send(text string) []tui.Cmd {
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return nil
+	}
+	m.busy = true
+	m.label = "thinking"
+	m.notice, m.noticeErr = "", false
+	m.live, m.think = "", ""
+	if m.stream != nil {
+		m.stream.start()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	agent := m.agent
+	m.turns.Add(1)
+	return []tui.Cmd{{Read: func() any {
+		defer m.turns.Done()
+		defer cancel()
+		return turnDone{err: agent.Turn(ctx, text)}
+	}}}
+}
+
+// abort cancels the turn in flight. The result arrives through Apply, so the
+// line is cleared and the notice is written in one place.
+func (m *model) abort() {
+	if !m.busy || m.cancel == nil {
+		return
+	}
+	m.cancel()
+	m.aborted = true
+}
+
+// apply takes the loop's answer to a turn.
+func (m *model) apply(msg any) {
+	done, ok := msg.(turnDone)
+	if !ok {
+		return
+	}
+	m.busy = false
+	m.cancel = nil
+	m.label = ""
+	// Settle the stream before the tail is cleared: a chunk the last tick did
+	// not drain is stale now that the log holds the answer, and a later tick
+	// would show it twice.
+	if m.stream != nil {
+		m.stream.settle()
+	}
+	m.live, m.think = "", ""
+	aborted := m.aborted
+	m.aborted = false
+	switch {
+	case done.err != nil && aborted && errors.Is(done.err, context.Canceled):
+		m.notice, m.noticeErr = "turn aborted", false
+	case done.err != nil:
+		m.notice, m.noticeErr = "error: "+done.err.Error(), true
+	}
+	// A turn writes to the tail; the operator sees what they just did.
+	m.offset = 0
+}
+
+// tick drains the stream the turn is writing. It is the only reader, so the
+// view's own state stays on the loop goroutine.
+func (m *model) tick() {
+	if m.stream != nil {
+		text, think, stepped := m.stream.drain()
+		if stepped {
+			m.live, m.think = "", ""
+		}
+		m.live += text
+		m.think += think
+	}
+	if m.busy {
+		m.spin++
+	}
+}
+
+// shutdown stops a turn in flight and joins it, so the log is not closed under
+// a write and the loop is not left waiting on an answer nobody will read.
+func (m *model) shutdown() {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.turns.Wait()
+	if m.stream != nil {
+		m.stream.settle()
+	}
+}
+
+// command turns one line into the command it names. It is text over the
+// session and the timetable, not a picker: the view has no second surface.
+func (m *model) command(text string) []tui.Cmd {
+	switch {
+	case text == "/timeline":
+		m.showTimeline()
+	case text == "/new":
+		m.newSession("")
+	case strings.HasPrefix(text, "/new "):
+		m.newSession(strings.TrimSpace(strings.TrimPrefix(text, "/new ")))
+	case text == "/session" || text == "/sessions":
+		m.showSessions()
+	case strings.HasPrefix(text, "/session "):
+		m.switchSession(strings.TrimSpace(strings.TrimPrefix(text, "/session ")))
+	default:
+		m.notice, m.noticeErr = "unknown command: "+text, true
+	}
+	return nil
+}
+
+// showTimeline puts the timetable over the transcript until the next key.
+func (m *model) showTimeline() {
+	if m.log == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return
+	}
+	var b strings.Builder
+	sin.BuildStats(m.log.Transcript()).Render(&b, m.session)
+	m.panel = append([]string{"timetable  any key closes"}, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...)
+}
+
+// newSession opens a fresh log under a new id, or the named one if the operator
+// typed it. The default is a timestamp, readable and collision-free.
+func (m *model) newSession(name string) {
+	if name == "" {
+		name = time.Now().Format("20060102-150405")
+	}
+	m.switchSession(name)
+}
+
+// switchSession moves the loop, the runner and the screen to another log. The
+// old log is closed; its shelf pane stays alive but is no longer ours.
+func (m *model) switchSession(id string) {
+	if m.busy {
+		m.notice, m.noticeErr = "busy: finish or esc first", true
+		return
+	}
+	if !validSessionID(id) {
+		m.notice, m.noticeErr = "bad session name", true
+		return
+	}
+	if m.open == nil {
+		m.notice, m.noticeErr = "no session opener", true
+		return
+	}
+	if id == m.session && m.log != nil {
+		m.notice, m.noticeErr = "session "+id, false
+		return
+	}
+	log, agent, err := m.open(id)
+	if err != nil {
+		m.notice, m.noticeErr = "session: "+err.Error(), true
+		return
+	}
+	if m.log != nil {
+		_ = m.log.Close()
+	}
+	m.log, m.agent = log, agent
+	m.session = id
+	m.hist = log.History()
+	m.histIdx, m.recalling, m.draft, m.draftPos = 0, false, "", 0
+	m.offset = 0
+	m.live, m.think = "", ""
+	m.panel = nil
+	m.prompt, m.caret = nil, 0
+	m.cache, m.cacheKey = nil, rowsKey{}
+	m.bill = ""
+	if m.stream != nil {
+		m.stream.settle()
+	}
+	m.notice, m.noticeErr = "session "+id, false
+}
+
+// validSessionID keeps a session a file name under the state directory.
+func validSessionID(id string) bool {
+	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\\")
+}
+
+// showSessions lists the state directory's logs, newest first, with the current
+// one marked.
+func (m *model) showSessions() {
+	rows := sessionChoices(m.state, m.session)
+	if len(rows) == 0 {
+		m.notice, m.noticeErr = "no sessions yet", true
+		return
+	}
+	m.panel = append([]string{"sessions  any key closes"}, rows...)
+}
+
+// sessionChoices names one row per log: the id, the age of its file, and
+// whether it is the one on screen.
+func sessionChoices(state, current string) []string {
+	entries, err := os.ReadDir(state)
+	if err != nil {
+		return nil
+	}
+	type choice struct {
+		id      string
+		mod     time.Time
+		current bool
+	}
+	var picks []choice
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		id := strings.TrimSuffix(e.Name(), ".jsonl")
+		picks = append(picks, choice{id: id, mod: info.ModTime(), current: id == current})
+	}
+	// Newest first by the file's time, never by the rendered row: the display
+	// drops the year, and two years of logs would sort as one.
+	sort.Slice(picks, func(i, j int) bool { return picks[i].mod.After(picks[j].mod) })
+	rows := make([]string, 0, len(picks))
+	for _, p := range picks {
+		row := p.id + "  " + p.mod.Format("01-02 15:04")
+		if p.current {
+			row += "  current"
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// remember appends a sent line, newest last, and puts the field back in draft
+// mode.
+func (m *model) remember(text string) {
+	m.hist = append(m.hist, text)
+	m.recalling = false
+	m.histIdx = 0
+	m.draft = ""
+}
+
+// recallUp walks back through sent lines, newest first. The first press saves
+// the field as the draft; the oldest line is the end of the walk.
+func (m *model) recallUp() {
+	if len(m.hist) == 0 {
+		return
+	}
+	if !m.recalling {
+		m.draft = string(m.prompt)
+		m.draftPos = m.caret
+		m.recalling = true
+		m.histIdx = 0
+	} else if m.histIdx < len(m.hist)-1 {
+		m.histIdx++
+	}
+	m.setInput(m.hist[len(m.hist)-1-m.histIdx], len([]rune(m.hist[len(m.hist)-1-m.histIdx])))
+}
+
+// recallDown walks forward. Past the newest line it puts the draft back exactly
+// as it was, caret included; a further press puts the caret at the end.
+func (m *model) recallDown() {
+	if !m.recalling {
+		m.caret = len(m.prompt)
+		return
+	}
+	if m.histIdx > 0 {
+		m.histIdx--
+		line := m.hist[len(m.hist)-1-m.histIdx]
+		m.setInput(line, len([]rune(line)))
+		return
+	}
+	m.recalling = false
+	m.setInput(m.draft, m.draftPos)
+	m.draft = ""
+}
+
+// setInput replaces the line and puts the caret where the caller says.
+func (m *model) setInput(text string, caret int) {
+	m.prompt = []rune(text)
+	m.caret = min(max(caret, 0), len(m.prompt))
 }

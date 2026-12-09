@@ -208,3 +208,38 @@ func TestCompactionShortensTheContextNotTheLog(t *testing.T) {
 		t.Fatalf("first kept message = %q", ctx[1].Content)
 	}
 }
+
+// TestSessionReadsWhileWriting pins the log's lock: every reader a view uses
+// may run while the turn appends. Under -race this is the snapshot's proof.
+func TestSessionReadsWhileWriting(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenSession(dir, "race")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 100; i++ {
+			if err := s.Note("tick", fmt.Sprint(i)); err != nil {
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			if got := len(s.Transcript()); got != 100 {
+				t.Fatalf("the log holds %d records, want 100", got)
+			}
+			return
+		default:
+			_ = s.Transcript()
+			_ = s.History()
+			_ = s.LastNote("tick")
+			_ = s.Records()
+		}
+	}
+}
