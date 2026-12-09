@@ -102,6 +102,7 @@ var Layers = []Layer{
 			"dm/internal/provision",
 			"dm/internal/secrets",
 			"dm/internal/session",
+			"dm/internal/sin",
 			"dm/internal/theme",
 			"dm/internal/vt",
 			"dm/internal/wire",
