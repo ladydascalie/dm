@@ -7,16 +7,17 @@ import (
 )
 
 // Seg is one styled run of text: what it paints, the colours it paints with,
-// and its own weight. The ground rides on the run, so one row can mix
+// and its own weight and slant. The ground rides on the run, so one row can mix
 // backgrounds span by span; the rail instead carries a single ground per row
 // and stamps it on through writeRailSeg. Pin marks the run that opens the block
 // anchored to the last column.
 type Seg struct {
-	Text string
-	FG   theme.RGB
-	BG   theme.RGB
-	Bold bool
-	Pin  bool
+	Text   string
+	FG     theme.RGB
+	BG     theme.RGB
+	Bold   bool
+	Italic bool
+	Pin    bool
 }
 
 // SegCells is the painted cell width of a run set, counted in cells by
@@ -91,8 +92,8 @@ func Join(groups [][]Seg, gap Seg) []Seg {
 	return out
 }
 
-// Write paints one run: reset, weight, foreground and ground in one cached
-// escape, then the text. The colours are written even when they are zero,
+// Write paints one run: reset, weight and slant, foreground and ground in one
+// cached escape, then the text. The colours are written even when they are zero,
 // because black is a colour a theme may set (rail-bg #000000) and a skipped
 // escape would paint the run on whatever ground is live. An empty run paints
 // nothing.
@@ -105,7 +106,10 @@ func Write(buf *bytes.Buffer, s Seg) {
 		Bg: theme.RGBColor(uint8(s.BG.R), uint8(s.BG.G), uint8(s.BG.B)),
 	}
 	if s.Bold {
-		st.Attrs = theme.AttrBold
+		st.Attrs |= theme.AttrBold
+	}
+	if s.Italic {
+		st.Attrs |= theme.AttrItalic
 	}
 	buf.WriteString(st.SGR())
 	buf.WriteString(s.Text)
