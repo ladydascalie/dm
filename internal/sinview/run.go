@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
+	"sync"
 	"time"
 
+	"dm/internal/sin"
 	"dm/internal/tui"
 )
 
@@ -26,47 +29,185 @@ type Options struct {
 	ErrOut   io.Writer
 }
 
-// Run draws the sin frame, once or live. The view reads nothing, so the first
-// frame is already the whole answer.
+// streamBuffer is what a turn writes between ticks: the answer and the
+// reasoning, buffered so the loop owns the only writer to the model.
+type streamBuffer struct {
+	mu      sync.Mutex
+	text    strings.Builder
+	think   strings.Builder
+	stepped bool
+}
+
+func (b *streamBuffer) pushText(s string) {
+	b.mu.Lock()
+	b.text.WriteString(s)
+	b.mu.Unlock()
+}
+
+func (b *streamBuffer) pushThink(s string) {
+	b.mu.Lock()
+	b.think.WriteString(s)
+	b.mu.Unlock()
+}
+
+// drain hands the loop everything buffered since the last tick.
+func (b *streamBuffer) drain() (text, think string, stepped bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	text, think, stepped = b.text.String(), b.think.String(), b.stepped
+	b.text.Reset()
+	b.think.Reset()
+	b.stepped = false
+	return text, think, stepped
+}
+
+// step drops the streamed tail once the loop has written it to the log: the
+// transcript renders the finished text from there, and a second copy would
+// show the answer twice.
+func (b *streamBuffer) step(sin.Turn) {
+	b.mu.Lock()
+	b.text.Reset()
+	b.think.Reset()
+	b.stepped = true
+	b.mu.Unlock()
+}
+
+// Run draws the sin view, once or live. The live path loads sin's config and
+// prompts, opens the session log, and builds the agent with dm's adapters.
 func Run(ctx context.Context, o Options) int {
-	m := newModel(o.Session)
+	if o.Out == nil {
+		o.Out = os.Stdout
+	}
+	if o.ErrOut == nil {
+		o.ErrOut = os.Stderr
+	}
+	id := o.Session
+	if id == "" {
+		id = "main"
+	}
+	m := newModel(id)
 	if o.Width > 0 {
 		m.cols = o.Width
 	}
 	if o.Height > 0 {
 		m.rows = o.Height
 	}
-	if !o.Once && tui.IsTerminal(o.Out) {
-		return tui.Run(ctx, os.Stdin, o.Out, o.ErrOut, o.Interval, &live{m: m})
+
+	// A key is what a turn needs, not what a frame needs. A snapshot prints
+	// from the log with no key at all.
+	cfg, cfgErr := sin.LoadConfig()
+	interactive := !o.Once && tui.IsTerminal(o.Out)
+	if cfg.State == "" {
+		fmt.Fprintf(o.ErrOut, "sin: no session directory: %v\n", cfgErr)
+		return 1
 	}
-	fmt.Fprint(o.Out, m.view())
-	return 0
+	if interactive && cfgErr != nil {
+		fmt.Fprintf(o.ErrOut, "sin: %v\n", cfgErr)
+		return 1
+	}
+	m.state = cfg.State
+	m.modelID = cfg.Model
+	m.budget = cfg.Budget
+
+	if !interactive {
+		log, err := sin.OpenSession(cfg.State, id)
+		if err != nil {
+			fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
+			return 1
+		}
+		m.log = log
+		m.hist = log.History()
+		fmt.Fprint(o.Out, m.view())
+		_ = log.Close()
+		return 0
+	}
+
+	// The turn goroutine writes the status sequence to the same terminal the
+	// loop paints, so the two share one lock: an OSC between two frame writes
+	// must not land inside a frame.
+	mu := &sync.Mutex{}
+	buf := &streamBuffer{}
+	m.stream = buf
+	open := func(id string) (*sin.Session, chat, error) {
+		log, err := sin.OpenSession(cfg.State, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		return log, openAgent(cfg, log, buf, o.Out, mu), nil
+	}
+	m.open = open
+
+	log, agent, err := open(id)
+	if err != nil {
+		fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
+		return 1
+	}
+	m.log, m.agent = log, agent
+	m.hist = log.History()
+
+	code := tui.Run(ctx, os.Stdin, o.Out, o.ErrOut, tickRate(o.Interval), &live{m: m, mu: mu})
+
+	// A turn still in flight is nobody's once the screen is gone.
+	if m.cancel != nil {
+		m.cancel()
+	}
+	if m.log != nil {
+		_ = m.log.Close()
+	}
+	return code
 }
 
-// live is the model as the loop sees it.
-type live struct{ m model }
+// openAgent builds one session's loop: sin's prompts and tools, dm's runner,
+// hooks and asker, and the stream buffer the view drains.
+func openAgent(cfg sin.Config, log *sin.Session, buf *streamBuffer, out io.Writer, mu *sync.Mutex) *sin.Agent {
+	prompts := sin.LoadPrompts(sin.DefaultPromptPaths(cfg))
+	a := sin.NewAgent(cfg, log, sin.Options{
+		Runner:  newRunner(cfg, log),
+		Hooks:   newHooks(out, mu),
+		Asker:   newAsker(cfg),
+		Prompts: &prompts,
+	})
+	a.Stream = buf.pushText
+	a.Think = buf.pushThink
+	a.Steps = buf.step
+	return a
+}
+
+// tickRate is how often the loop drains a stream. A turn writes between ticks,
+// so the rate is the stream's smoothness; it never changes the result.
+func tickRate(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 50 * time.Millisecond
+	}
+	return d
+}
+
+// live is the model as the loop sees it. The mutex is the paint's alone: the
+// harness writes status to the same terminal from its own goroutine.
+type live struct {
+	m  *model
+	mu *sync.Mutex
+}
 
 func (l *live) Resize(cols, rows int) { l.m.cols, l.m.rows = cols, rows }
 
-// Key applies one key. Quit is the only command the shell asks the loop for:
-// it reads nothing and ticks nothing.
-func (l *live) Key(k tui.Key) []tui.Cmd {
-	next, action := l.m.key(k)
-	l.m = next
-	if action == actionQuit {
-		return []tui.Cmd{{Quit: true}}
-	}
+// Key applies one key and returns the work it asks the loop for.
+func (l *live) Key(k tui.Key) []tui.Cmd { return l.m.key(k) }
+
+// Start asks for nothing: the log is already open.
+func (l *live) Start() []tui.Cmd { return nil }
+
+// Tick drains the stream the turn is writing and asks for the repaint.
+func (l *live) Tick() []tui.Cmd {
+	l.m.tick()
 	return nil
 }
 
-// Start asks for nothing: the frame is hardcoded, so the first frame is the
-// answer.
-func (l *live) Start() []tui.Cmd { return nil }
+// Apply takes the loop's answer to a turn.
+func (l *live) Apply(msg any) { l.m.apply(msg) }
 
-// Tick asks for nothing: a static frame has no state behind it to refresh.
-func (l *live) Tick() []tui.Cmd { return nil }
-
-// Apply takes no answers: the view never asks a question.
-func (l *live) Apply(any) {}
-
-func (l *live) Paint(w io.Writer) error { return l.m.paint(w) }
+func (l *live) Paint(w io.Writer) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.m.paint(w)
+}

@@ -1,0 +1,183 @@
+package sinview
+
+// The transcript's tests: the conversation rows the model reads from a session
+// log, without the loop and without a terminal.
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"dm/internal/segment"
+	"dm/internal/sin"
+	"dm/internal/tui"
+)
+
+// TestTranscriptShowsThePair pins the shape of one turn: the typed line in a
+// focus band, the answer as plain text, and the call and result as one block.
+func TestTranscriptShowsThePair(t *testing.T) {
+	log := fakeLog(t, "main",
+		userRecord("draw the view"),
+		assistantRecord("Here is the answer.", call("c1", "Read", `{"path":"internal/sinview/paint.go"}`)),
+		toolResult("c1", "Read", "package sinview"),
+	)
+	m := modelFor(t, log, 60, 20)
+	view := m.view()
+	for _, want := range []string{"draw the view", "Here is the answer.", "Read", "internal/sinview/paint.go", "package sinview"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the transcript is missing %q:\n%s", want, view)
+		}
+	}
+}
+
+// TestTranscriptBandCoversTheContentWidth pins the user turn as a filled band:
+// the focus ground reaches the last content cell, and the margins stay ground.
+func TestTranscriptBandCoversTheContentWidth(t *testing.T) {
+	log := fakeLog(t, "main", userRecord("draw the view"))
+	m := modelFor(t, log, 60, 20)
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+
+	band := 0
+	for y := l.bodyTop; y < l.bodyTop+l.bodyRows; y++ {
+		if !sameRGB(grid.Cell(l.margin, y).Style.Bg, th.Palette.RailFocusBG) {
+			continue
+		}
+		band++
+		for x := l.margin; x < l.margin+l.width; x++ {
+			if !sameRGB(grid.Cell(x, y).Style.Bg, th.Palette.RailFocusBG) {
+				t.Fatalf("band row %d: cell %d has ground %+v, want the focus ground", y, x, grid.Cell(x, y).Style.Bg)
+			}
+		}
+		if sameRGB(grid.Cell(0, y).Style.Bg, th.Palette.RailFocusBG) {
+			t.Errorf("band row %d paints the left margin", y)
+		}
+	}
+	if band != 3 {
+		t.Fatalf("the turn took %d band rows, want the two pads and the text", band)
+	}
+}
+
+// TestToolRunningNoOutputAndCap pins the three states of a block, and ctrl+o
+// lifting the cap.
+func TestToolRunningNoOutputAndCap(t *testing.T) {
+	var many strings.Builder
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&many, "line %d\n", i)
+	}
+	log := fakeLog(t, "main",
+		userRecord("go"),
+		assistantRecord("", call("c1", "Read", `{"path":"a.go"}`)),
+		assistantRecord("", call("c2", "bash", `{"command":"true"}`)),
+		toolResult("c2", "bash", ""),
+		assistantRecord("", call("c3", "bash", `{"command":"seq 30"}`)),
+		toolResult("c3", "bash", many.String()),
+	)
+	m := modelFor(t, log, 60, 30)
+	view := m.view()
+	for _, want := range []string{"running", "(no output)", "… 18 more lines"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the transcript is missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "line 29") {
+		t.Errorf("the capped block shows the last line:\n%s", view)
+	}
+
+	m.key(tui.Key{Name: "ctrl+o"})
+	view = m.view()
+	if !strings.Contains(view, "line 29") {
+		t.Errorf("ctrl+o did not lift the cap:\n%s", view)
+	}
+	if strings.Contains(view, "more lines") {
+		t.Errorf("the expanded block still carries the cap line:\n%s", view)
+	}
+}
+
+// TestThinkingIsBehindCtrlT pins the reasoning: hidden by default, shown on
+// ctrl+t, and hidden again on the second press.
+func TestThinkingIsBehindCtrlT(t *testing.T) {
+	log := fakeLog(t, "main",
+		userRecord("go"),
+		sin.Record{Kind: "think", Body: "weighing the two options"},
+		assistantRecord("the answer"),
+	)
+	m := modelFor(t, log, 60, 20)
+	if view := m.view(); strings.Contains(view, "weighing the two options") {
+		t.Fatalf("thinking showed by default:\n%s", view)
+	}
+	m.key(tui.Key{Name: "ctrl+t"})
+	if view := m.view(); !strings.Contains(view, "weighing the two options") || !strings.Contains(view, "⋯ thinking") {
+		t.Fatalf("ctrl+t did not show the thinking:\n%s", view)
+	}
+	m.key(tui.Key{Name: "ctrl+t"})
+	if view := m.view(); strings.Contains(view, "weighing the two options") {
+		t.Fatalf("the second ctrl+t did not hide the thinking:\n%s", view)
+	}
+}
+
+// TestCmdFoldAndImageLabel pins the other records the log holds: a local
+// command, a fold, and a turn's image label.
+func TestCmdFoldAndImageLabel(t *testing.T) {
+	log := fakeLog(t, "main",
+		userRecord("look", "/tmp/shot.png"),
+		sin.Record{Kind: "cmd", Note: "git status", Body: "clean\n"},
+		sin.Record{Kind: "compact", Note: "4", Body: strings.Repeat("x", 100)},
+	)
+	m := modelFor(t, log, 60, 20)
+	view := m.view()
+	for _, want := range []string{"1 image", "shot.png", "!git status", "clean", "⟲ folded 4 messages"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the transcript is missing %q:\n%s", want, view)
+		}
+	}
+}
+
+// TestTranscriptRowsFillTheContentWidth pins every body row to the content
+// width, so the renderer never leaves a hole beside a row.
+func TestTranscriptRowsFillTheContentWidth(t *testing.T) {
+	log := fakeLog(t, "main",
+		userRecord("draw the view"),
+		assistantRecord("a long answer that wraps across the content column because it is longer than sixty cells", call("c1", "Read", `{"path":"a.go"}`)),
+		toolResult("c1", "Read", "package sinview\nfunc x() {}\n"),
+	)
+	for _, size := range [][2]int{{60, 20}, {40, 12}, {20, 8}, {8, 6}} {
+		m := modelFor(t, log, size[0], size[1])
+		l := m.layoutOf()
+		for y, row := range m.frame() {
+			if got := segment.SegCells(row.segs); got != size[0] {
+				t.Errorf("%dx%d row %d: %d cells, want %d", size[0], size[1], y, got, size[0])
+			}
+		}
+		rows := m.body(l)
+		if len(rows) != l.bodyRows {
+			t.Errorf("%dx%d: body is %d rows, want %d", size[0], size[1], len(rows), l.bodyRows)
+		}
+	}
+}
+
+// TestLiveStreamDrainsOnATick pins the streaming path: the turn's chunks reach
+// the view through the buffer on a tick, not through the model's own key path.
+func TestLiveStreamDrainsOnATick(t *testing.T) {
+	log := fakeLog(t, "main", userRecord("go"))
+	m := modelFor(t, log, 60, 20)
+	buf := &streamBuffer{}
+	m.stream = buf
+	m.busy = true
+	buf.pushText("streamed ")
+	buf.pushThink("reasoning")
+	m.tick()
+	if m.live != "streamed " || m.think != "reasoning" {
+		t.Fatalf("tick left live %q think %q", m.live, m.think)
+	}
+	if view := m.view(); !strings.Contains(view, "streamed") {
+		t.Fatalf("the streamed text is not in the frame:\n%s", view)
+	}
+	// The model's own answer is in the log now, so the step drops the tail and
+	// the frame shows it once.
+	buf.step(sin.Turn{Kind: "tool", Name: "bash"})
+	m.tick()
+	if m.live != "" {
+		t.Fatalf("step left the streamed tail %q", m.live)
+	}
+}

@@ -7,13 +7,17 @@ package sinview
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"dm/internal/cells"
 	"dm/internal/hintbar"
 	"dm/internal/segment"
+	"dm/internal/sin"
 	"dm/internal/theme"
 	"dm/internal/tui"
 )
@@ -21,6 +25,13 @@ import (
 // th is the frame's palette: the built-in theme, so the rest of dm's surfaces
 // and this one share one vocabulary.
 var th = theme.DefaultTheme()
+
+// toolBodyLines caps a tool block at the rows the eye will read in place. The
+// rest is behind ctrl+o.
+const toolBodyLines = 12
+
+// spinnerFrames are the busy mark's rotation.
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 // rowRun is one painted row: its runs, and the cell that holds the cursor.
 // caret is -1 for every row but the prompt.
@@ -74,7 +85,7 @@ func (m model) layoutOf() layout {
 }
 
 // frame is the whole frame's rows, top to bottom.
-func (m model) frame() []rowRun {
+func (m *model) frame() []rowRun {
 	if m.cols <= 0 || m.rows <= 0 {
 		return nil
 	}
@@ -102,129 +113,429 @@ func (m model) frame() []rowRun {
 	return rows
 }
 
-// body lays the turn out in the rows between the header and the rule: the
-// human band, one spacer, the tool block, then ground. A body too narrow for a
-// piece leaves it out whole.
-func (m model) body(l layout) [][]segment.Seg {
-	out := m.band(l)
-	if len(out) == 0 {
-		return out
+// body lays the conversation out in the rows between the header and the rule.
+// A panel replaces the conversation for as long as it is open.
+func (m *model) body(l layout) [][]segment.Seg {
+	if l.bodyRows <= 0 || l.width <= 0 {
+		return nil
 	}
-	rest := l.bodyRows - len(out)
-	if rest <= 0 {
-		return out
+	var rows [][]segment.Seg
+	if m.panel != nil {
+		rows = m.panelRows(l)
+	} else {
+		rows = append([][]segment.Seg{}, m.transcript(l.width)...)
+		rows = append(rows, m.liveRows(l.width)...)
+		rows = window(rows, l.bodyRows, l.width, &m.offset)
 	}
-	// The spacer keeps the band and the block from sharing an edge.
-	out = append(out, m.groundRow())
-	rest--
-	out = append(out, m.block(l, rest)...)
+	return m.withMargins(l, rows)
+}
+
+// withMargins wraps each content row in the layout's ground margins, the way
+// every other painted row is wrapped.
+func (m *model) withMargins(l layout, rows [][]segment.Seg) [][]segment.Seg {
+	if l.margin == 0 {
+		return rows
+	}
+	for i := range rows {
+		row := make([]segment.Seg, 0, len(rows[i])+2)
+		row = append(row, m.marginSeg())
+		row = append(row, rows[i]...)
+		row = append(row, m.marginSeg())
+		rows[i] = row
+	}
+	return rows
+}
+
+// window clips the rows to the body, following the tail unless the operator
+// scrolled up. A short conversation sits at the bottom, against the prompt, the
+// way a conversation grows upward from where it is typed.
+func window(rows [][]segment.Seg, height, width int, offset *int) [][]segment.Seg {
+	ground := segment.Seg{
+		Text: strings.Repeat(" ", max(width, 0)),
+		FG:   th.Palette.RailBG,
+		BG:   th.Palette.RailBG,
+	}
+	if *offset < 0 {
+		*offset = 0
+	}
+	if len(rows) <= height {
+		*offset = 0
+		out := make([][]segment.Seg, 0, height)
+		for i := 0; i < height-len(rows); i++ {
+			out = append(out, []segment.Seg{ground})
+		}
+		return append(out, rows...)
+	}
+	if maxOffset := len(rows) - height; *offset > maxOffset {
+		*offset = maxOffset
+	}
+	end := len(rows) - *offset
+	start := max(0, end-height)
+	out := append([][]segment.Seg{}, rows[start:end]...)
+	for len(out) < height {
+		out = append(out, []segment.Seg{ground})
+	}
+	return out
+}
+
+// panelRows is a transient view over the body: the title, then the lines,
+// wrapped to the content width.
+func (m *model) panelRows(l layout) [][]segment.Seg {
+	out := make([][]segment.Seg, 0, l.bodyRows)
+	for _, line := range m.panel {
+		for _, row := range wrapLine(line, l.width) {
+			out = append(out, []segment.Seg{{
+				Text: padTo(row, l.width),
+				FG:   th.Palette.RailDim,
+				BG:   th.Palette.RailBG,
+			}})
+			if len(out) >= l.bodyRows {
+				return out
+			}
+		}
+	}
 	for len(out) < l.bodyRows {
-		out = append(out, m.groundRow())
+		out = append(out, []segment.Seg{{
+			Text: strings.Repeat(" ", max(l.width, 0)),
+			FG:   th.Palette.RailBG,
+			BG:   th.Palette.RailBG,
+		}})
 	}
 	return out
 }
 
-// band draws the human turn as a filled band: a blank band row, the turn
-// wrapped to the inset width, and a closing band row. All of them are the
-// content width, so the band is one block of ground with the text inset two
-// cells. A body too short for the whole band keeps the text and drops the blank
-// rows, because the turn is the part that says anything.
-func (m model) band(l layout) [][]segment.Seg {
-	if l.bodyRows <= 0 {
+// transcript is the conversation read from the log: user turns as focus bands,
+// answers as plain text, and every tool call paired with its result as one
+// titled block. It is cached, because a long session would otherwise be
+// rewrapped on every tick.
+func (m *model) transcript(width int) [][]segment.Seg {
+	recs := 0
+	session := ""
+	if m.log != nil {
+		recs = len(m.log.Transcript())
+		session = m.session
+	}
+	key := rowsKey{width: width, session: session, recs: recs, think: m.showThink, expand: m.expandTools}
+	if key == m.cacheKey && m.cache != nil {
+		return m.cache
+	}
+	m.cache, m.cacheKey = m.buildRows(width), key
+	return m.cache
+}
+
+// buildRows renders one conversation at width.
+func (m *model) buildRows(width int) [][]segment.Seg {
+	var rows [][]segment.Seg
+	blank := false
+	line := func(text string, fg theme.RGB) {
+		for _, row := range m.textRows(text, width, fg) {
+			rows = append(rows, row)
+			blank = strings.TrimSpace(plainRow(row)) == ""
+		}
+	}
+	space := func() {
+		if !blank {
+			rows = append(rows, m.ground(width))
+			blank = true
+		}
+	}
+	gap := func() {
+		if len(rows) > 0 {
+			space()
+		}
+	}
+	if m.log == nil {
 		return nil
 	}
-	lines := wrapLine(humanTurn, max(l.width-4, 1))
-	height := min(len(lines)+2, l.bodyRows)
-	texts := min(len(lines), height)
-	blank := height - texts
-	top, bottom := 0, 0
-	if blank > 0 {
-		top = 1
-		bottom = blank - top
+
+	// Tool results are their own records; the call is on the assistant message
+	// before them. Index them first so a call and its result draw as one
+	// block, in the order the loop ran them.
+	results := map[string]string{}
+	called := map[string]bool{}
+	for _, r := range m.log.Transcript() {
+		if r.Kind != "msg" || r.Msg == nil {
+			continue
+		}
+		switch r.Msg.Role {
+		case "assistant":
+			for _, call := range r.Msg.ToolCalls {
+				called[call.ID] = true
+			}
+		case "tool":
+			results[r.Msg.ToolCallID] = r.Msg.Content
+		}
 	}
-	out := make([][]segment.Seg, 0, height)
-	for i := 0; i < top; i++ {
-		out = append(out, m.bandRow("", l))
+
+	for _, r := range m.log.Transcript() {
+		switch r.Kind {
+		case "compact":
+			line(fmt.Sprintf("⟲ folded %s messages into a summary (%s)", r.Note, sizeBytes(len(r.Body))), th.Palette.RailDim)
+		case "think":
+			if !m.showThink {
+				continue
+			}
+			line("⋯ thinking", th.Palette.RailDim)
+			line(r.Body, th.Palette.RailDim)
+			space()
+		case "cmd":
+			gap()
+			line("!"+r.Note, th.Palette.BarAccent)
+			for _, out := range strings.Split(strings.TrimRight(r.Body, "\n"), "\n") {
+				line("  "+out, th.Palette.RailDim)
+			}
+			space()
+		case "msg":
+			if r.Msg == nil {
+				continue
+			}
+			switch r.Msg.Role {
+			case "user":
+				// The typed line is what the operator sent; a skill expands it.
+				text := r.Input
+				if text == "" {
+					text = r.Msg.Content
+				}
+				rows = append(rows, m.bandRows(width, text, r.Msg.Images)...)
+				blank = false
+			case "assistant":
+				if strings.TrimSpace(r.Msg.Content) != "" {
+					line(r.Msg.Content, th.Palette.RailText)
+				}
+				for _, call := range r.Msg.ToolCalls {
+					space()
+					rows = append(rows, m.blockRows(width, call.Function.Name, call.Function.Arguments, results[call.ID], hasResult(results, call.ID))...)
+					blank = false
+					space()
+				}
+			case "tool":
+				// A result whose call is in the log already drew with it.
+				if called[r.Msg.ToolCallID] {
+					continue
+				}
+				space()
+				rows = append(rows, m.blockRows(width, "tool", "", r.Msg.Content, true)...)
+				blank = false
+				space()
+			}
+		}
 	}
-	for _, line := range lines[:texts] {
-		out = append(out, m.bandRow("  "+line, l))
-	}
-	for i := 0; i < bottom; i++ {
-		out = append(out, m.bandRow("", l))
+	return rows
+}
+
+// hasResult says whether the log holds a result for one call. An empty result
+// is a result: the tool ran and said nothing, which the block names.
+func hasResult(results map[string]string, id string) bool {
+	_, ok := results[id]
+	return ok
+}
+
+// textRows wraps text to the content width, one row per line, and pads every
+// row to the width so the ground is the row's own.
+func (m *model) textRows(text string, width int, fg theme.RGB) [][]segment.Seg {
+	var out [][]segment.Seg
+	text = strings.TrimRight(text, "\n")
+	for _, src := range strings.Split(text, "\n") {
+		for _, line := range wrapLine(src, max(width, 1)) {
+			out = append(out, []segment.Seg{{
+				Text: padTo(line, width),
+				FG:   fg,
+				BG:   th.Palette.RailBG,
+			}})
+		}
 	}
 	return out
 }
 
-// bandRow is one row of the band: margin, the band's ground to the content
-// width, margin.
-func (m model) bandRow(text string, l layout) []segment.Seg {
-	var segs []segment.Seg
-	if l.margin > 0 {
-		segs = append(segs, m.marginSeg())
+// plainRow is a row's text, for the blank check between turns.
+func plainRow(segs []segment.Seg) string {
+	var b strings.Builder
+	for _, s := range segs {
+		b.WriteString(s.Text)
 	}
-	segs = append(segs, segment.Seg{
-		Text: padTo(text, l.width),
-		FG:   th.Palette.RailText,
-		BG:   th.Palette.RailFocusBG,
-	})
-	if l.margin > 0 {
-		segs = append(segs, m.marginSeg())
-	}
-	return segs
+	return b.String()
 }
 
-// block draws the tool call as a titled, bordered block: a top border carrying
-// the name and its args, one padded row per result line, and a closing border.
-// It returns nothing when the body cannot hold three rows.
-func (m model) block(l layout, avail int) [][]segment.Seg {
-	if avail < 3 || l.width < 4 {
+// ground is one row of the rail ground at the content width.
+func (m *model) ground(width int) []segment.Seg {
+	return []segment.Seg{{
+		Text: strings.Repeat(" ", max(width, 0)),
+		FG:   th.Palette.RailBG,
+		BG:   th.Palette.RailBG,
+	}}
+}
+
+// liveRows is the turn streaming now: the reasoning behind ctrl+t, and the
+// answer as plain wrapped text.
+func (m *model) liveRows(width int) [][]segment.Seg {
+	var out [][]segment.Seg
+	if m.showThink && strings.TrimSpace(m.think) != "" {
+		out = append(out, m.textRows("⋯ thinking", width, th.Palette.RailDim)...)
+		out = append(out, m.textRows(tailLines(m.think, 6), width, th.Palette.RailDim)...)
+	}
+	if strings.TrimSpace(m.live) != "" {
+		out = append(out, m.textRows(m.live, width, th.Palette.RailText)...)
+	}
+	return out
+}
+
+// tailLines is the last few lines of a stream, so the live area stays short.
+func tailLines(s string, show int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > show {
+		lines = lines[len(lines)-show:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// bandRows draws the human turn as a filled band: a blank band row, the turn
+// wrapped to the inset width, any image label, and a closing band row. All of
+// them are the content width, so the band is one block of ground with the text
+// inset two cells.
+func (m *model) bandRows(width int, text string, images []string) [][]segment.Seg {
+	band := func(s string) []segment.Seg {
+		return []segment.Seg{{
+			Text: padTo(s, width),
+			FG:   th.Palette.RailText,
+			BG:   th.Palette.RailFocusBG,
+		}}
+	}
+	out := [][]segment.Seg{band("")}
+	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+		for _, row := range wrapLine(line, max(width-4, 1)) {
+			out = append(out, band("  "+row))
+		}
+	}
+	if len(images) > 0 {
+		out = append(out, band("  "+imageLabel(images)))
+	}
+	return append(out, band(""))
+}
+
+// blockRows draws one tool call as a titled, bordered block: a top border
+// carrying the name and its args, one padded row per result line, and a closing
+// border. A running call says so; an empty result says so; a long result is
+// capped until ctrl+o lifts the cap.
+func (m *model) blockRows(width int, name, args, result string, found bool) [][]segment.Seg {
+	if width < 4 {
 		return nil
 	}
-	lines := toolLines
-	if n := avail - 2; n < len(lines) {
-		lines = lines[:max(n, 1)]
+	out := [][]segment.Seg{m.blockTop(width, name, toolSummary(args))}
+	var body []string
+	switch {
+	case !found:
+		body = []string{"running"}
+	case strings.TrimSpace(result) == "":
+		body = []string{"(no output)"}
+	default:
+		body = toolBody(result, max(width-4, 1), m.toolLines())
 	}
-	out := make([][]segment.Seg, 0, len(lines)+2)
-	out = append(out, m.row(l, m.blockTop(l)))
-	for _, line := range lines {
-		out = append(out, m.row(l, m.blockLine(line, l)))
+	for _, line := range body {
+		out = append(out, m.blockLine(width, line))
 	}
-	out = append(out, m.row(l, m.blockBottom(l)))
-	// A block taller than the body it was given is the body's whole answer.
-	if len(out) > avail {
-		out = out[:avail]
+	return append(out, m.blockBottom(width))
+}
+
+// toolLines is how much of a tool result the block shows: the cap by default,
+// everything when the operator expands it.
+func (m *model) toolLines() int {
+	if m.expandTools {
+		return 1 << 20
+	}
+	return toolBodyLines
+}
+
+// toolBody wraps the result to the inside of the block and caps it, because a
+// result that prints a thousand lines would bury the conversation.
+func toolBody(result string, width, maxLines int) []string {
+	var out []string
+	for _, line := range strings.Split(strings.TrimRight(result, "\n"), "\n") {
+		out = append(out, wrapLine(line, max(1, width))...)
+	}
+	if len(out) > maxLines {
+		more := len(out) - maxLines
+		out = append(out[:maxLines], fmt.Sprintf("… %d more lines", more))
 	}
 	return out
+}
+
+// toolSummary is the argument line on the border. A known key reads as a
+// command or a path; otherwise the raw JSON is the honest thing to show.
+func toolSummary(args string) string {
+	var obj map[string]any
+	if json.Unmarshal([]byte(args), &obj) == nil {
+		for _, key := range []string{"command", "path", "url", "query", "pattern", "name", "prompt"} {
+			if s, ok := obj[key].(string); ok && strings.TrimSpace(s) != "" {
+				return collapse(s)
+			}
+		}
+	}
+	return collapse(args)
+}
+
+// collapse folds whitespace so an argument summary stays one line.
+func collapse(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// imageLabel names the images attached to a turn, for the transcript.
+func imageLabel(images []string) string {
+	names := make([]string, len(images))
+	for i, path := range images {
+		names[i] = filepath.Base(path)
+	}
+	label := fmt.Sprintf("%d image", len(names))
+	if len(names) > 1 {
+		label = fmt.Sprintf("%d images", len(names))
+	}
+	return label + "  ·  " + strings.Join(names, ", ")
+}
+
+// sizeBytes names a byte count in the units a summary line uses.
+func sizeBytes(n int) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	}
 }
 
 // blockTop lays the title row: the corner and pad, the name, its args, then the
 // horizontal fill to the far corner. A title longer than the row is elided, so
 // the corner is always the last cell.
-func (m model) blockTop(l layout) []segment.Seg {
+func (m *model) blockTop(width int, name, args string) []segment.Seg {
 	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
-	name := segment.Seg{Text: toolName, FG: th.States[toolState].Colour, BG: th.Palette.RailBG}
-	args := segment.Seg{Text: toolArgs, FG: th.Palette.RailDim, BG: th.Palette.RailBG}
-	budget := max(l.width-3, 0)
-	if cells.Cells(name.Text) > budget {
-		name.Text = cells.Clip(name.Text, budget)
-		args.Text = ""
-	} else if used := cells.Cells(name.Text) + cells.Cells(args.Text); used > budget {
-		args.Text = cells.Clip(args.Text, budget-cells.Cells(name.Text))
+	nameSeg := segment.Seg{Text: name, FG: th.States["working"].Colour, BG: th.Palette.RailBG}
+	argSeg := segment.Seg{Text: args, FG: th.Palette.RailDim, BG: th.Palette.RailBG}
+	budget := max(width-3, 0)
+	if cells.Cells(nameSeg.Text)+cells.Cells(argSeg.Text) > budget {
+		if cells.Cells(nameSeg.Text) > budget {
+			nameSeg.Text = cells.Clip(nameSeg.Text, budget)
+			argSeg.Text = ""
+		} else {
+			argSeg.Text = cells.Clip(argSeg.Text, budget-cells.Cells(nameSeg.Text))
+		}
 	}
-	used := cells.Cells(name.Text) + cells.Cells(args.Text)
+	if argSeg.Text != "" {
+		argSeg.Text = " " + argSeg.Text
+	}
+	used := cells.Cells(nameSeg.Text) + cells.Cells(argSeg.Text)
 	fill := strings.Repeat(th.Glyphs.BorderHorizontal, max(budget-used, 0))
 
 	top := border
 	top.Text = th.Glyphs.BorderTopLeft + " "
 	end := border
 	end.Text = fill + th.Glyphs.BorderTopRight
-	return []segment.Seg{top, name, args, end}
+	return []segment.Seg{top, nameSeg, argSeg, end}
 }
 
 // blockLine is one body row: the vertical borders and the text padded to the
 // inner width.
-func (m model) blockLine(text string, l layout) []segment.Seg {
-	inner := max(l.width-4, 0)
+func (m *model) blockLine(width int, text string) []segment.Seg {
+	inner := max(width-4, 0)
 	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
 	lead := border
 	lead.Text = th.Glyphs.BorderVertical + " "
@@ -238,10 +549,10 @@ func (m model) blockLine(text string, l layout) []segment.Seg {
 }
 
 // blockBottom closes the block with the horizontal run the top opened.
-func (m model) blockBottom(l layout) []segment.Seg {
+func (m *model) blockBottom(width int) []segment.Seg {
 	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
 	lead := border
-	lead.Text = th.Glyphs.BorderBottomLeft + strings.Repeat(th.Glyphs.BorderHorizontal, max(l.width-2, 0))
+	lead.Text = th.Glyphs.BorderBottomLeft + strings.Repeat(th.Glyphs.BorderHorizontal, max(width-2, 0))
 	tail := border
 	tail.Text = th.Glyphs.BorderBottomRight
 	return []segment.Seg{lead, tail}
@@ -249,17 +560,28 @@ func (m model) blockBottom(l layout) []segment.Seg {
 
 // headerRow names the session and the model on the left and pins the bill on
 // the right.
-func (m model) headerRow(l layout) []segment.Seg {
+func (m *model) headerRow(l layout) []segment.Seg {
 	left := []segment.Seg{
 		{Text: "sin", FG: th.Palette.RailHeader, BG: th.Palette.RailBG, Bold: true},
-		{Text: " · " + m.session + " · " + modelName, FG: th.Palette.RailDim, BG: th.Palette.RailBG},
+		{Text: " · " + m.session + " · " + shortModel(m.modelID), FG: th.Palette.RailDim, BG: th.Palette.RailBG},
 	}
-	right := []segment.Seg{{Text: billText, FG: th.Palette.RailDim, BG: th.Palette.RailBG}}
+	var right []segment.Seg
+	if meter := m.meter(); meter != "" {
+		right = []segment.Seg{{Text: meter, FG: th.Palette.RailDim, BG: th.Palette.RailBG}}
+	}
 	return m.row(l, spread(left, right, l.width))
 }
 
+// meter is the measured bill, read from the log's usage records.
+func (m *model) meter() string {
+	if m.log == nil {
+		return ""
+	}
+	return sin.MeterLine(m.log.Transcript(), m.budget)
+}
+
 // ruleRow is the dim horizontal rule above the prompt.
-func (m model) ruleRow(l layout) []segment.Seg {
+func (m *model) ruleRow(l layout) []segment.Seg {
 	return m.row(l, []segment.Seg{{
 		Text: strings.Repeat(th.Glyphs.BorderHorizontal, l.width),
 		FG:   th.Palette.RailDim,
@@ -271,7 +593,7 @@ func (m model) ruleRow(l layout) []segment.Seg {
 // caret cell. The caret is a reverse-video cell, painted by fill because the
 // segment vocabulary has no reverse attribute. The window and the caret column
 // are measured in cells, so a wide rune before the caret moves it two columns.
-func (m model) promptRow(l layout) rowRun {
+func (m *model) promptRow(l layout) rowRun {
 	room := max(l.width-2, 0)
 	if room == 0 {
 		// Two cells hold the rail and its space and nothing else, and one cell
@@ -349,15 +671,18 @@ func promptWindow(prompt []rune, caret, room int) (before, caretCh, after string
 	return before, caretCh, after, caretOffset
 }
 
-// footerRow is the key hint bar with the bill pinned right.
-func (m model) footerRow(l layout) []segment.Seg {
+// footerRow is the key hint bar with the status pinned right: a notice, the
+// busy spinner, or the bill.
+func (m *model) footerRow(l layout) []segment.Seg {
 	bar := hintbar.Bar{
 		Hints: []hintbar.Hint{
-			{Keys: []string{"q"}, Label: "quit"},
-			{Keys: []string{"esc"}, Label: "cancel"},
 			{Keys: []string{"enter"}, Label: "send"},
+			{Keys: []string{"esc"}, Label: "cancel"},
+			{Keys: []string{"ctrl+c"}, Label: "quit"},
+			{Keys: []string{"ctrl+t"}, Label: "thinking"},
+			{Keys: []string{"ctrl+o"}, Label: "tools"},
 		},
-		Right: []segment.Seg{{Text: billText, FG: th.Palette.RailDim, BG: th.Palette.RailBG}},
+		Right: m.statusSegs(),
 	}
 	segs := segment.ClipSegs(bar.Segments(l.width, th), l.width)
 	if pad := l.width - segment.SegCells(segs); pad > 0 {
@@ -370,8 +695,32 @@ func (m model) footerRow(l layout) []segment.Seg {
 	return m.row(l, segs)
 }
 
+// statusSegs is the footer's right side: what the last action said, the turn in
+// flight, or the measured bill.
+func (m *model) statusSegs() []segment.Seg {
+	if m.notice != "" {
+		fg := th.Palette.RailDim
+		if m.noticeErr {
+			fg = th.States["error"].Colour
+		}
+		return []segment.Seg{{Text: m.notice, FG: fg, BG: th.Palette.RailBG}}
+	}
+	if m.busy {
+		label := m.label
+		if label == "" {
+			label = "thinking"
+		}
+		text := spinnerFrames[m.spin%len(spinnerFrames)] + " " + label
+		return []segment.Seg{{Text: text, FG: th.States["working"].Colour, BG: th.Palette.RailBG}}
+	}
+	if meter := m.meter(); meter != "" {
+		return []segment.Seg{{Text: meter, FG: th.Palette.RailDim, BG: th.Palette.RailBG}}
+	}
+	return nil
+}
+
 // groundRow is an empty row on the rail ground.
-func (m model) groundRow() []segment.Seg {
+func (m *model) groundRow() []segment.Seg {
 	return []segment.Seg{ground(m.cols)}
 }
 
@@ -385,13 +734,13 @@ func ground(n int) segment.Seg {
 }
 
 // marginSeg is the one-cell ground margin beside the content.
-func (m model) marginSeg() segment.Seg {
+func (m *model) marginSeg() segment.Seg {
 	return segment.Seg{Text: " ", FG: th.Palette.RailBG, BG: th.Palette.RailBG}
 }
 
 // row wraps content runs in the margins. The layout's width already excludes
 // them, so a caller hands the content alone.
-func (m model) row(l layout, segs []segment.Seg) []segment.Seg {
+func (m *model) row(l layout, segs []segment.Seg) []segment.Seg {
 	if l.margin == 0 {
 		return segs
 	}
@@ -425,7 +774,7 @@ func spread(left, right []segment.Seg, width int) []segment.Seg {
 }
 
 // wrapLine breaks text into rows of at most width cells, at its spaces. A word
-// wider than the row hard-breaks at the width, because the band has no room to
+// wider than the row hard-breaks at the width, because the body has no room to
 // elide and a long address must still be readable. Cutting walks grapheme
 // clusters, so a wide rune counts its cells and is never split.
 func wrapLine(text string, width int) []string {
@@ -474,7 +823,7 @@ func rgb(c theme.RGB) theme.Color {
 // fill writes the frame to a screen. The prompt row is split at the caret so
 // that one cell goes out as reverse video: Screen writes runs in order, so the
 // caret cannot be painted over the row afterwards.
-func (m model) fill(s *tui.Screen) {
+func (m *model) fill(s *tui.Screen) {
 	for y, r := range m.frame() {
 		if r.caret < 0 {
 			s.Row(0, y, r.segs)
@@ -533,20 +882,20 @@ func splitAt(segs []segment.Seg, col int) (before []segment.Seg, ch string, afte
 }
 
 // screen is the frame on a screen of its own size, ready for Paint or Bytes.
-func (m model) screen() *tui.Screen {
+func (m *model) screen() *tui.Screen {
 	s := tui.NewScreen(max(m.cols, 1), max(m.rows, 1))
 	m.fill(s)
 	return s
 }
 
 // paint draws one frame to w in one write.
-func (m model) paint(w io.Writer) error {
+func (m *model) paint(w io.Writer) error {
 	return m.screen().Paint(w)
 }
 
-// View is the frame as plain text: one row per line, no escapes. It is what a
+// view is the frame as plain text: one row per line, no escapes. It is what a
 // pipe gets, and the caret cell is an ordinary cell there.
-func (m model) view() string {
+func (m *model) view() string {
 	var buf bytes.Buffer
 	for _, r := range m.frame() {
 		var line strings.Builder
