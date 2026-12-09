@@ -261,6 +261,23 @@ func caretInBlock(t *testing.T, m *model) (row, col int) {
 	return row, col
 }
 
+// blockText is the prompt block's rows as plain text: the text area only, with
+// the indent and the padding trimmed off the tail.
+func blockText(t *testing.T, m *model) []string {
+	t.Helper()
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+	out := make([]string, 0, l.promptRows)
+	for y := l.prompt; y < l.prompt+l.promptRows; y++ {
+		var b strings.Builder
+		for x := l.margin + 2; x < l.margin+l.width; x++ {
+			b.WriteString(grid.Cell(x, y).Content)
+		}
+		out = append(out, strings.TrimRight(b.String(), " "))
+	}
+	return out
+}
+
 // frameIsWholeRows pins the two facts every size must hold: the frame is rows
 // tall, and every row is exactly cols cells.
 func frameIsWholeRows(t *testing.T, m *model) {
@@ -469,6 +486,84 @@ func TestPromptBlockWindowsPastEightRows(t *testing.T) {
 	if !strings.HasPrefix(lines[l.prompt][l.margin:], th.Glyphs.WorkspaceBar) {
 		t.Fatalf("a short line's only row carries no rail glyph")
 	}
+}
+
+// TestPromptNewlineStartsARow pins the typed newline: shift+enter and ctrl+j
+// each break the row and put the caret at column 0 of the row they start. The
+// key sends nothing.
+func TestPromptNewlineStartsARow(t *testing.T) {
+	for _, key := range []string{"shift+enter", "ctrl+j"} {
+		m := newModel("main")
+		m.cols, m.rows = 40, 12
+		fake := &fakeChat{}
+		m.agent = fake
+		typeLine(m, "ab")
+		if cmds := m.key(tui.Key{Name: key}); cmds != nil {
+			t.Fatalf("%s asked for %+v, want no send", key, cmds)
+		}
+		if got, want := string(m.prompt), "ab\n"; got != want {
+			t.Fatalf("%s left %q, want %q", key, got, want)
+		}
+		if m.caret != len(m.prompt) {
+			t.Fatalf("%s left the caret at %d, want the end %d", key, m.caret, len(m.prompt))
+		}
+		l := m.layoutOf()
+		if l.promptRows != 2 {
+			t.Fatalf("%s painted %d rows, want two", key, l.promptRows)
+		}
+		row, col := caretInBlock(t, m)
+		if row != l.prompt+1 || col != l.margin+2 {
+			t.Fatalf("%s put the caret at (%d,%d), want the second row at column %d", key, row, col, l.margin+2)
+		}
+		if fake.calls != 0 {
+			t.Fatalf("%s sent the line", key)
+		}
+		frameIsWholeRows(t, m)
+	}
+}
+
+// TestPromptNewlineSplitsTheRowMidLine pins the break point: a newline inside a
+// line splits the row where it stands, not at the space or the word before it.
+func TestPromptNewlineSplitsTheRowMidLine(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 40, 14
+	m.setInput("alpha beta", 8)
+	m.key(tui.Key{Name: "shift+enter"})
+	if got, want := string(m.prompt), "alpha be\nta"; got != want {
+		t.Fatalf("the line is %q, want %q", got, want)
+	}
+	l := m.layoutOf()
+	if l.promptRows != 2 {
+		t.Fatalf("the block is %d rows, want two", l.promptRows)
+	}
+	rows := blockText(t, m)
+	if len(rows) != 2 || rows[0] != "alpha be" || rows[1] != "ta" {
+		t.Fatalf("the block paints %q, want the split at the caret", rows)
+	}
+	row, col := caretInBlock(t, m)
+	if row != l.prompt+1 || col != l.margin+2 {
+		t.Fatalf("the caret is at (%d,%d), want the tail's column 0", row, col)
+	}
+}
+
+// TestPromptCapHoldsAcrossNewlines pins the cap with both breaks at once: three
+// newlines and a long line keep the block at eight rows, and the caret's row is
+// still painted.
+func TestPromptCapHoldsAcrossNewlines(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 40, 16
+	room := promptRoom(m.layoutOf().width)
+	line := "\n\n\n" + strings.Repeat("x", 10*room)
+	m.setInput(line, len([]rune(line)))
+	l := m.layoutOf()
+	if l.promptRows != promptMaxRows {
+		t.Fatalf("the block is %d rows, want the cap of %d", l.promptRows, promptMaxRows)
+	}
+	row, _ := caretInBlock(t, m)
+	if row != l.prompt+l.promptRows-1 {
+		t.Fatalf("the caret is on block row %d, want the last of %d", row-l.prompt, l.promptRows)
+	}
+	frameIsWholeRows(t, m)
 }
 
 // TestPromptBlockKeepsAWideRuneWhole pins the edge case: a wide rune that would

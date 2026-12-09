@@ -374,6 +374,32 @@ func TestPickerClosesWhenTheCommandEnds(t *testing.T) {
 	}
 }
 
+// TestPickerClosesOnWhitespace pins the open rule against every whitespace
+// that can stand in the line: a space, a tab and a newline each start the
+// argument, so the line is not a command name any more.
+func TestPickerClosesOnWhitespace(t *testing.T) {
+	m := newModel("main")
+	typeLine(m, "/new")
+	if !m.pickerOpen() {
+		t.Fatal("/new did not open the picker")
+	}
+	m.key(tui.Key{Name: "shift+enter"})
+	if m.pickerOpen() {
+		t.Fatalf("a newline left the picker open on %q", string(m.prompt))
+	}
+	if got, want := string(m.prompt), "/new\n"; got != want {
+		t.Fatalf("the newline left %q, want %q", got, want)
+	}
+
+	for _, line := range []string{"/new\tx", "/new\nx"} {
+		m := newModel("main")
+		m.setInput(line, len([]rune(line)))
+		if m.pickerOpen() {
+			t.Fatalf("%q left the picker open", line)
+		}
+	}
+}
+
 // TestHistorySurvivesTheClosedPicker pins recall against the picker: esc clears
 // the command line, and up on the empty line recalls a sent one.
 func TestHistorySurvivesTheClosedPicker(t *testing.T) {

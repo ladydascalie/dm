@@ -252,6 +252,10 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		}
 	case "enter":
 		return m.enter()
+	case "shift+enter", "ctrl+j":
+		// A newline is content, not a send: the prompt block breaks its row
+		// here and the caret moves to the start of the next one.
+		m.insert('\n')
 	case "up":
 		m.recallUp()
 	case "down":
@@ -282,12 +286,17 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		if !ok {
 			return nil
 		}
-		m.prompt = append(m.prompt, 0)
-		copy(m.prompt[m.caret+1:], m.prompt[m.caret:])
-		m.prompt[m.caret] = r
-		m.caret++
+		m.insert(r)
 	}
 	return nil
+}
+
+// insert puts one rune at the caret and moves the caret past it.
+func (m *model) insert(r rune) {
+	m.prompt = append(m.prompt, 0)
+	copy(m.prompt[m.caret+1:], m.prompt[m.caret:])
+	m.prompt[m.caret] = r
+	m.caret++
 }
 
 // printable reads a decoded key name as the rune it inserts. The decoder names
@@ -340,7 +349,9 @@ func (m *model) maxOffset() int {
 	return max(0, rows-l.bodyRows)
 }
 
-// enter sends the line, or runs the command it names.
+// enter sends the line, or runs the command it names. The trim takes the
+// leading and trailing whitespace only, so a newline inside the line stays in
+// the content the model receives.
 func (m *model) enter() []tui.Cmd {
 	if m.busy {
 		m.notice, m.noticeErr = "busy: finish or esc first", true
@@ -609,11 +620,12 @@ func (m *model) command(text string) []tui.Cmd {
 }
 
 // pickerOpen says the picker exists. It is derived, never a flag: the line is
-// non-empty, starts with the slash and holds no space, because a space starts
-// the argument and the line is not a command name any more.
+// non-empty, starts with the slash and holds no whitespace, because whitespace
+// starts the argument and the line is not a command name any more. A newline
+// counts, so a command line that breaks a row is an argument line.
 func (m *model) pickerOpen() bool {
 	line := string(m.prompt)
-	return len(line) > 0 && strings.HasPrefix(line, "/") && !strings.Contains(line, " ")
+	return len(line) > 0 && strings.HasPrefix(line, "/") && !strings.ContainsFunc(line, unicode.IsSpace)
 }
 
 // pickerQuery is the line after the slash, which is what the filter ranks.
