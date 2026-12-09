@@ -4,13 +4,19 @@ var observeCommands = []cliCommand{
 	// Observe: read a pane or the tree without touching it.
 	{
 		name:    "sin",
-		args:    "[--once]",
-		summary: "open a live conversation over sin's session log",
+		args:    "[--once] [-p text] [--prompt|--stats|--config|--tools|--skills]",
+		summary: "open a live conversation over sin's session log, or answer one headless switch",
 		flags: []cliFlag{
 			{"s", "name", "session name"},
 			{"once", "", "print one frame and exit"},
+			{"p", "text", "send one turn, stream the answer to stdout and exit"},
+			{"prompt", "", "print the preamble, the context, the skills, the system prompt and the fold prompt"},
+			{"stats", "", "print the session timetable"},
+			{"config", "", "print the model, the budget, the dir and each path, present or absent"},
+			{"tools", "", "list every registered tool and its origin"},
+			{"skills", "", "list every discovered skill as advertised or hidden"},
 		},
-		example: `dm sin`,
+		example: `dm sin -p 'what changed today?'`,
 		group:   groupObserve,
 	},
 	{

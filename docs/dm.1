@@ -209,14 +209,26 @@ focus the previous window
 .br
 \fB--s name\fP session name
 .TP
-\fBdm sin [--once]\fP
-open a live conversation over sin's session log
+\fBdm sin [--once] [-p text] [--prompt|--stats|--config|--tools|--skills]\fP
+open a live conversation over sin's session log, or answer one headless switch
 .br
 \fB--s name\fP session name
 .br
 \fB--once\fP print one frame and exit
 .br
-Example: \fBdm sin\fP
+\fB--p text\fP send one turn, stream the answer to stdout and exit
+.br
+\fB--prompt\fP print the preamble, the context, the skills, the system prompt and the fold prompt
+.br
+\fB--stats\fP print the session timetable
+.br
+\fB--config\fP print the model, the budget, the dir and each path, present or absent
+.br
+\fB--tools\fP list every registered tool and its origin
+.br
+\fB--skills\fP list every discovered skill as advertised or hidden
+.br
+Example: \fBdm sin -p 'what changed today?'\fP
 .TP
 \fBdm status [pane]\fP
 show OSC 7501 agent status

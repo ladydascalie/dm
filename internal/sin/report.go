@@ -1,0 +1,127 @@
+package sin
+
+// The headless reports: the doors a pipe or a script uses instead of the screen.
+// Each one writes a section and returns. None of them calls the model, and none
+// of them needs a key.
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+// ReportConfig writes the resolved settings and every path sin reads, each
+// marked present or absent. The key's source is named when there is one, so
+// "present" never hides where the value came from.
+func ReportConfig(w io.Writer, cfg Config) {
+	fmt.Fprintf(w, "model    %s\n", cfg.Model)
+	fmt.Fprintf(w, "budget   %d tok\n", cfg.Budget)
+	fmt.Fprintf(w, "dir      %s\n", cfg.Dir)
+	presence(w, "config", filepath.Join(cfg.Dir, "config.json"))
+	presence(w, "prompt", filepath.Join(cfg.Dir, "system.md"))
+	// The embedded and fold prompts are compiled in, so they are present in
+	// every build and have no path of their own to stat.
+	carried(w, "embedded", "prompts/system.md")
+	carried(w, "fold", "prompts/fold.md")
+	presence(w, "key", filepath.Join(cfg.Dir, "key"))
+	if cfg.KeyFrom != "" {
+		fmt.Fprintf(w, "%-8s %s\n", "key from", cfg.KeyFrom)
+	}
+	presence(w, "agents", filepath.Join(homeDir(), ".agents", "AGENTS.md"))
+	presence(w, "tools", filepath.Join(cfg.Dir, "tools"))
+	presence(w, "state", cfg.State)
+}
+
+// presence names one path and whether it is on disk.
+func presence(w io.Writer, label, path string) {
+	state := "absent"
+	if fileExists(path) {
+		state = "present"
+	}
+	fmt.Fprintf(w, "%-8s %-40s %s\n", label, path, state)
+}
+
+// carried marks a path the binary carries: it is present in every build.
+func carried(w io.Writer, label, path string) {
+	fmt.Fprintf(w, "%-8s %-40s %s\n", label, path, "present")
+}
+
+// ReportPrompt writes what one call would send: the preamble, the context
+// files, the skill advertisement and the total, then the two prompts in full.
+func ReportPrompt(w io.Writer, p Prompts) {
+	fmt.Fprintf(w, "preamble  %s  %d chars\n", p.Source, len(p.Base))
+	for _, f := range p.Context {
+		fmt.Fprintf(w, "context   %s  %d chars\n", f.Path, len(f.Body))
+	}
+	fmt.Fprintf(w, "skills    %d advertised  %d chars\n", advertised(p.Skills), len(skillsPrompt(p.Skills)))
+	fmt.Fprintf(w, "total     %d chars  ~%d tok\n\n", len(p.System), len(p.System)/4)
+	fmt.Fprintln(w, p.System)
+	fmt.Fprintf(w, "\n--- fold  prompts/fold.md  %d chars ---\n%s\n", len(p.Fold), p.Fold)
+}
+
+// advertised counts the skills the model is told about: a hidden skill is in
+// the set, but never in the advertisement.
+func advertised(skills []Skill) int {
+	n := 0
+	for _, s := range skills {
+		if !s.Hidden {
+			n++
+		}
+	}
+	return n
+}
+
+// ReportSkills writes every discovered skill, with the description length that
+// is paid on every call and the file it was read from.
+func ReportSkills(w io.Writer, p Prompts) {
+	for _, s := range p.Skills {
+		state := "advertised"
+		if s.Hidden {
+			state = "hidden"
+		}
+		fmt.Fprintf(w, "%-11s %-22s %5d chars  %s\n", state, s.Name, len(s.Description), s.Path)
+	}
+}
+
+// ReportTools writes every registered tool and where it came from. The registry
+// is built exactly as a live one is, so what it lists is what a turn would send.
+// A tool that failed to describe itself comes back as a note for the caller to
+// report; it is not a failure of the listing.
+func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
+	prompts := LoadPrompts(DefaultPromptPaths(cfg))
+	if o.Prompts != nil {
+		prompts = *o.Prompts
+	}
+	runner := o.Runner
+	if runner == nil {
+		runner = LocalRunner{Root: cfg.Workspace}
+	}
+	hooks := o.Hooks
+	if hooks == nil {
+		hooks = NopHooks{}
+	}
+	r := newRegistry(toolsConfig{
+		root:    cfg.Workspace,
+		sh:      runner,
+		asker:   o.Asker,
+		hooks:   hooks,
+		skills:  prompts.SkillMap(),
+		session: session,
+	})
+	env := o.Env
+	if env == nil {
+		env = os.Getenv
+	}
+	notes := r.discover(env)
+	for _, t := range r.list() {
+		fmt.Fprintf(w, "%-10s %s\n", t.Name, t.Origin)
+	}
+	return notes
+}
+
+// ReportStats writes one session's timetable. It reads the log alone, so a
+// session can be reported while a turn is still appending to it.
+func ReportStats(w io.Writer, log *Session, id string) {
+	BuildStats(log.Transcript()).Render(w, id)
+}

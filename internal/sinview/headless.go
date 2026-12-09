@@ -1,0 +1,154 @@
+package sinview
+
+// The headless doors: one section written to a pipe, or one turn streamed to
+// it. Nothing here paints a frame, and only the one-shot turn opens the model.
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"dm/internal/sin"
+)
+
+// Headless is what a pipe or a script asks for instead of the screen. It is
+// sin's own flag set; one run answers one switch.
+type Headless struct {
+	// OneShot is -p: send one turn, stream the answer, exit.
+	OneShot string
+	// Prompt is --prompt: print the prompt report.
+	Prompt bool
+	// Stats is --stats: print the session timetable.
+	Stats bool
+	// Config is --config: print the settings and every path.
+	Config bool
+	// Tools is --tools: list the registry.
+	Tools bool
+	// Skills is --skills: list discovery.
+	Skills bool
+}
+
+// Active reports whether a headless switch was set.
+func (h Headless) Active() bool {
+	return h.OneShot != "" || h.Prompt || h.Stats || h.Config || h.Tools || h.Skills
+}
+
+// runHeadless answers one headless request. Only -p needs a key: the reports
+// print what the config and the filesystem already say, and the timetable reads
+// the log without one.
+func runHeadless(ctx context.Context, o Options, id string) int {
+	cfg, cfgErr := sin.LoadConfig()
+	if cfg.State == "" {
+		fmt.Fprintf(o.ErrOut, "sin: no session directory: %v\n", cfgErr)
+		return 1
+	}
+	prompts := sin.LoadPrompts(sin.DefaultPromptPaths(cfg))
+	switch {
+	case o.Headless.Config:
+		sin.ReportConfig(o.Out, cfg)
+	case o.Headless.Skills:
+		sin.ReportSkills(o.Out, prompts)
+	case o.Headless.Prompt:
+		sin.ReportPrompt(o.Out, prompts)
+	case o.Headless.Tools:
+		for _, note := range sin.ReportTools(o.Out, cfg, sin.Options{
+			Runner:  reportRunner(cfg),
+			Asker:   newAsker(cfg),
+			Hooks:   sin.NopHooks{},
+			Prompts: &prompts,
+		}, id) {
+			fmt.Fprintln(o.ErrOut, "sin: tool", note)
+		}
+	case o.Headless.Stats:
+		return runStats(o, cfg, id)
+	default:
+		return runOneShot(ctx, o, cfg, cfgErr, id)
+	}
+	return 0
+}
+
+// runStats writes the timetable of an existing session. A missing log is
+// refused: an empty file made by the report would say nothing.
+func runStats(o Options, cfg sin.Config, id string) int {
+	path := filepath.Join(cfg.State, id+".jsonl")
+	if _, err := os.Stat(path); err != nil {
+		fmt.Fprintf(o.ErrOut, "sin: no session %q at %s\n", id, path)
+		return 1
+	}
+	log, err := sin.OpenSession(cfg.State, id)
+	if err != nil {
+		fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
+		return 1
+	}
+	defer func() { _ = log.Close() }()
+	sin.ReportStats(o.Out, log, id)
+	return 0
+}
+
+// runOneShot streams one turn to the pipe and exits. stdout carries the answer
+// alone; tool traffic goes to stderr, so a script can consume the answer.
+func runOneShot(ctx context.Context, o Options, cfg sin.Config, cfgErr error, id string) int {
+	if cfgErr != nil {
+		fmt.Fprintf(o.ErrOut, "sin: %v\n", cfgErr)
+		return 1
+	}
+	log, err := sin.OpenSession(cfg.State, id)
+	if err != nil {
+		fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
+		return 1
+	}
+	defer func() { _ = log.Close() }()
+
+	a := openOneShot(cfg, log, o.Out, o.ErrOut)
+	// A one-shot has no pane to carry its status, so the box is the only way a
+	// fleet learns it finished. The status frame goes nowhere: the pipe holds
+	// the answer.
+	hooks := newHooks(io.Discard, nil)
+	if err := a.Turn(ctx, o.Headless.OneShot); err != nil {
+		fmt.Fprintln(o.ErrOut, err)
+		hooks.Post(sin.StateError, "one-shot failed: "+err.Error(), id)
+		return 1
+	}
+	hooks.Post(sin.StateDone, "one-shot finished", id)
+	fmt.Fprintln(o.Out)
+	return 0
+}
+
+// openOneShot builds the loop the pipe reads: the same prompts and tools as the
+// view, with the answer written as it arrives and the steps on stderr.
+func openOneShot(cfg sin.Config, log *sin.Session, out, errOut io.Writer) *sin.Agent {
+	prompts := sin.LoadPrompts(sin.DefaultPromptPaths(cfg))
+	a := sin.NewAgent(cfg, log, sin.Options{
+		Runner:  newRunner(cfg, log),
+		Hooks:   newHooks(io.Discard, nil),
+		Asker:   newAsker(cfg),
+		Prompts: &prompts,
+	})
+	a.Stream = func(s string) { fmt.Fprint(out, s) }
+	a.Steps = stepPrinter(errOut)
+	return a
+}
+
+// stepPrinter draws tool traffic on stderr, so a pipe's stdout holds the answer
+// alone.
+func stepPrinter(w io.Writer) func(sin.Turn) {
+	return func(s sin.Turn) {
+		switch s.Kind {
+		case "tool":
+			fmt.Fprintf(w, "▸ %s %s\n", s.Name, clipLine(s.Text, 160))
+		case "result":
+			fmt.Fprintf(w, "← %s\n", clipLine(s.Text, 160))
+		}
+	}
+}
+
+// reportRunner is the runner a report names: the same choice a live session
+// makes, without adopting the shelf pane a session owns.
+func reportRunner(cfg sin.Config) sin.Runner {
+	if os.Getenv("DM_SESSION") == "" || os.Getenv("DM_PANE") == "" {
+		return sin.LocalRunner{Root: cfg.Workspace}
+	}
+	return &dmRunner{session: os.Getenv("DM_SESSION"), name: "sin-report", root: cfg.Workspace}
+}
