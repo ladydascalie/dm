@@ -596,12 +596,12 @@ func (m *model) bandRows(width int, text string, images []string) [][]segment.Se
 	}
 	out := [][]segment.Seg{band("")}
 	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
-		for _, row := range wrapLine(line, max(width-4, 1)) {
-			out = append(out, band("  "+row))
+		for _, row := range wrapLineAt(line, max(width-4, 1), bandInset) {
+			out = append(out, band(strings.Repeat(" ", bandInset)+row))
 		}
 	}
 	if len(images) > 0 {
-		out = append(out, band("  "+imageLabel(images)))
+		out = append(out, band(strings.Repeat(" ", bandInset)+imageLabel(images)))
 	}
 	return append(out, band(""))
 }
@@ -644,7 +644,7 @@ func (m *model) toolLines() int {
 func toolBody(result string, width, maxLines int) []string {
 	var out []string
 	for _, line := range strings.Split(strings.TrimRight(result, "\n"), "\n") {
-		out = append(out, wrapLine(line, max(1, width))...)
+		out = append(out, wrapLineAt(line, max(1, width), blockInset)...)
 	}
 	if len(out) > maxLines {
 		more := len(out) - maxLines
@@ -702,8 +702,8 @@ func sizeBytes(n int) string {
 // the corner is always the last cell.
 func (m *model) blockTop(width int, name, args string) []segment.Seg {
 	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
-	nameSeg := segment.Seg{Text: name, FG: th.States["working"].Colour, BG: th.Palette.RailBG}
-	argSeg := segment.Seg{Text: args, FG: th.Palette.RailDim, BG: th.Palette.RailBG}
+	nameSeg := segment.Seg{Text: sanitize(name, blockInset), FG: th.States["working"].Colour, BG: th.Palette.RailBG}
+	argSeg := segment.Seg{Text: sanitize(args, blockInset), FG: th.Palette.RailDim, BG: th.Palette.RailBG}
 	budget := max(width-3, 0)
 	if cells.Cells(nameSeg.Text)+cells.Cells(argSeg.Text) > budget {
 		if cells.Cells(nameSeg.Text) > budget {
@@ -732,7 +732,7 @@ func (m *model) blockLine(width int, text string) []segment.Seg {
 	inner := max(width-4, 0)
 	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
 	lead := border
-	lead.Text = th.Glyphs.BorderVertical + " "
+	lead.Text = th.Glyphs.BorderVertical + strings.Repeat(" ", blockInset-1)
 	tail := border
 	tail.Text = " " + th.Glyphs.BorderVertical
 	return []segment.Seg{
@@ -949,7 +949,7 @@ func (m *model) statusSegs() []segment.Seg {
 		if m.noticeErr {
 			fg = th.States["error"].Colour
 		}
-		segs = []segment.Seg{{Text: m.notice, FG: fg, BG: th.Palette.RailBG}}
+		segs = []segment.Seg{{Text: sanitize(m.notice, 0), FG: fg, BG: th.Palette.RailBG}}
 	case m.busy:
 		label := m.label
 		if label == "" {
@@ -1038,11 +1038,85 @@ func spread(left, right []segment.Seg, width int) []segment.Seg {
 	return append(out, right...)
 }
 
+// tabStop is the column a tab advances to: the next multiple of four cells. It
+// is the view's own stop, not the terminal's eight, because the frame never
+// hands a tab to the terminal at all.
+const tabStop = 4
+
+// bandInset and blockInset are the cells a wrapped line is indented by after it
+// is wrapped: the band's two pad cells, and the block's vertical and its space.
+// A tab is expanded against the column the row paints at, so the wrap is told
+// the inset and the row paints the same number of cells.
+const (
+	bandInset  = 2
+	blockInset = 2
+)
+
+// isControl reports whether r is a byte the view must never paint: the C0
+// controls, DEL, and the C1 block, which carries the eight-bit twins of ESC's
+// introducers. A terminal acts on them, so a row drops them instead of
+// measuring them as cells.
+func isControl(r rune) bool {
+	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f)
+}
+
+// hasControl reports whether text holds anything sanitize would change.
+func hasControl(text string) bool {
+	for _, r := range text {
+		if isControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitize is the view's own door for text it did not write: a model's answer,
+// a tool's result, a line read back from the log. Every control is dropped and
+// every tab becomes the spaces up to the next tab stop, so a painted row can
+// never carry a cursor move or an introducer. col is the column the text starts
+// at, so a tab lands on a stop the painted row sees.
+func sanitize(text string, col int) string {
+	if !hasControl(text) {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text) + tabStop)
+	start := 0
+	for i := 0; i < len(text); {
+		r, n := utf8.DecodeRuneInString(text[i:])
+		if !isControl(r) {
+			i += n
+			continue
+		}
+		b.WriteString(text[start:i])
+		col += cells.Cells(text[start:i])
+		if r == '\t' {
+			pad := tabStop - col%tabStop
+			b.WriteString(strings.Repeat(" ", pad))
+			col += pad
+		}
+		i += n
+		start = i
+	}
+	b.WriteString(text[start:])
+	return b.String()
+}
+
 // wrapLine breaks text into rows of at most width cells, at its spaces. A word
 // wider than the row hard-breaks at the width, because the body has no room to
 // elide and a long address must still be readable. Cutting walks grapheme
 // clusters, so a wide rune counts its cells and is never split.
 func wrapLine(text string, width int) []string {
+	return wrapLineAt(text, width, 0)
+}
+
+// wrapLineAt is wrapLine for a line painted from column col. The text is
+// sanitized before any width math, because a tab measured as zero cells is what
+// let it through: the measurement agreed with the row and not with the cursor.
+// A row the wrap breaks off is expanded against the first row's column; a break
+// lands at a space, so a tab past it has already become spaces.
+func wrapLineAt(text string, width, col int) []string {
+	text = sanitize(text, col)
 	if width < 1 || cells.Cells(text) <= width {
 		return []string{text}
 	}
