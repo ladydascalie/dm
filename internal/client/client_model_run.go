@@ -138,20 +138,38 @@ func probeTerminal() {
 	clipProbeAt = time.Now()
 }
 
+// kittyPush and kittyPop are the kitty keyboard protocol frames. The push asks
+// for the disambiguate flag alone, so shift+enter gets a sequence of its own
+// and every other key keeps the legacy encoding the input edge translates
+// back. One push, one pop, never nested: a resumed client pops before the exec
+// that starts the next one.
+const (
+	kittyPush = "\x1b[>1u"
+	kittyPop  = "\x1b[<u"
+)
+
 // enterScreen is the sequence that takes the terminal. A resumed client clears
 // the screen the client before it was painting: the terminal saved its main
 // screen when that client entered it, so clearing in place keeps that save
-// intact for the exit that ends the session.
+// intact for the exit that ends the session. The keyboard push rides the same
+// write, so a terminal that never gets the screen never gets the push either.
 func enterScreen(resumed bool) string {
 	if resumed {
-		return "\x1b[?25l\x1b[2J\x1b[H\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h"
+		return "\x1b[?25l\x1b[2J\x1b[H\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h" + kittyPush
 	}
-	return "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h"
+	return "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h" + kittyPush
+}
+
+// leaveScreenSequence is the sequence that hands the terminal back: the
+// keyboard pop, then the mouse and the screen, in the reverse of the order the
+// client took them.
+func leaveScreenSequence() string {
+	return kittyPop + "\x1b[?2004l\x1b[?1003l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l\x1b[0m"
 }
 
 // leaveScreen is the sequence that hands the terminal back.
 func leaveScreen() {
-	_, _ = os.Stdout.WriteString("\x1b[?2004l\x1b[?1003l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l\x1b[0m")
+	_, _ = os.Stdout.WriteString(leaveScreenSequence())
 }
 
 // sessionLoop is the state one attach loop carries across session switches.
@@ -173,7 +191,10 @@ func runSessions(l sessionLoop, name, layoutPath, notice string) error {
 			// build, which is the whole point of a restart: an upgrade lands on
 			// both sides without a detach. The alternate screen stays up across
 			// the exec, so the handover shows nothing; the terminal goes
-			// cooked first so the client that follows owns a restore.
+			// cooked first so the client that follows owns a restore. The
+			// keyboard pop goes here because a defer never runs across an exec:
+			// the resumed client pushes once, so this one must have popped.
+			_, _ = os.Stdout.WriteString(kittyPop)
 			l.restore()
 			return reexecSelf(name)
 		}
@@ -231,6 +252,7 @@ func (s *frameSink) wrote() bool { return s.n > 0 }
 func (t *tui) tick(now time.Time, pace *pacer, sink *frameSink) {
 	t.expireToasts(now)
 	t.expirePaste(now)
+	t.expireKitty(now)
 	t.expireOSCReply(now)
 	t.expireSwitcher(now)
 	t.expireCommandPalette(now)
