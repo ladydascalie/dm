@@ -65,12 +65,12 @@ and holds `State` (`internal/session/state.go#State`), in seven groups:
 | Group | Fields |
 |---|---|
 | Session | name, cols, rows, active workspace, sidebar width and `railSet`, the flag that separates an explicit zero (a hidden sidebar) from a state file written before the sidebar existed, project groups and their colours |
-| Tree | workspaces, windows, each window's root, every `PaneState` |
+| Tree | workspaces, windows, each window's root, every `PaneState` and the shelf group it joins |
 | Counters | `nextWorkspace`, `nextWindow`, `idVersion` |
 | Message log | the entries, in one append-only log any pane can post into, and `boxSeq`, the last sequence number it handed out |
 | Ask | the questions an agent puts to the reader, oldest first. Each holds its tool call and, once answered, the answer. `askSeq` is the last ask id handed out |
 | Secrets | the registry, one record per secret: `tool`, the command that prints the value; `reference`, what that tool resolves; `upstream`, the URL a request is forwarded to; `header`, the template the value is filled into. A record never holds a value (`internal/session/secret.go#Secret`). The server proxies a request to `upstream`, so a program uses the secret without holding it ([Secrets](09-secrets.md)) |
-| Shelved panes | `shelf`, the pane ids set aside; `shelfActive`, the member on screen; `shelfFolded`, whether the sidebar hides their rows (`internal/session/state.go#State`) |
+| Shelved panes | `shelf`, the pane ids set aside; `shelfActive`, the member on screen; `shelfFolded`, whether the sidebar hides their rows; `shelfGroupFolded`, the shelf groups whose rows the sidebar hides, where a name absent from the map takes the default of unfolded for the unnamed group and folded for a named one (`internal/session/state.go#State`) |
 
 `State.Save` (`internal/session/state.go#State.Save`) writes indented JSON to a
 temp file in the session directory, calls `Sync`, then renames it into place. A

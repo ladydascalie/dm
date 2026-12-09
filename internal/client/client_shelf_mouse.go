@@ -110,8 +110,11 @@ func (t *tui) shelfPressHeld(ev mouseEvent, x, y int, motion bool) bool {
 // must not also act on what it covers, and the wheel and hover outside move
 // nothing under a shelf the operator still sees.
 func (t *tui) shelfPressOutside(ev mouseEvent, x, y int, motion, wheel bool) bool {
-	if t.snap != nil && (rail.RailShelfAt(t.snap, x, y, t.railOff) != "" || rail.RailShelfHeaderAt(t.snap, x, y, t.railOff)) {
-		return false
+	if t.snap != nil {
+		_, onGroup := rail.RailShelfGroupAt(t.snap, x, y, t.railOff)
+		if onGroup || rail.RailShelfAt(t.snap, x, y, t.railOff) != "" || rail.RailShelfHeaderAt(t.snap, x, y, t.railOff) {
+			return false
+		}
 	}
 	if !ev.release && ev.btn&3 != 3 && !motion && !wheel {
 		t.closeShelfFloat()

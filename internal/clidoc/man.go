@@ -40,6 +40,7 @@ var manActionFields = []manField{
 	{"ratio", "split ratio, 0 to 1"},
 	{"nofocus", "do not move focus to the new pane"},
 	{"shelf", "split: leave the new pane on the shelf"},
+	{"group", "split: the shelf group the new pane joins, shown as a subheader in the sidebar"},
 	{"layout", "select-layout: even-horizontal, even-vertical, main-horizontal, main-vertical or tiled; next cycles the stored preset forward"},
 	{"on", "synchronize-panes: true or false; absent toggles"},
 	{"float", "float-open and float-close: the client-chosen float id"},

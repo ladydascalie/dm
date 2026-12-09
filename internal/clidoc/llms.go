@@ -439,7 +439,7 @@ func llmsRecipes(b *strings.Builder) {
 	b.WriteString("- `dm kill` stops a session's server. The panes keep running; attach again and they are there.\n")
 	b.WriteString("- `dm purge` removes dead sessions whose panes are gone. Add `--dry-run` to see the list first.\n")
 	b.WriteString("- `dm reset` discards a session and its panes for a full restart. It needs `--force`; `--all` resets every session.\n")
-	b.WriteString("- `toggle-fold` takes a workspace id, a window id, or `project:<name>` to fold a whole project group.\n")
+	b.WriteString("- `toggle-fold` takes a workspace id, a window id, `project:<name>` to fold a whole project group, `shelf` for the sidebar's shelf section, or `shelfgroup:<name>` for one shelf group, where a bare `shelfgroup:` names the default group.\n")
 	b.WriteString("- A bare word is a session name: `dm work` attaches to `work`, it does not run a command called `work`.\n")
 }
 

@@ -147,9 +147,12 @@ Every row kind has its own content:
 | workspace | the fold arrow, the name, the pane count, one blank row between blocks |
 | window | the fold arrow, the label from the `window-label` template, the branch, the dirty counts, a dim note row when the source pane has a commit message |
 | pane | the recorded name, the last `app=`, the pane id and the state glyph in the last content cell |
-| shelved pane | the pane row shape, under a shelf header |
+| shelf group subheader | the fold arrow, the group name and its member count, `sin (3)` |
+| shelved pane | the pane row shape, under its group's subheader |
 
 The source pane is the pane a window row reads. It is the focused pane when that pane carries a branch. Otherwise it is the first pane in the window that carries one. Failing both, it is the focused pane, then the window's first pane (`WindowSource`, `internal/rail/rail.go#WindowSource`).
+
+The shelf section ends the sidebar. Its header carries the fold for the whole section, and under it comes one subheader per shelf group that has members. A group is the name a split gave the shelved pane; the default group holds every pane no split named, and its subheader appears only once a named group exists, so an ungrouped shelf draws the rows it always did. The default group leads, then the named groups in name order, and each subheader paints its member count whether it is folded or open. A folded group hides only its member rows, so its subheader stays one press away, and the section's own fold hides every subheader and row independently of the group folds. The subheader's body answers its own group and the section header keeps the float summon (`RailShelfGroupAt`, `internal/rail/rail_hit.go#RailShelfGroupAt`). A name absent from the fold map takes the default: the unnamed group is unfolded and a named group is folded (`ShelfGroupIsFolded`, `internal/wire/wire.go#ShelfGroupIsFolded`).
 
 A group row paints the worst state of its members. A window row shows the worst of its panes. A workspace row shows the worst of its windows, and a project row the worst of its workspaces (`WorstState`, `internal/rail/rail_glyph.go#WorstState`). An unknown state never wins a rollup. A count appears only on a folded project or workspace row, where it is the only evidence of what the fold hides.
 
@@ -162,6 +165,9 @@ A press on the sidebar does one of these things:
 | press | result |
 | --- | --- |
 | the fold arrow on a project, workspace or window row | sends `toggle-fold` |
+| the fold arrow on the shelf section header | sends `toggle-fold` for `shelf` |
+| a shelf group subheader | sends `toggle-fold` for `shelfgroup:<name>`, the bare prefix for the default group |
+| the body of the shelf section header | opens or closes the shelf float |
 | a project header | sends `focus` for the first pane of the group's first workspace |
 | a workspace, window or pane row | sends `focus` for the first pane the row names |
 | a git mark | opens or closes the facts box for that pane |

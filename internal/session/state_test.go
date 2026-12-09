@@ -983,3 +983,81 @@ func TestLoadStateRejectsNullElements(t *testing.T) {
 		})
 	}
 }
+
+// TestShelfGroupRoundTrip proves a pane's shelf group and the group folds
+// survive a save and a reload, that a state with no fold map writes no key for
+// one, and that a state file written before either field existed loads with
+// every pane in the default group and no group folded.
+func TestShelfGroupRoundTrip(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st := NewStateAt(root, "groups")
+	st.Panes["w1p1"] = &PaneState{Group: "sin"}
+	st.Shelf = []string{"w1p1"}
+	st.ShelfGroupFolded = map[string]bool{"sin": true, "dev": false}
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadStateAt(root, "groups")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := got.Panes["w1p1"].Group; g != "sin" {
+		t.Fatalf("pane group = %q, want sin", g)
+	}
+	if !got.ShelfGroupFolded["sin"] || got.ShelfGroupFolded["dev"] {
+		t.Fatalf("group folds = %v, want sin folded and dev unfolded", got.ShelfGroupFolded)
+	}
+	// An absent name is not the default the fold rule applies: the map carries
+	// only the groups a hand has folded or unfolded.
+	if _, ok := got.ShelfGroupFolded["other"]; ok {
+		t.Fatalf("group folds = %v, want no entry for a group never touched", got.ShelfGroupFolded)
+	}
+
+	// A state with no fold map writes no key for one.
+	plain := NewStateAt(root, "plain")
+	plain.Panes["w1p1"] = &PaneState{Group: ""}
+	if err := plain.Save(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(plain.StatePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "shelfGroupFolded") {
+		t.Fatalf("a state with no group fold writes the key: %s", b)
+	}
+
+	// An older state file carries neither the fold map nor a pane's group.
+	const raw = `{
+  "name": "oldgroups",
+  "workspaces": [
+    {"id": "s1", "name": "main",
+     "windows": [{"id": "w1", "name": "one", "root": {"pane": "w1p1"}, "focus": "w1p1"}],
+     "active": 0}
+  ],
+  "active": 0,
+  "cols": 80,
+  "rows": 24,
+  "panes": {"w1p1": {"cols": 20, "rows": 10}},
+  "nextWorkspace": 1,
+  "nextWindow": 1,
+  "idVersion": 2
+}`
+	if err := os.MkdirAll(paths.SessionDirAt(root, "oldgroups"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.StatePathAt(root, "oldgroups"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old, err := LoadStateAt(root, "oldgroups")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.ShelfGroupFolded != nil {
+		t.Fatalf("old state loaded group folds %v, want nil", old.ShelfGroupFolded)
+	}
+	if g := old.Panes["w1p1"].Group; g != "" {
+		t.Fatalf("old state loaded pane group %q, want the default group", g)
+	}
+}
