@@ -1,0 +1,229 @@
+package sin
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+)
+
+// Session is an append-only JSONL log. Every fact the harness knows about a
+// conversation lives here; nothing else is state. Replay is the loader.
+type Session struct {
+	id    string
+	file  *os.File
+	seq   int
+	msgs  []Message
+	recs  []Record
+	notes map[string]string
+
+	// compactAt is how many messages the current summary stands in for.
+	compactAt int
+	summary   string
+}
+
+// Record is one line of the log, and the unit the timetable reads.
+type Record struct {
+	Kind  string    `json:"kind"`
+	TS    string    `json:"ts"`
+	Seq   int       `json:"seq"`
+	Msg   *Message  `json:"msg,omitempty"`
+	Note  string    `json:"note,omitempty"`
+	Body  string    `json:"body,omitempty"`
+	Ms    int64     `json:"ms,omitempty"`
+	Usage *Usage    `json:"usage,omitempty"`
+	Model string    `json:"model,omitempty"`
+	Chars *ReqChars `json:"chars,omitempty"`
+	// Input is the line the operator typed, when it differs from Msg.Content:
+	// a skill sends its expanded instructions as the message.
+	Input string `json:"input,omitempty"`
+}
+
+// OpenSession opens the log for id under dir, creating it, and replays it.
+func OpenSession(dir, id string) (*Session, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, id+".jsonl")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{id: id, file: f, notes: map[string]string{}}
+	if err := s.load(); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// ID is the session's name, and its log's file name.
+func (s *Session) ID() string { return s.id }
+
+// load replays the log. A record interrupted by a crash is cut off the tail
+// before anything new is appended, so the next record cannot fuse with it.
+func (s *Session) load() error {
+	b, err := os.ReadFile(s.file.Name())
+	if err != nil {
+		return err
+	}
+	if len(b) > 0 && b[len(b)-1] != '\n' {
+		cut := bytes.LastIndexByte(b, '\n') + 1
+		if err := s.file.Truncate(int64(cut)); err != nil {
+			return err
+		}
+		b = b[:cut]
+	}
+
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var r Record
+		if err := json.Unmarshal(line, &r); err != nil {
+			continue
+		}
+		if r.Seq > s.seq {
+			s.seq = r.Seq
+		}
+		if r.Kind == "msg" && r.Msg != nil {
+			s.msgs = append(s.msgs, *r.Msg)
+		}
+		if r.Kind == "compact" {
+			s.compactAt, _ = strconv.Atoi(r.Note)
+			s.summary = r.Body
+		}
+		if r.Note != "" {
+			s.notes[r.Kind] = r.Note
+		}
+		s.recs = append(s.recs, r)
+	}
+	return nil
+}
+
+func (s *Session) append(msg Message) error {
+	return s.write(Record{Kind: "msg", Msg: &msg})
+}
+
+// appendInput records a user turn with the line that produced it. A plain turn
+// stores the content once; only a skill needs both.
+func (s *Session) appendInput(msg Message, typed string) error {
+	if typed == "" || typed == msg.Content {
+		return s.append(msg)
+	}
+	return s.write(Record{Kind: "msg", Msg: &msg, Input: typed})
+}
+
+// Note records one detail under its kind. The pane id lives here, so a
+// restarted session finds the shell it left behind.
+func (s *Session) Note(kind, detail string) error {
+	return s.write(Record{Kind: kind, Note: detail})
+}
+
+// noteUsage keeps the numbers structured, because the timetable reads them. The
+// note stays for a human grepping the log.
+func (s *Session) noteUsage(u *Usage, model string, chars ReqChars) error {
+	note := fmt.Sprintf("%d in / %d out / %d total, $%.5f", u.PromptTokens, u.CompletionTokens, u.TotalTokens, u.Cost)
+	return s.write(Record{Kind: "usage", Note: note, Usage: u, Model: model, Chars: &chars})
+}
+
+// think records the model's reasoning for a turn. It is not a wire message: the
+// model does not read it back, and the transcript shows it only on request.
+func (s *Session) think(body string) error {
+	return s.write(Record{Kind: "think", Body: body})
+}
+
+// cmd records a local command the operator ran with the "!" prefix. It is in
+// the log so the transcript replays, and out of messages so it costs no turn.
+func (s *Session) cmd(cmdline, out string, took time.Duration) error {
+	return s.write(Record{Kind: "cmd", Note: cmdline, Body: out, Ms: took.Milliseconds()})
+}
+
+func (s *Session) write(r Record) error {
+	s.seq++
+	r.Seq = s.seq
+	r.TS = time.Now().UTC().Format(time.RFC3339Nano)
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if _, err := s.file.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	if r.Kind == "msg" && r.Msg != nil {
+		s.msgs = append(s.msgs, *r.Msg)
+	}
+	if r.Kind == "compact" {
+		s.compactAt, _ = strconv.Atoi(r.Note)
+		s.summary = r.Body
+	}
+	if r.Note != "" {
+		s.notes[r.Kind] = r.Note
+	}
+	s.recs = append(s.recs, r)
+	return s.file.Sync()
+}
+
+func (s *Session) messages() []Message { return s.msgs }
+
+// contextMessages is what the model sees: the summary standing in for the older
+// part of the conversation, then the messages after the fold. The log itself is
+// never shortened, so the transcript and the timetable keep every turn.
+func (s *Session) contextMessages() []Message {
+	if s.summary == "" || s.compactAt <= 0 {
+		return s.msgs
+	}
+	at := min(s.compactAt, len(s.msgs))
+	out := make([]Message, 0, 1+len(s.msgs)-at)
+	out = append(out, Message{
+		Role:    "user",
+		Content: "Earlier conversation, summarised:\n" + s.summary,
+	})
+	return append(out, s.msgs[at:]...)
+}
+
+// compact folds the first n messages into a summary. A later compaction
+// replaces the earlier one, because the summary it wrote is folded in too.
+func (s *Session) compact(n int, summary string) error {
+	if n <= 0 || n > len(s.msgs) {
+		return fmt.Errorf("compaction covers %d of %d messages", n, len(s.msgs))
+	}
+	if err := s.write(Record{Kind: "compact", Note: strconv.Itoa(n), Body: summary}); err != nil {
+		return err
+	}
+	s.compactAt = n
+	s.summary = summary
+	return nil
+}
+
+// Transcript is every record, oldest first, for the view.
+func (s *Session) Transcript() []Record { return s.recs }
+
+// LastNote returns the most recent note of a kind.
+func (s *Session) LastNote(kind string) string { return s.notes[kind] }
+
+// History rebuilds the sent lines from the log, oldest first, so an attached
+// session recalls what was typed before it started. A skill stores the typed
+// line beside the expanded instructions, and a local command is a cmd record.
+func (s *Session) History() []string {
+	var hist []string
+	for _, r := range s.recs {
+		switch {
+		case r.Kind == "msg" && r.Msg != nil && r.Msg.Role == "user":
+			line := r.Input
+			if line == "" {
+				line = r.Msg.Content
+			}
+			hist = append(hist, line)
+		case r.Kind == "cmd":
+			hist = append(hist, "!"+r.Note)
+		}
+	}
+	return hist
+}
+
+// Close releases the log file.
+func (s *Session) Close() error { return s.file.Close() }
