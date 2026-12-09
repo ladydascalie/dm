@@ -121,6 +121,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		skills:   prompts.SkillMap(),
 		session:  log.ID(),
 		toolsDir: toolsDir,
+		runtime:  cfg.Runtime,
 	})
 	env := o.Env
 	if env == nil {

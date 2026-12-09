@@ -31,7 +31,9 @@ type registry struct {
 	skills   map[string]Skill
 	session  string
 	toolsDir string
-	notes    []string
+	// runtime is the interpreter the run tool names. Empty means auto.
+	runtime string
+	notes   []string
 }
 
 // toolsConfig groups what a registry needs, so the constructor signature does
@@ -46,6 +48,8 @@ type toolsConfig struct {
 	// toolsDir is where the shipped wrappers are materialized. Empty means
 	// ship nothing, which is what a test with no state directory wants.
 	toolsDir string
+	// runtime is the configured interpreter. Empty means auto.
+	runtime string
 }
 
 func newRegistry(c toolsConfig) *registry {
@@ -66,6 +70,7 @@ func newRegistry(c toolsConfig) *registry {
 		skills:   c.skills,
 		session:  c.session,
 		toolsDir: c.toolsDir,
+		runtime:  c.runtime,
 	}
 	// Registry build is the one place the shipped wrappers are written, and
 	// they go to state, never to the operator's config directory.
@@ -94,6 +99,8 @@ func newRegistry(c toolsConfig) *registry {
 	r.add("bash", "Run a shell command in the workspace.", object(map[string]any{
 		"command": strProp("Command, run with /bin/sh."),
 	}, "command"), r.bash)
+
+	r.addRun()
 
 	if len(r.skills) > 0 {
 		r.add("skill", "Load a skill's full instructions by name.", object(map[string]any{
