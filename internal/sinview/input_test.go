@@ -441,8 +441,8 @@ func TestEditorThroughTheLoop(t *testing.T) {
 }
 
 // TestWheelThroughTheLoop drives the wheel on the real loop through a pty: the
-// sin view asks for the reports, a notch reaches it, and the head comes into
-// view.
+// sin view asks for the reports, the notches reach it, and the head of a long
+// session comes into view with the footer naming the position.
 func TestWheelThroughTheLoop(t *testing.T) {
 	var recs []sin.Record
 	for i := 0; i < 40; i++ {
@@ -461,13 +461,19 @@ func TestWheelThroughTheLoop(t *testing.T) {
 		t.Fatalf("the sin view did not ask for mouse reports:\n%q", out.String())
 	}
 	var wheel strings.Builder
-	for i := 0; i < 40; i++ {
+	// A notch is three rows and the view clamps at the head, so send more
+	// notches than the session has rows: the fixture does not have to know how
+	// tall a turn paints, and the extra ones stop where the view stops.
+	for i := 0; i < 4*len(recs); i++ {
 		wheel.WriteString("\x1b[<64;10;5M")
 	}
 	if _, err := ptmx.Write([]byte(wheel.String())); err != nil {
 		t.Fatal(err)
 	}
 	out.waitFor(t, "turn 0")
+	if !strings.Contains(out.String(), "↑ 100%") {
+		t.Fatalf("the wheel did not clamp at the head, the footer has no position:\n%q", out.String())
+	}
 	if _, err := ptmx.Write([]byte{3}); err != nil {
 		t.Fatal(err)
 	}

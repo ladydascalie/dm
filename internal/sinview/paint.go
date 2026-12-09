@@ -255,15 +255,31 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 			blank = strings.TrimSpace(plainRow(row)) == ""
 		}
 	}
+	// space is one blank ground row, and it does not double: a tool block or an
+	// answer that already ends with one leaves the log as it is.
 	space := func() {
 		if !blank {
 			rows = append(rows, m.ground(width))
 			blank = true
 		}
 	}
+	// pad is the gap between a human turn and the turn on either side: turnGap
+	// blank rows, counting the blank a previous turn already left as the first.
+	pad := func() {
+		if turnGap <= 0 {
+			return
+		}
+		space()
+		for i := 1; i < turnGap; i++ {
+			rows = append(rows, m.ground(width))
+		}
+		blank = true
+	}
+	// gap pads above a human turn. A session that opens with one has no ground
+	// above it, so nothing is added.
 	gap := func() {
 		if len(rows) > 0 {
-			space()
+			pad()
 		}
 	}
 	if m.log == nil {
@@ -318,8 +334,10 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 				if text == "" {
 					text = r.Msg.Content
 				}
+				gap()
 				rows = append(rows, m.bandRows(width, text, r.Msg.Images)...)
 				blank = false
+				pad()
 			case "assistant":
 				if strings.TrimSpace(r.Msg.Content) != "" {
 					line(r.Msg.Content, th.Palette.RailText)
@@ -409,6 +427,11 @@ func tailLines(s string, show int) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// turnGap is the blank ground rows between a human turn and the turn on either
+// side. The band keeps its own rows, so the gap sits outside it. It is a taste
+// value: raise it and the space grows on both sides.
+const turnGap = 1
 
 // bandRows draws the human turn as a filled band: a blank band row, the turn
 // wrapped to the inset width, any image label, and a closing band row. All of

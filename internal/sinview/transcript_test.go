@@ -58,6 +58,95 @@ func TestTranscriptBandCoversTheContentWidth(t *testing.T) {
 	}
 }
 
+// TestTranscriptGapsTheTurns pins the row shape around a human turn: a blank
+// ground row, the three band rows, a second blank, then the answer. The read is
+// off the grid, so a paint that drops the gap fails here.
+func TestTranscriptGapsTheTurns(t *testing.T) {
+	const answer = "Here is the answer."
+	cases := []struct {
+		name string
+		recs []sin.Record
+		want []string // body rows, top to bottom: a band row, "blank", or text
+	}{
+		{
+			// A plain answer ends flush, so the gap above the turn is new.
+			name: "after an answer",
+			recs: []sin.Record{
+				assistantRecord("the first answer"),
+				userRecord("draw the view"),
+				assistantRecord(answer),
+			},
+			want: []string{"the first answer", "blank", "band", "draw the view", "band", "blank", answer},
+		},
+		{
+			// A command block ends with a blank row already, so the gap above
+			// the turn does not double it.
+			name: "after a command",
+			recs: []sin.Record{
+				sin.Record{Kind: "cmd", Note: "git status", Body: "clean\n"},
+				userRecord("draw the view"),
+				assistantRecord(answer),
+			},
+			want: []string{"!git status", "clean", "blank", "band", "draw the view", "band", "blank", answer},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// The frame is sized so the body holds the conversation and no
+			// ground above it, and every row read is a painted row.
+			m := modelFor(t, fakeLog(t, "main", c.recs...), 60, len(c.want)+4)
+			l := m.layoutOf()
+			grid := testutilGrid(t, m)
+			if l.bodyRows != len(c.want) {
+				t.Fatalf("body is %d rows, want the %d the case paints", l.bodyRows, len(c.want))
+			}
+			band := 0
+			for i, want := range c.want {
+				y := l.bodyTop + i
+				var b strings.Builder
+				for x := l.margin; x < l.margin+l.width; x++ {
+					b.WriteString(grid.Cell(x, y).Content)
+				}
+				text := strings.TrimSpace(b.String())
+				bg := grid.Cell(l.margin, y).Style.Bg
+				switch {
+				case sameRGB(bg, th.Palette.RailFocusBG):
+					band++
+					if band > 3 {
+						t.Fatalf("row %d is band row %d, want the band's three", i, band)
+					}
+					if want == "band" {
+						if text != "" {
+							t.Errorf("row %d: band pad holds %q", i, text)
+						}
+						continue
+					}
+					if want == "blank" {
+						t.Fatalf("row %d: a blank ground row has the focus ground", i)
+					}
+				default:
+					if !sameRGB(bg, th.Palette.RailBG) {
+						t.Fatalf("row %d: ground is %+v, want the rail ground", i, bg)
+					}
+					if want == "band" {
+						t.Fatalf("row %d: a band row has the rail ground", i)
+					}
+				}
+				wantText := want
+				if want == "blank" {
+					wantText = ""
+				}
+				if text != wantText {
+					t.Errorf("row %d: %q, want %q", i, text, want)
+				}
+			}
+			if band != 3 {
+				t.Errorf("the turn took %d band rows, want the two pads and the line", band)
+			}
+		})
+	}
+}
+
 // TestToolRunningNoOutputAndCap pins the three states of a block, and ctrl+o
 // lifting the cap.
 func TestToolRunningNoOutputAndCap(t *testing.T) {
