@@ -162,6 +162,11 @@ func mcpHelperCall(out *bufio.Writer, id, raw json.RawMessage, mode string) (cod
 		fmt.Fprintln(os.Stderr, "call params:", err)
 		return 1, true
 	}
+	if mode == "stubborn" {
+		// The stubborn child never answers a call: it is the timeout and the
+		// hard-close path in one.
+		return 0, false
+	}
 	switch params.Name {
 	case "echo":
 		var args struct {

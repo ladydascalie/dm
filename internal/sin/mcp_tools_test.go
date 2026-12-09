@@ -246,6 +246,66 @@ func TestMCPToolsCloseLeavesNoProcess(t *testing.T) {
 	}
 }
 
+// TestMCPActivationCost asks the provider what the declarations cost: one
+// request with the MCP tools and one without, and reads the usage the model
+// itself reported. It is opt-in: it spends a key.
+func TestMCPActivationCost(t *testing.T) {
+	if os.Getenv("SIN_MCP_LIVE") != "1" {
+		t.Skip("set SIN_MCP_LIVE=1 to spend one call on the cost")
+	}
+	picks := []string{
+		"list_datasources", "query_prometheus", "search_dashboards",
+		"list_prometheus_metric_names", "query_loki_logs",
+	}
+	m, err := LoadMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpStdioHome(t)
+	r := newRegistry(toolsConfig{
+		root: t.TempDir(),
+		mcp: &MCPConfig{File: m.File, Servers: m.Servers, Selected: []MCPSelect{{
+			Server: "grafana",
+			Tools:  picks,
+		}}},
+	})
+	defer r.closeMCP()
+	if notes := r.discover(func(string) string { return "" }); len(notes) != 0 {
+		t.Fatalf("notes = %v", notes)
+	}
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient(cfg)
+	msgs := []Message{{Role: "user", Content: "Reply with the single word: ok"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	// The MCP declarations alone: the builtins are the same tool surface
+	// either way, so they are not part of the activation's cost.
+	var decls []ToolDecl
+	for _, name := range r.names() {
+		if strings.HasPrefix(r.fns[name].origin, "mcp:") {
+			decls = append(decls, r.fns[name].decl)
+		}
+	}
+	_, withTools, err := client.Chat(ctx, msgs, decls, StreamSink{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, bare, err := client.Chat(ctx, msgs, nil, StreamSink{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d tools declared; prompt %d tok with, %d tok without, %d tok for the activation",
+		len(decls), withTools.PromptTokens, bare.PromptTokens, withTools.PromptTokens-bare.PromptTokens)
+	if withTools.PromptTokens <= bare.PromptTokens {
+		t.Errorf("the declarations cost nothing: %d vs %d", withTools.PromptTokens, bare.PromptTokens)
+	}
+}
+
 // TestMCPToolsLive reports the declared schema cost of the grafana selection
 // the operator names. It is opt-in: it needs uvx, the network and the token.
 func TestMCPToolsLive(t *testing.T) {

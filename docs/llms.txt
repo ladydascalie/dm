@@ -43,7 +43,7 @@ A command is the first word after `dm`. With no command, `dm` attaches to a sess
 | `dm new-window` | `[--argv CMD]...` | open a new window | `dm new-window` |
 | `dm next-window` | `-` | focus the next window | `dm next-window` |
 | `dm prev-window` | `-` | focus the previous window | `dm prev-window` |
-| `dm sin` | `[--once] [--rounds N] [-p text] [--prompt\|--stats\|--config\|--tools\|--skills\|--mcp]` | open a live conversation over sin's session log, or answer one headless switch | `dm sin -p 'what changed today?'` |
+| `dm sin` | `[--once] [--rounds N] [-p text] [--prompt\|--stats\|--config\|--tools\|--skills\|--mcp] [--mcp-call <server> <tool> <json>]` | open a live conversation over sin's session log, or answer one headless switch | `dm sin -p 'what changed today?'` |
 | `dm status` | `[pane]` | show OSC 7501 agent status | `dm status w1p1` |
 | `dm list` | `-` | print panes as a table, or the raw tree with --json | `dm list` |
 | `dm dash` | `[-s name]` | print the palette rows | `dm dash` |

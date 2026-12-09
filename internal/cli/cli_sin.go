@@ -18,7 +18,15 @@ func runSinVerb(root string, args []string) error {
 	if err := c.parse(args); err != nil {
 		return err
 	}
-	if err := c.extraArg(0); err != nil {
+	// The debug door takes three positionals: server, tool, arguments. Every
+	// other switch takes none.
+	var call *sinview.MCPCall
+	if c.mcpCall {
+		if len(c.args) != 3 {
+			return fmt.Errorf("sin: --mcp-call wants a server, a tool and a JSON object")
+		}
+		call = &sinview.MCPCall{Server: c.args[0], Tool: c.args[1], Args: c.args[2]}
+	} else if err := c.extraArg(0); err != nil {
 		return err
 	}
 	code := sinview.Run(context.Background(), sinview.Options{
@@ -39,6 +47,7 @@ func runSinVerb(root string, args []string) error {
 			Tools:   c.toolsPrint,
 			Skills:  c.skillsPrint,
 			MCP:     c.mcpPrint,
+			MCPCall: call,
 		},
 	})
 	if code != 0 {
