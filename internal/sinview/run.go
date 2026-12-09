@@ -228,6 +228,13 @@ func (l *live) Resize(cols, rows int) { l.m.cols, l.m.rows = cols, rows }
 // Key applies one key and returns the work it asks the loop for.
 func (l *live) Key(k tui.Key) []tui.Cmd { return l.m.key(k) }
 
+// Mouse applies one wheel report out of the loop's mouse contract: three rows a
+// notch, clamped, and the tail when the operator scrolls back to it.
+func (l *live) Mouse(ev tui.Mouse) []tui.Cmd {
+	l.m.mouse(ev)
+	return nil
+}
+
 // Start asks for nothing: the log is already open.
 func (l *live) Start() []tui.Cmd { return nil }
 

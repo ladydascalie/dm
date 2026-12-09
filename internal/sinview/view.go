@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -21,13 +22,22 @@ import (
 )
 
 // chat is the loop the model sends a line to. *sin.Agent is the real one; a
-// test supplies its own.
+// test supplies its own. The typed line travels beside the content because a
+// skill's content is the expanded instructions, and the images are local paths
+// the request turns into content parts.
 type chat interface {
-	Turn(ctx context.Context, input string) error
+	TurnTyped(ctx context.Context, input, typed string, images []string) error
 }
 
 // turnDone is what a finished turn hands back to the loop.
 type turnDone struct{ err error }
+
+// clipboardRead is what a ctrl+v that read the clipboard hands back: the saved
+// image's path, or the reason there is none.
+type clipboardRead struct {
+	path string
+	err  error
+}
 
 // rowsKey says what a cached transcript was built from. The log is append-only,
 // so its record count plus the render switches name every change a frame needs.
@@ -53,6 +63,15 @@ type model struct {
 	// prompt is the line being typed; caret is an index into it.
 	prompt []rune
 	caret  int
+
+	// images are the local paths attached to the next turn, in the order they
+	// were pasted. editPath is the temp file an editor owns, empty when none
+	// does.
+	images   []string
+	editPath string
+	// reading is a clipboard read in flight, so a second ctrl+v cannot queue a
+	// duplicate behind the first.
+	reading bool
 
 	// offset is how many transcript rows the operator scrolled up from the
 	// tail. Zero follows the tail, which is where a conversation lives.
@@ -177,9 +196,18 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 	case "pgdown":
 		m.scrollBy(-max(1, m.bodyRows()/2))
 	case "home":
-		m.offset = 1 << 20
+		m.offset = m.maxOffset()
 	case "end":
 		m.offset = 0
+	case "ctrl+g":
+		return m.edit()
+	case "ctrl+v":
+		return m.paste()
+	case "ctrl+x":
+		if len(m.images) > 0 {
+			m.images = nil
+			m.notice, m.noticeErr = "images cleared", false
+		}
 	case "enter":
 		return m.enter()
 	case "up":
@@ -243,10 +271,36 @@ func (m *model) bodyRows() int {
 	return l.bodyRows
 }
 
+// wheelRows is one wheel notch: three rows, which is what a notch means in every
+// program the operator already scrolls.
+const wheelRows = 3
+
+// mouse applies one wheel report. The panel is a glance with no scroll of its
+// own, so a notch over it does nothing.
+func (m *model) mouse(ev tui.Mouse) {
+	if m.panel != nil {
+		return
+	}
+	m.scrollBy(wheelRows * ev.Wheel)
+}
+
 // scrollBy moves the transcript up by n rows. A negative n walks back toward
-// the tail. The window clamps the result when it paints.
+// the tail, and either end clamps: offset is the tail or a real row above it,
+// never a number past the head, because the footer reports it.
 func (m *model) scrollBy(n int) {
-	m.offset = max(0, m.offset+n)
+	m.offset = min(max(0, m.offset+n), m.maxOffset())
+}
+
+// maxOffset is the furthest the window can scroll from the tail: the rows beyond
+// the body. It reads the same rows the frame does, so the clamp and the footer
+// agree with the paint.
+func (m *model) maxOffset() int {
+	l := m.layoutOf()
+	if m.panel != nil {
+		return 0
+	}
+	rows := len(m.transcript(l.width)) + len(m.liveRows(l.width))
+	return max(0, rows-l.bodyRows)
 }
 
 // enter sends the line, or runs the command it names.
@@ -256,11 +310,13 @@ func (m *model) enter() []tui.Cmd {
 		return nil
 	}
 	text := strings.TrimSpace(string(m.prompt))
-	if text == "" {
+	if text == "" && len(m.images) == 0 {
 		return nil
 	}
 	m.prompt, m.caret = nil, 0
-	m.remember(text)
+	if text != "" {
+		m.remember(text)
+	}
 	if strings.HasPrefix(text, "/") {
 		return m.command(text)
 	}
@@ -282,6 +338,10 @@ func (m *model) send(text string) []tui.Cmd {
 	if m.stream != nil {
 		m.stream.start()
 	}
+	// The attachments belong to this turn alone, so they are taken off the frame
+	// and into the turn before it starts.
+	images := m.images
+	m.images = nil
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	agent := m.agent
@@ -289,7 +349,7 @@ func (m *model) send(text string) []tui.Cmd {
 	return []tui.Cmd{{Read: func() any {
 		defer m.turns.Done()
 		defer cancel()
-		return turnDone{err: agent.Turn(ctx, text)}
+		return turnDone{err: agent.TurnTyped(ctx, text, text, images)}
 	}}}
 }
 
@@ -303,12 +363,20 @@ func (m *model) abort() {
 	m.aborted = true
 }
 
-// apply takes the loop's answer to a turn.
+// apply takes the loop's answer to a turn, an editor, or a clipboard read.
 func (m *model) apply(msg any) {
-	done, ok := msg.(turnDone)
-	if !ok {
-		return
+	switch v := msg.(type) {
+	case turnDone:
+		m.applyTurn(v)
+	case tui.Notice:
+		m.applyNotice(v)
+	case clipboardRead:
+		m.applyClipboard(v)
 	}
+}
+
+// applyTurn takes the loop's answer to a turn.
+func (m *model) applyTurn(done turnDone) {
 	m.busy = false
 	m.cancel = nil
 	m.label = ""
@@ -329,6 +397,78 @@ func (m *model) apply(msg any) {
 	}
 	// A turn writes to the tail; the operator sees what they just did.
 	m.offset = 0
+}
+
+// edit opens the line in $EDITOR. The loop hands the terminal to the program and
+// the notice back; the file is what the line becomes.
+func (m *model) edit() []tui.Cmd {
+	if m.busy {
+		m.notice, m.noticeErr = "busy: finish or esc first", true
+		return nil
+	}
+	if m.editPath != "" {
+		return nil
+	}
+	path, err := writePromptFile(string(m.prompt))
+	if err != nil {
+		m.notice, m.noticeErr = "editor: "+err.Error(), true
+		return nil
+	}
+	m.editPath = path
+	return []tui.Cmd{{Exec: &tui.Exec{Args: editorArgs(path), Done: "edited", Fail: "editor failed"}}}
+}
+
+// applyNotice is the editor's return: its file flattened to one row, the caret
+// at the end. A failure is a notice, and the line stays as it was.
+func (m *model) applyNotice(n tui.Notice) {
+	path := m.editPath
+	m.editPath = ""
+	if path == "" {
+		m.notice, m.noticeErr = n.Text, n.Err != nil
+		return
+	}
+	b, rerr := os.ReadFile(path)
+	_ = os.Remove(path)
+	if n.Err == nil {
+		n.Err = rerr
+	}
+	if n.Err != nil {
+		m.notice, m.noticeErr = "editor: "+n.Err.Error(), true
+		return
+	}
+	text := flattenLines(string(b))
+	m.setInput(text, len([]rune(text)))
+	m.notice, m.noticeErr = "", false
+}
+
+// paste reads the clipboard's image off the key path and saves it under the
+// session's temp directory. The answer attaches it to the next turn.
+func (m *model) paste() []tui.Cmd {
+	if m.reading {
+		return nil
+	}
+	m.reading = true
+	session := m.session
+	return []tui.Cmd{{Read: func() any {
+		img, err := readClipboardImage()
+		if err != nil {
+			return clipboardRead{err: err}
+		}
+		path, err := saveClipboardImage(imageDir(session), img)
+		return clipboardRead{path: path, err: err}
+	}}}
+}
+
+// applyClipboard takes the image the clipboard served: attached to the next
+// turn, or the reason there is none as a notice.
+func (m *model) applyClipboard(v clipboardRead) {
+	m.reading = false
+	if v.err != nil {
+		m.notice, m.noticeErr = "image: "+v.err.Error(), true
+		return
+	}
+	m.images = append(m.images, v.path)
+	m.notice, m.noticeErr = "image attached: "+filepath.Base(v.path), false
 }
 
 // tick drains the stream the turn is writing. It is the only reader, so the
@@ -434,6 +574,7 @@ func (m *model) switchSession(id string) {
 	m.live, m.think = "", ""
 	m.panel = nil
 	m.prompt, m.caret = nil, 0
+	m.images = nil
 	m.cache, m.cacheKey = nil, rowsKey{}
 	m.bill = ""
 	if m.stream != nil {

@@ -85,6 +85,15 @@ func Run(ctx context.Context, in *os.File, out, errOut io.Writer, interval time.
 		return 2
 	}
 	defer func() { _ = Leave(out) }()
+	// The mouse is the view's, not the loop's: only a view that implements
+	// MouseView gets the terminal's button reports, and they are stopped before
+	// the screen goes back. A view that does not ask sees the same bytes it
+	// always saw.
+	if _, ok := view.(MouseView); ok {
+		r.mouse = true
+		_ = EnterMouse(out)
+		defer func() { _ = LeaveMouse(out) }()
+	}
 
 	keys := make(chan []byte, 64)
 	go readKeys(in, keys)
@@ -119,8 +128,12 @@ type liveRun struct {
 	view    Live
 	answers chan any
 	term    *Terminal
-	quit    bool
-	failed  error
+	// mouse says the view asked for the terminal's button reports, so the loop
+	// must stop them before a program takes the screen and start them again
+	// after it gives the screen back.
+	mouse  bool
+	quit   bool
+	failed error
 }
 
 // paint draws one frame. A frame that cannot be written means the terminal is
@@ -146,7 +159,15 @@ func (r *liveRun) loop(keys <-chan []byte, stop <-chan os.Signal, ticker *time.T
 			var decoded []Key
 			decoded, pending = DecodeAll(pending)
 			for _, k := range decoded {
-				r.exec(r.view.Key(k))
+				if k.Mouse != nil {
+					// A view that did not ask for the mouse never enabled it, so
+					// a report it somehow received is dropped here.
+					if mv, ok := r.view.(MouseView); ok {
+						r.exec(mv.Mouse(*k.Mouse))
+					}
+				} else {
+					r.exec(r.view.Key(k))
+				}
 				if r.quit {
 					return liveExit(r.failed, r.errOut)
 				}
@@ -202,6 +223,11 @@ func (r *liveRun) exec(cmds []Cmd) {
 			// The program needs the terminal: give it back, run it, and take
 			// the screen again. Its notice is the next thing the model sees, so
 			// a failure is reported where the keys are.
+			// The program gets a plain terminal: a mouse report addressed to the
+			// view would land in its input.
+			if r.mouse {
+				_ = LeaveMouse(r.out)
+			}
 			_ = Leave(r.out)
 			_ = r.term.Close()
 			msg := runProcess(cmd.Exec, r.in, r.out, r.errOut)
@@ -210,7 +236,9 @@ func (r *liveRun) exec(cmds []Cmd) {
 				// The loop holds the terminal the program just gave back, so
 				// the close on the way out restores that one.
 				r.term = term
-				err = Enter(r.out)
+				if err = Enter(r.out); err == nil && r.mouse {
+					_ = EnterMouse(r.out)
+				}
 			}
 			if err != nil {
 				r.failed = err

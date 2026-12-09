@@ -48,6 +48,7 @@ type layout struct {
 	bodyTop  int
 	bodyRows int
 	rule     int // -1 when the frame has no room for it
+	strip    int // -1 when no images are attached
 	prompt   int // -1 when the frame has no room for it
 	footer   int // -1 when the frame has no room for it
 	margin   int
@@ -58,7 +59,7 @@ type layout struct {
 // keeps the content off the pane's edge; below four columns the margin goes and
 // the content takes the whole row.
 func (m *model) layoutOf() layout {
-	l := layout{header: 0, rule: -1, prompt: -1, footer: -1}
+	l := layout{header: 0, rule: -1, strip: -1, prompt: -1, footer: -1}
 	if m.cols >= 4 {
 		l.margin = 1
 	}
@@ -69,14 +70,23 @@ func (m *model) layoutOf() layout {
 	if m.rows >= 2 {
 		l.prompt = m.rows - 2
 	}
-	// The rule needs one body row between the header and itself.
-	if l.prompt > l.header+1 {
-		l.rule = l.prompt - 1
+	// The bottom block grows up from the prompt: the attachment strip first,
+	// then the rule, which needs one body row between the header and itself.
+	top := l.prompt
+	if len(m.images) > 0 && top-1 > l.header {
+		l.strip = top - 1
+		top = l.strip
+	}
+	if top > l.header+1 {
+		l.rule = top - 1
 	}
 	end := m.rows
-	if l.rule >= 0 {
+	switch {
+	case l.rule >= 0:
 		end = l.rule
-	} else if l.prompt >= 0 {
+	case l.strip >= 0:
+		end = l.strip
+	case l.prompt >= 0:
 		end = l.prompt
 	}
 	l.bodyTop = l.header + 1
@@ -103,6 +113,9 @@ func (m *model) frame() []rowRun {
 	}
 	if l.rule >= 0 {
 		rows[l.rule] = rowRun{segs: m.ruleRow(l), caret: -1}
+	}
+	if l.strip >= 0 {
+		rows[l.strip] = rowRun{segs: m.stripRow(l), caret: -1}
 	}
 	if l.prompt >= 0 {
 		rows[l.prompt] = m.promptRow(l)
@@ -682,6 +695,25 @@ func promptWindow(prompt []rune, caret, room int) (before, caretCh, after string
 	return before, caretCh, after, caretOffset
 }
 
+// stripRow is the attachment strip above the prompt: what is waiting to be sent,
+// and the key that drops it. It exists only while images are attached, so a line
+// typed alone keeps the row.
+func (m *model) stripRow(l layout) []segment.Seg {
+	segs := []segment.Seg{
+		{Text: imageLabel(m.images), FG: th.Palette.BarAccent, BG: th.Palette.RailBG},
+		{Text: "  ·  ctrl+x clears", FG: th.Palette.RailDim, BG: th.Palette.RailBG},
+	}
+	segs = segment.ClipSegs(segs, l.width)
+	if pad := l.width - segment.SegCells(segs); pad > 0 {
+		segs = append(segs, segment.Seg{
+			Text: strings.Repeat(" ", pad),
+			FG:   th.Palette.RailBG,
+			BG:   th.Palette.RailBG,
+		})
+	}
+	return m.row(l, segs)
+}
+
 // footerRow is the key hint bar with the status pinned right: a notice, the
 // busy spinner, or the bill.
 func (m *model) footerRow(l layout) []segment.Seg {
@@ -690,6 +722,12 @@ func (m *model) footerRow(l layout) []segment.Seg {
 			{Keys: []string{"enter"}, Label: "send"},
 			{Keys: []string{"esc"}, Label: "cancel"},
 			{Keys: []string{"ctrl+c"}, Label: "quit"},
+			// The four scroll keys are one hint: at a common width the bar fits
+			// the whole set together or drops it, and a bar that showed pagination
+			// but not the ends would teach half the movement.
+			{Keys: []string{"pgup", "pgdown", "home", "end"}, Label: "scroll"},
+			{Keys: []string{"ctrl+g"}, Label: "editor"},
+			{Keys: []string{"ctrl+v"}, Label: "image"},
 			{Keys: []string{"ctrl+t"}, Label: "thinking"},
 			{Keys: []string{"ctrl+o"}, Label: "tools"},
 		},
@@ -707,27 +745,49 @@ func (m *model) footerRow(l layout) []segment.Seg {
 }
 
 // statusSegs is the footer's right side: what the last action said, the turn in
-// flight, or the measured bill.
+// flight, or the measured bill, then the scroll position while the operator is
+// away from the tail.
 func (m *model) statusSegs() []segment.Seg {
-	if m.notice != "" {
+	var segs []segment.Seg
+	switch {
+	case m.notice != "":
 		fg := th.Palette.RailDim
 		if m.noticeErr {
 			fg = th.States["error"].Colour
 		}
-		return []segment.Seg{{Text: m.notice, FG: fg, BG: th.Palette.RailBG}}
-	}
-	if m.busy {
+		segs = []segment.Seg{{Text: m.notice, FG: fg, BG: th.Palette.RailBG}}
+	case m.busy:
 		label := m.label
 		if label == "" {
 			label = "thinking"
 		}
 		text := spinnerFrames[m.spin%len(spinnerFrames)] + " " + label
-		return []segment.Seg{{Text: text, FG: th.States["working"].Colour, BG: th.Palette.RailBG}}
+		segs = []segment.Seg{{Text: text, FG: th.States["working"].Colour, BG: th.Palette.RailBG}}
+	default:
+		if meter := m.meter(); meter != "" {
+			segs = []segment.Seg{{Text: meter, FG: th.Palette.RailDim, BG: th.Palette.RailBG}}
+		}
 	}
-	if meter := m.meter(); meter != "" {
-		return []segment.Seg{{Text: meter, FG: th.Palette.RailDim, BG: th.Palette.RailBG}}
+	if label := m.scrollLabel(); label != "" {
+		if len(segs) > 0 {
+			segs = append(segs, segment.Seg{Text: "  ", FG: th.Palette.RailBG, BG: th.Palette.RailBG})
+		}
+		segs = append(segs, segment.Seg{Text: label, FG: th.Palette.BarAccent, BG: th.Palette.RailBG})
 	}
-	return nil
+	return segs
+}
+
+// scrollLabel is how far up the transcript the operator has gone, as a share of
+// the rows there are above the window. The tail has no label: it is where a
+// conversation lives, and the operator asked for nothing.
+func (m *model) scrollLabel() string {
+	max := m.maxOffset()
+	if m.offset <= 0 || max <= 0 {
+		return ""
+	}
+	// Round up, so one notch reads as moved rather than as zero percent.
+	pct := (100*m.offset + max - 1) / max
+	return fmt.Sprintf("↑ %d%%", min(pct, 100))
 }
 
 // groundRow is an empty row on the rail ground.

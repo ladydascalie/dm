@@ -17,12 +17,14 @@ package tui
 
 import "unicode/utf8"
 
-// Key is one decoded key event. Name is the key's name in the views'
+// Key is one decoded input event. Name is the key's name in the views'
 // vocabulary; a printable key's name is the rune itself, so a prompt that
 // collects text appends it. An empty name is a sequence nothing binds: the
-// caller drops it.
+// caller drops it. Mouse is set instead of Name when the sequence was a wheel
+// report: a mouse is not a key, so the loop hands it to a MouseView alone.
 type Key struct {
-	Name string
+	Name  string
+	Mouse *Mouse
 }
 
 // Decode reads one key from the head of buf. It returns the key and the bytes
@@ -85,6 +87,11 @@ func decodeEscape(buf []byte) (Key, int, bool) {
 	n, done := seqLen(buf)
 	if !done {
 		return Key{}, 0, false
+	}
+	// The wheel comes as a CSI sequence too, so it is read before the key table:
+	// a report that is not a notch falls through and is consumed whole.
+	if m, ok := mouseReport(buf[:n]); ok {
+		return Key{Mouse: &m}, n, true
 	}
 	if name, ok := escapeNames[string(buf[:n])]; ok {
 		return Key{Name: name}, n, true

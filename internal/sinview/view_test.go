@@ -19,19 +19,21 @@ import (
 	"dm/internal/tui"
 )
 
-// fakeChat is the loop a test sends to: it records the line, and either answers
-// at once or blocks until the context is cancelled.
+// fakeChat is the loop a test sends to: it records the line and the images, and
+// either answers at once or blocks until the context is cancelled.
 type fakeChat struct {
 	input   string
+	images  []string
 	calls   int
 	err     error
 	block   bool
 	started chan struct{}
 }
 
-func (f *fakeChat) Turn(ctx context.Context, input string) error {
+func (f *fakeChat) TurnTyped(ctx context.Context, input, _ string, images []string) error {
 	f.calls++
 	f.input = input
+	f.images = images
 	if f.block {
 		if f.started != nil {
 			close(f.started)
@@ -326,7 +328,7 @@ type loggingChat struct {
 	started chan struct{}
 }
 
-func (f *loggingChat) Turn(ctx context.Context, _ string) error {
+func (f *loggingChat) TurnTyped(ctx context.Context, _, _ string, _ []string) error {
 	if f.started != nil {
 		close(f.started)
 	}
