@@ -6,6 +6,7 @@ package sinview
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -137,6 +138,11 @@ func Run(ctx context.Context, o Options) int {
 	// A key is what a turn needs, not what a frame needs. A snapshot prints
 	// from the log with no key at all.
 	cfg, cfgErr := sin.LoadConfig()
+	// A refused file is refused before the frame, the report and the turn: it
+	// leaves nothing to print, because the loader drops the half-built config.
+	if refuseConfig(o.ErrOut, cfgErr) {
+		return 1
+	}
 	interactive := !o.Once && tui.IsTerminal(o.Out)
 	if cfg.State == "" {
 		fmt.Fprintf(o.ErrOut, "sin: no session directory: %v\n", cfgErr)
@@ -195,6 +201,18 @@ func Run(ctx context.Context, o Options) int {
 		_ = m.log.Close()
 	}
 	return code
+}
+
+// refuseConfig prints a refused settings file and reports whether it did. Every
+// door checks it before it paints, prints or calls, so one refusal reads the
+// same on every path: sin: <error> on stderr, non-zero, nothing on stdout.
+func refuseConfig(errOut io.Writer, err error) bool {
+	var ce *sin.ConfigError
+	if !errors.As(err, &ce) {
+		return false
+	}
+	fmt.Fprintf(errOut, "sin: %v\n", err)
+	return true
 }
 
 // openAgent builds one session's loop: sin's prompts and tools, dm's runner,

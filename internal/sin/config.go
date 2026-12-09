@@ -62,6 +62,80 @@ const configName = "config.kdl"
 // it is the only settings file present, and never parsed.
 const staleConfigName = "config.json"
 
+// ConfigError is a refused settings file: the path it was read from, the line
+// the bad setting sits on, and what is wrong with it. It is distinct from every
+// other load failure, so a caller can refuse a file without also refusing a
+// missing key. A refusal from the environment has no path and no line.
+type ConfigError struct {
+	Path string
+	Line int
+	Err  error
+}
+
+// Error prints the file and the line before the reason, so a refusal reads as
+// a place to go and fix, not a puzzle.
+func (e *ConfigError) Error() string {
+	switch {
+	case e.Path != "" && e.Line > 0:
+		return fmt.Sprintf("%s: line %d: %v", e.Path, e.Line, e.Err)
+	case e.Path != "":
+		return fmt.Sprintf("%s: %v", e.Path, e.Err)
+	case e.Line > 0:
+		return fmt.Sprintf("line %d: %v", e.Line, e.Err)
+	}
+	return e.Err.Error()
+}
+
+// Unwrap keeps the reason reachable, so errors.Is still finds it.
+func (e *ConfigError) Unwrap() error { return e.Err }
+
+// refusal names one line's problem. It is the only way a setting is refused, so
+// every refusal carries the same type.
+func refusal(line int, format string, args ...any) *ConfigError {
+	return &ConfigError{Line: line, Err: fmt.Errorf(format, args...)}
+}
+
+// scanRefusal carries a scanner's refusal over. The scanner puts the line in
+// its message; it moves to the field here, so the printed form names the line
+// once.
+func scanRefusal(err error) *ConfigError {
+	rest, ok := strings.CutPrefix(err.Error(), "line ")
+	if !ok {
+		return &ConfigError{Err: err}
+	}
+	num, reason, ok := strings.Cut(rest, ": ")
+	if !ok {
+		return &ConfigError{Err: err}
+	}
+	line, convErr := strconv.Atoi(num)
+	if convErr != nil {
+		return &ConfigError{Err: err}
+	}
+	return &ConfigError{Line: line, Err: errors.New(reason)}
+}
+
+// withPath puts the file a refusal came from on it. A parse refusal knows its
+// line; only the reader knows the path.
+func withPath(err error, path string) error {
+	var ce *ConfigError
+	if errors.As(err, &ce) {
+		e := *ce
+		e.Path = path
+		return &e
+	}
+	return &ConfigError{Path: path, Err: err}
+}
+
+// refuseLoad drops a half-built Config when the file is refused: no caller may
+// print a model row the file never set, or a default dressed as a setting.
+func refuseLoad(c Config, err error) (Config, error) {
+	var ce *ConfigError
+	if errors.As(err, &ce) {
+		return Config{}, err
+	}
+	return c, err
+}
+
 // fileSettings is what Dir/config.kdl may set. Env wins over it, so a one-off
 // run never needs an edit.
 type fileSettings struct {
@@ -89,7 +163,7 @@ func LoadConfig() (Config, error) {
 
 	fs, err := readSettings(dir)
 	if err != nil {
-		return c, err
+		return refuseLoad(c, err)
 	}
 	if fs.Model != "" {
 		c.Model = fs.Model
@@ -121,7 +195,7 @@ func LoadConfig() (Config, error) {
 	}
 	runtime, err := runtimeSetting(fs.Runtime, os.Getenv("SIN_RUNTIME"))
 	if err != nil {
-		return c, err
+		return refuseLoad(c, err)
 	}
 	c.Runtime = runtime
 
@@ -161,7 +235,7 @@ func readSettings(dir string) (fileSettings, error) {
 	}
 	fs, err := parseSettings(string(b))
 	if err != nil {
-		return fileSettings{}, fmt.Errorf("%s: %w", path, err)
+		return fileSettings{}, withPath(err, path)
 	}
 	return fs, nil
 }
@@ -174,7 +248,7 @@ func parseSettings(src string) (fileSettings, error) {
 	var fs fileSettings
 	toks, err := kdl.Scan(src)
 	if err != nil {
-		return fs, err
+		return fs, scanRefusal(err)
 	}
 	// seen holds the nodes the file already set, so a repeat is named at the
 	// line the second one sits on.
@@ -185,15 +259,15 @@ func parseSettings(src string) (fileSettings, error) {
 			break
 		}
 		if t.Kind != kdl.Ident || !t.Bol {
-			return fs, fmt.Errorf("line %d: expected a node name, got %q", t.Line, t.Value)
+			return fs, refusal(t.Line, "expected a node name, got %q", t.Value)
 		}
 		switch t.Value {
 		case "model", "budget", "turn-limit", "runtime":
 		default:
-			return fs, fmt.Errorf("line %d: unknown node %q", t.Line, t.Value)
+			return fs, refusal(t.Line, "unknown node %q", t.Value)
 		}
 		if seen[t.Value] {
-			return fs, fmt.Errorf("line %d: %s is set twice", t.Line, t.Value)
+			return fs, refusal(t.Line, "%s is set twice", t.Value)
 		}
 		seen[t.Value] = true
 
@@ -204,12 +278,12 @@ func parseSettings(src string) (fileSettings, error) {
 				break
 			}
 			if v.Kind == kdl.LBrace {
-				return fs, fmt.Errorf("line %d: %s takes no block", t.Line, t.Value)
+				return fs, refusal(t.Line, "%s takes no block", t.Value)
 			}
 			vals = append(vals, v)
 		}
 		if len(vals) != 1 {
-			return fs, fmt.Errorf("line %d: %s takes one value", t.Line, t.Value)
+			return fs, refusal(t.Line, "%s takes one value", t.Value)
 		}
 		if err := setSetting(&fs, t.Value, vals[0]); err != nil {
 			return fs, err
@@ -224,18 +298,23 @@ func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 	switch name {
 	case "model", "runtime":
 		if v.Kind != kdl.String {
-			return fmt.Errorf("line %d: %s wants a string, got %q", v.Line, name, v.Value)
+			return refusal(v.Line, "%s wants a string, got %q", name, v.Value)
 		}
 		if name == "model" {
 			fs.Model = v.Value
-		} else {
-			fs.Runtime = v.Value
+			return nil
 		}
+		// The runtime is checked where the file states it, so a name sin
+		// cannot drive is refused at its own line rather than at load.
+		if v.Value != RuntimeAuto && !knownRuntime(v.Value) {
+			return refusal(v.Line, "runtime %q is not one of %s", v.Value, runtimeSet)
+		}
+		fs.Runtime = v.Value
 		return nil
 	}
 	n, err := strconv.Atoi(v.Value)
 	if err != nil || n < 0 {
-		return fmt.Errorf("line %d: %s wants a non-negative integer, got %q", v.Line, name, v.Value)
+		return refusal(v.Line, "%s wants a non-negative integer, got %q", name, v.Value)
 	}
 	if name == "budget" {
 		fs.Budget = &n

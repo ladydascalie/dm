@@ -40,6 +40,11 @@ func (h Headless) Active() bool {
 // the log without one.
 func runHeadless(ctx context.Context, o Options, id string) int {
 	cfg, cfgErr := sin.LoadConfig()
+	// A refused file answers no switch, not even the one that only prints: a
+	// report from a half-built config would be a guess dressed as a setting.
+	if refuseConfig(o.ErrOut, cfgErr) {
+		return 1
+	}
 	if cfg.State == "" {
 		fmt.Fprintf(o.ErrOut, "sin: no session directory: %v\n", cfgErr)
 		return 1
