@@ -627,3 +627,125 @@ func TestTableDropsTrailingColumn(t *testing.T) {
 		}
 	}
 }
+
+// TestStrikeRole proves a GFM strikethrough keeps its text and loses its
+// tildes, and that the text carries Strike inside a paragraph.
+func TestStrikeRole(t *testing.T) {
+	t.Parallel()
+	rows := Rows("a ~~struck~~ word\n", 80)
+	if got, want := allText(rows), "a struck word\n"; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+	span, ok := findRole(rows, Strike)
+	if !ok {
+		t.Fatalf("no Strike span in %q", allText(rows))
+	}
+	if span.Text != "struck" {
+		t.Errorf("Strike span = %q, want struck", span.Text)
+	}
+	if strings.Contains(allText(rows), "~") {
+		t.Errorf("a tilde survived in %q", allText(rows))
+	}
+}
+
+// TestLinkRole proves a link's text carries Link and its destination stays
+// dropped.
+func TestLinkRole(t *testing.T) {
+	t.Parallel()
+	rows := Rows("see [text](https://example.com/x) now\n", 80)
+	if got, want := allText(rows), "see text now\n"; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+	span, ok := findRole(rows, Link)
+	if !ok {
+		t.Fatalf("no Link span in %q", allText(rows))
+	}
+	if span.Text != "text" {
+		t.Errorf("Link span = %q, want text", span.Text)
+	}
+	if strings.Contains(allText(rows), "example.com") {
+		t.Errorf("destination survived in %q", allText(rows))
+	}
+	if strings.Contains(allText(rows), "](") {
+		t.Errorf("link markup survived in %q", allText(rows))
+	}
+}
+
+// TestMarksFoldIntoAHeading proves a struck word and a link inside a heading
+// take the heading's role, so neither escapes the title.
+func TestMarksFoldIntoAHeading(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		src  string
+		role Role
+	}{
+		{"## ~~struck~~ in a title\n", Heading2},
+		{"### ~~struck~~ in a title\n", Heading3},
+	} {
+		rows := Rows(c.src, 80)
+		if got, want := allText(rows), "struck in a title\n"; got != want {
+			t.Fatalf("%q text = %q, want %q", c.src, got, want)
+		}
+		for _, span := range rows[0] {
+			if span.Role != c.role {
+				t.Errorf("%q span role = %v, want %v", span.Text, span.Role, c.role)
+			}
+		}
+		if _, ok := findRole(rows, Strike); ok {
+			t.Errorf("%q let a Strike span escape the heading", c.src)
+		}
+	}
+	rows := Rows("# [text](https://example.com/x) in a title\n", 80)
+	if got, want := allText(rows), "text in a title\n"; got != want {
+		t.Fatalf("link in a title text = %q, want %q", got, want)
+	}
+	if _, ok := findRole(rows, Link); ok {
+		t.Errorf("a Link span escaped the heading: %q", allText(rows))
+	}
+	for _, span := range rows[0] {
+		if span.Role != Heading1 {
+			t.Errorf("heading span role = %v, want Heading1", span.Role)
+		}
+	}
+}
+
+// TestImageAltStaysText proves an image's alt text carries the role of the
+// prose around it, not Link: the destination is dropped with nothing to mark.
+func TestImageAltStaysText(t *testing.T) {
+	t.Parallel()
+	rows := Rows("before ![alt words](https://example.com/x.png) after\n", 80)
+	if got, want := allText(rows), "before alt words after\n"; got != want {
+		t.Fatalf("text = %q, want %q", got, want)
+	}
+	if _, ok := findRole(rows, Link); ok {
+		t.Errorf("image alt took Link: %q", allText(rows))
+	}
+	for _, span := range rows[0] {
+		if span.Role != Text {
+			t.Errorf("image alt span role = %v, want Text", span.Role)
+		}
+	}
+}
+
+// TestAutolinkTakesLink proves an autolink's label is a link's own text, so it
+// carries Link and its address survives as text.
+func TestAutolinkTakesLink(t *testing.T) {
+	t.Parallel()
+	rows := Rows("see <https://example.com/x> now\n", 80)
+	span, ok := findRole(rows, Link)
+	if !ok {
+		t.Fatalf("no Link span in %q", allText(rows))
+	}
+	if span.Text != "https://example.com/x" {
+		t.Errorf("autolink label = %q, want its address", span.Text)
+	}
+	if !strings.Contains(allText(rows), "see https://example.com/x now") {
+		t.Errorf("autolink text = %q", allText(rows))
+	}
+	// A bare address is an autolink too, so it takes Link the same way.
+	bare := Rows("see https://example.com/x now\n", 80)
+	span, ok = findRole(bare, Link)
+	if !ok || span.Text != "https://example.com/x" {
+		t.Errorf("bare autolink = %+v (found %v) in %q", span, ok, allText(bare))
+	}
+}

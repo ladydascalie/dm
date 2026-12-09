@@ -50,6 +50,10 @@ const (
 	FenceBody
 	// TableHeader is one cell of a table's header row.
 	TableHeader
+	// Strike is a GFM strikethrough span.
+	Strike
+	// Link is a link's text. Its destination never reaches a row.
+	Link
 )
 
 // Heading is the name Heading1 carried before the outline gained levels. It
@@ -83,6 +87,10 @@ func (r Role) String() string {
 		return "FenceBody"
 	case TableHeader:
 		return "TableHeader"
+	case Strike:
+		return "Strike"
+	case Link:
+		return "Link"
 	default:
 		return "Text"
 	}
@@ -230,8 +238,28 @@ func (r *render) block(n ast.Node, e env) {
 			r.blocks(n, e)
 			return
 		}
-		r.emit([]Span{{Text: string(n.Text(r.src)), Role: Text}}, e, "", 0)
+		r.emit([]Span{{Text: leafText(r.src, n), Role: Text}}, e, "", 0)
 	}
+}
+
+// leafText is the raw text of a node with no children, for a block this
+// renderer does not name. goldmark deprecated Node.Text, so the walk collects
+// the literal segments instead: a text segment holds its bytes, and a string
+// node holds its own.
+func leafText(src []byte, n ast.Node) string {
+	var b strings.Builder
+	_ = ast.Walk(n, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
+		if entering {
+			switch t := c.(type) {
+			case *ast.Text:
+				b.Write(t.Segment.Value(src))
+			case *ast.String:
+				b.Write(t.Value)
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return b.String()
 }
 
 // headingRole maps an ATX level to its role. h4 and deeper fold into Heading3.

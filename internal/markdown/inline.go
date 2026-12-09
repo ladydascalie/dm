@@ -42,13 +42,32 @@ func (r *render) walkInline(n ast.Node, role Role, forced bool, out *[]Span) {
 				}
 			}
 			r.walkInline(node, child, forced, out)
+		case *gast.Strikethrough:
+			child := role
+			if !forced {
+				child = Strike
+			}
+			r.walkInline(node, child, forced, out)
 		case *ast.Link:
 			// Only the text: a destination inside a row would break the line.
-			r.walkInline(node, role, forced, out)
+			// The text takes Link unless the block already forced a role.
+			child := role
+			if !forced {
+				child = Link
+			}
+			r.walkInline(node, child, forced, out)
 		case *ast.Image:
+			// The alt text takes the role of the prose around it: the picture's
+			// destination is dropped, so there is no link to mark.
 			r.walkInline(node, role, forced, out)
 		case *ast.AutoLink:
-			add(out, Span{Text: string(node.Label(r.src)), Role: role})
+			// An autolink's label is its destination, so it is trivially a
+			// link's own text and takes Link.
+			child := role
+			if !forced {
+				child = Link
+			}
+			add(out, Span{Text: string(node.Label(r.src)), Role: child})
 		case *ast.RawHTML:
 			var b strings.Builder
 			for i := 0; i < node.Segments.Len(); i++ {
