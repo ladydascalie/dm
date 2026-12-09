@@ -5,6 +5,7 @@ package sin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -451,4 +452,131 @@ func hasStep(steps []Turn, text string) bool {
 		}
 	}
 	return false
+}
+
+// streamCallCost is streamCall with a bill, which is what the gate's spend
+// sentence reads.
+func streamCallCost(name string, prompt, completion int, cost float64) string {
+	return strings.Replace(streamCall(name, prompt, completion),
+		usageJSON(prompt, completion), usageCostJSON(prompt, completion, cost), 1)
+}
+
+// usageCostJSON is the provider's usage with a price on it.
+func usageCostJSON(prompt, completion int, cost float64) string {
+	return fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d,"cost":%g}`,
+		prompt, completion, prompt+completion, cost)
+}
+
+// TestGateQuestionNamesTheBill proves the round gate says what the turn has
+// spent when the provider named a cost, and that the announcement carries the
+// same numbers. A spend below a cent still reads as itself, never $0.00.
+func TestGateQuestionNamesTheBill(t *testing.T) {
+	tests := []struct {
+		name     string
+		cost     float64
+		question string
+		line     string
+		bill     string
+	}{
+		{
+			name:     "cents",
+			cost:     0.05,
+			question: "The turn has run 1 rounds and spent $0.05. Continue for 1 more, or hand off?",
+			line:     "continue after 1 rounds, $0.05 this turn",
+			bill:     "$0.05",
+		},
+		{
+			name:     "below a cent",
+			cost:     0.001,
+			question: "The turn has run 1 rounds and spent $0.001. Continue for 1 more, or hand off?",
+			line:     "continue after 1 rounds, $0.001 this turn",
+			bill:     "$0.001",
+		},
+		{
+			name:     "no cost",
+			cost:     0,
+			question: "The turn has run 1 rounds. Continue for 1 more, or hand off?",
+			line:     "continue after 1 rounds",
+			bill:     "",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newAnswerServer(t,
+				streamCallCost("bogus", 10, 5, tc.cost),
+				streamText("done: handed off", 10, 5),
+			)
+			ask := &stubAsker{answers: []string{answerHandOff}}
+			a := gateAgent(t, srv.URL, Config{}, Options{Rounds: 1, Asker: ask})
+
+			if err := a.Turn(context.Background(), "go"); err != nil {
+				t.Fatal(err)
+			}
+			if ask.calls != 1 {
+				t.Fatalf("asks = %d, want one", ask.calls)
+			}
+			req := ask.requests[0]
+			if !req.Gate {
+				t.Fatal("the boundary ask is not marked as a gate")
+			}
+			if got := req.Questions[0].Question; got != tc.question {
+				t.Fatalf("question = %q, want %q", got, tc.question)
+			}
+			want := Boundary{Line: tc.line, Rounds: 1, Allowance: 1, Cost: tc.bill}
+			if req.Boundary != want {
+				t.Fatalf("boundary = %+v, want %+v", req.Boundary, want)
+			}
+		})
+	}
+}
+
+// TestCapQuestionNamesTheBill proves the token cap says the bill too, and that
+// its announcement names tokens rather than rounds.
+func TestCapQuestionNamesTheBill(t *testing.T) {
+	srv := newAnswerServer(t,
+		streamCallCost("bogus", 600, 500, 0.05),
+		streamText("all done", 400, 300),
+	)
+	ask := &stubAsker{answers: []string{answerContinue}}
+	a := gateAgent(t, srv.URL, Config{TurnLimit: 1000}, Options{Rounds: 24, Asker: ask})
+
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if ask.calls != 1 {
+		t.Fatalf("asks = %d, want one cap question", ask.calls)
+	}
+	req := ask.requests[0]
+	if want := "The turn has spent 1100 tokens of its 1000 and $0.05. Continue for 1000 more, or hand off?"; req.Questions[0].Question != want {
+		t.Fatalf("question = %q, want %q", req.Questions[0].Question, want)
+	}
+	want := Boundary{Line: "continue after 1100 tokens of 1000, $0.05 this turn", Rounds: 1, Allowance: 24, Cost: "$0.05"}
+	if req.Boundary != want {
+		t.Fatalf("boundary = %+v, want %+v", req.Boundary, want)
+	}
+}
+
+// TestAskToolIsNotAGate proves the model's door posts and blocks as it does
+// now: its request carries no gate mark, so a host announces no boundary for it.
+func TestAskToolIsNotAGate(t *testing.T) {
+	ask := &stubAsker{answers: []string{"Q: base?\n  picked: main"}}
+	dir := t.TempDir()
+	r := newRegistry(toolsConfig{root: dir, sh: LocalRunner{Root: dir}, session: "test", asker: ask})
+	args, _ := json.Marshal(map[string]any{
+		"questions": []map[string]any{{"question": "base?", "options": []string{"main"}}},
+	})
+
+	got := r.run(withCallID(context.Background(), "call7"), "ask", string(args))
+	if !strings.Contains(got, "picked: main") {
+		t.Fatalf("the ask answered %q", got)
+	}
+	if len(ask.requests) != 1 {
+		t.Fatalf("requests = %d, want one", len(ask.requests))
+	}
+	if ask.requests[0].Gate || ask.requests[0].Boundary != (Boundary{}) {
+		t.Fatalf("the ask tool's request is marked as a gate: %+v", ask.requests[0])
+	}
+	if ask.requests[0].CallID != "call7" {
+		t.Fatalf("call id = %q, want the tool call", ask.requests[0].CallID)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -212,7 +213,9 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		// The cap is asked, not obeyed: past the limit the operator decides
 		// whether the turn runs on, and a Continue doubles the cap.
 		if spent := turnTokens(a.log.Transcript()[start:]); limit > 0 && spent > limit {
-			end, err := a.askGate(ctx, capQuestion(spent, limit))
+			bill := turnCost(a.log.Transcript()[start:])
+			after := fmt.Sprintf("%d tokens of %d", spent, limit)
+			end, err := a.askGate(ctx, capQuestion(spent, limit, bill), gateBoundary(after, round, allowance, bill))
 			if err != nil {
 				return err
 			}
@@ -283,7 +286,9 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 		// The boundary: the allowance is spent and the model still wants tools.
 		// The turn asks before it gives up, and a Continue buys another block.
-		end, err := a.askGate(ctx, roundQuestion(round, allowance))
+		bill := turnCost(a.log.Transcript()[start:])
+		end, err := a.askGate(ctx, roundQuestion(round, allowance, bill),
+			gateBoundary(fmt.Sprintf("%d rounds", round), round, allowance, bill))
 		if err != nil {
 			return err
 		}
@@ -314,10 +319,16 @@ const (
 const gateTimeout = 5 * time.Minute
 
 // roundQuestion is the gate at the round boundary: the allowance is spent.
-func roundQuestion(round, block int) Question {
+// A known spend says so, so the operator decides on the bill as well as on the
+// rounds.
+func roundQuestion(round, block int, spend float64) Question {
+	q := fmt.Sprintf("The turn has run %d rounds", round)
+	if spend > 0 {
+		q += " and spent " + money(spend)
+	}
 	return Question{
 		Header:   "turn gate",
-		Question: fmt.Sprintf("The turn has run %d rounds. Continue for %d more, or hand off?", round, block),
+		Question: fmt.Sprintf("%s. Continue for %d more, or hand off?", q, block),
 		Options:  []string{"Continue", "Hand off"},
 		OptionDescriptions: []string{
 			fmt.Sprintf("run %d more rounds and carry on", block),
@@ -328,10 +339,14 @@ func roundQuestion(round, block int) Question {
 
 // capQuestion is the gate at the token cap. It is the same two answers as the
 // round boundary, because the cap is the same decision about how much longer.
-func capQuestion(spent, limit int) Question {
+func capQuestion(tokens, limit int, spend float64) Question {
+	q := fmt.Sprintf("The turn has spent %d tokens of its %d", tokens, limit)
+	if spend > 0 {
+		q += " and " + money(spend)
+	}
 	return Question{
 		Header:   "turn gate",
-		Question: fmt.Sprintf("The turn has spent %d tokens of its %d. Continue for %d more, or hand off?", spent, limit, limit),
+		Question: fmt.Sprintf("%s. Continue for %d more, or hand off?", q, limit),
 		Options:  []string{"Continue", "Hand off"},
 		OptionDescriptions: []string{
 			fmt.Sprintf("double the cap to %d tokens for this turn", limit*2),
@@ -340,10 +355,33 @@ func capQuestion(spent, limit int) Question {
 	}
 }
 
+// gateBoundary is what a host announces at a boundary: one line after the ask
+// id, and the numbers a parent script reads from the body. A zero or unknown
+// bill leaves both the sentence and the cost line out, so nothing ever reads
+// $0.00.
+func gateBoundary(after string, rounds, allowance int, spend float64) Boundary {
+	b := Boundary{Rounds: rounds, Allowance: allowance, Line: "continue after " + after}
+	if spend > 0 {
+		b.Cost = money(spend)
+		b.Line += ", " + b.Cost + " this turn"
+	}
+	return b
+}
+
+// money renders a bill: two decimals for an amount a person reads as cents,
+// and full precision below a cent, so a real spend never prints as $0.00.
+func money(c float64) string {
+	if c >= 0.01 {
+		return fmt.Sprintf("$%.2f", c)
+	}
+	return "$" + strconv.FormatFloat(c, 'f', -1, 64)
+}
+
 // askGate puts one boundary to the operator and records the answer. It is the
-// only place the Asker is asked outside the ask tool. The question never enters
+// only place the Asker is asked outside the ask tool, and the only place a gate
+// is marked, so a host can tell the two doors apart. The question never enters
 // the model's messages: the turn asks the operator, not the conversation.
-func (a *Agent) askGate(ctx context.Context, q Question) (gateEnd, error) {
+func (a *Agent) askGate(ctx context.Context, q Question, b Boundary) (gateEnd, error) {
 	if a.asker == nil {
 		// No asker has no answer to log, but the boundary still happened.
 		if err := a.log.gate(q.Question, "no asker", ""); err != nil {
@@ -356,7 +394,12 @@ func (a *Agent) askGate(ctx context.Context, q Question) (gateEnd, error) {
 	// The operator's attention is the point, so say so on the status channel
 	// while the ask is open.
 	a.hooks.Status(StateBlocked, q.Question)
-	answer, err := a.asker.Ask(ctx, AskRequest{Questions: []Question{q}, Timeout: gateTimeout})
+	answer, err := a.asker.Ask(ctx, AskRequest{
+		Questions: []Question{q},
+		Timeout:   gateTimeout,
+		Gate:      true,
+		Boundary:  b,
+	})
 	a.hooks.Status(StateWorking, "")
 
 	// Anything but an explicit Continue hands off. The safe direction when the
@@ -458,6 +501,19 @@ func turnTokens(recs []Record) int {
 	for _, r := range recs {
 		if r.Usage != nil {
 			total += r.Usage.PromptTokens + r.Usage.CompletionTokens
+		}
+	}
+	return total
+}
+
+// turnCost sums the dollars across the same usage records, so the gate asks on
+// a bill the provider reported, never on an estimate. A provider that names no
+// cost adds nothing, which leaves the sentence out.
+func turnCost(recs []Record) float64 {
+	total := 0.0
+	for _, r := range recs {
+		if r.Usage != nil {
+			total += r.Usage.Cost
 		}
 	}
 	return total

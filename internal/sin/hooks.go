@@ -46,12 +46,28 @@ type Question struct {
 	MultiSelect        bool     `json:"multiSelect,omitempty"`
 }
 
+// Boundary is the turn at a gate, as a host announces it: one line naming the
+// decision, and the numbers below the line. The line and the bill are
+// formatted by the loop, because the loop is the one place that knows whether
+// the provider named a cost. An empty Cost means no cost is known.
+type Boundary struct {
+	Line      string // "continue after 96 rounds, $0.42 this turn"
+	Rounds    int    // rounds this turn has run
+	Allowance int    // rounds a Continue buys
+	Cost      string // "$0.42", empty when unknown
+}
+
 // AskRequest is one ask: the questions, how long to wait, and the tool call that
 // produced it, which a host may key the question by.
 type AskRequest struct {
 	Questions []Question
 	Timeout   time.Duration
 	CallID    string
+	// Gate marks a boundary question the loop asks. The model's ask tool never
+	// sets it, so a host can announce a gate without announcing every question.
+	Gate bool
+	// Boundary is the turn at a gate, for the host that announces it.
+	Boundary Boundary
 }
 
 // Asker puts questions to the operator through the host and returns the answer

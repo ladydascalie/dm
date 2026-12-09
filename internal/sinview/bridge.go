@@ -235,6 +235,12 @@ func (a dmAsker) Ask(ctx context.Context, req sin.AskRequest) (string, error) {
 		return "", fmt.Errorf("dm ask open returned no id")
 	}
 
+	// A gate is the turn's boundary, so announce it where a parent lane reads.
+	// The ask is open either way: a box that is down must not fail it.
+	if req.Gate {
+		a.announceGate(ctx, id, req)
+	}
+
 	timeout := req.Timeout
 	if timeout <= 0 {
 		timeout = 300 * time.Second
@@ -267,6 +273,49 @@ func (a dmAsker) Ask(ctx context.Context, req sin.AskRequest) (string, error) {
 			return formatAnswer(req.Questions, rep), nil
 		}
 	}
+}
+
+// announceGate posts one box line about an open gate ask, under the lane's key
+// when the pane carries one and the session's otherwise. The line names the ask
+// id and the decision; the body carries the pane and the numbers, one per line,
+// so a parent script can parse it. It never fails the ask.
+func (a dmAsker) announceGate(ctx context.Context, id string, req sin.AskRequest) {
+	if os.Getenv("DM_SESSION") == "" || os.Getenv("SIN_BOX") == "0" {
+		return
+	}
+	line := req.Boundary.Line
+	if line == "" && len(req.Questions) > 0 {
+		line = req.Questions[0].Question
+	}
+	msg := id
+	if line != "" {
+		msg = id + ": " + line
+	}
+	body := fmt.Sprintf("pane: %s\nrounds: %d\nallowance: %d", a.pane, req.Boundary.Rounds, req.Boundary.Allowance)
+	if req.Boundary.Cost != "" {
+		body += "\ncost: " + req.Boundary.Cost
+	}
+
+	// The post is short and bounded: a box that hangs must not hold the ask.
+	postCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	args := []string{"msg", "post", "--state", sin.StateBlocked, "--key", gateKey(a.session),
+		"--msg", clipLine(msg, 200), "--body", body}
+	if out, err := dmCLI(postCtx, a.root, args...); err != nil {
+		// Loud enough to find in the log, quiet enough to leave the ask open.
+		fmt.Fprintf(os.Stderr, "sin: gate box: %s %v\n", strings.TrimSpace(out), err)
+	}
+}
+
+// gateKey is where a gate's announcement lands: the lane's own key when the
+// pane carries the encounter and the minion, so a parent reads its minion's
+// gate beside its other news; the sin session's key otherwise.
+func gateKey(session string) string {
+	encounter, minion := os.Getenv("DM_ENCOUNTER"), os.Getenv("DM_MINION")
+	if encounter != "" && minion != "" {
+		return "gate/" + encounter + "/" + minion
+	}
+	return "gate/" + session
 }
 
 // dmQuestion is dm's shape: an option is a label, not a bare string.
