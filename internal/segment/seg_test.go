@@ -148,9 +148,9 @@ func TestSegJoin(t *testing.T) {
 	}
 }
 
-// TestSegWrite pins one run's style: a single escape carrying the weight, the
-// foreground and the ground, then the text, and nothing at all for a run with
-// no text.
+// TestSegWrite pins one run's style: a single escape carrying the weight and
+// the slant, the foreground and the ground, then the text, and nothing at all
+// for a run with no text.
 func TestSegWrite(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -176,6 +176,19 @@ func TestSegWrite(t *testing.T) {
 			Seg{Text: "x", Bold: true},
 			theme.Style{Fg: theme.RGBColor(0, 0, 0), Bg: theme.RGBColor(0, 0, 0), Attrs: theme.AttrBold},
 		},
+		{
+			"italic alone",
+			Seg{Text: "x", Italic: true},
+			theme.Style{Fg: theme.RGBColor(0, 0, 0), Bg: theme.RGBColor(0, 0, 0), Attrs: theme.AttrItalic},
+		},
+		{
+			"italic and bold",
+			Seg{Text: "x", FG: theme.RGB{R: 1, G: 2, B: 3}, BG: theme.RGB{R: 4, G: 5, B: 6}, Bold: true, Italic: true},
+			theme.Style{
+				Fg: theme.RGBColor(1, 2, 3), Bg: theme.RGBColor(4, 5, 6),
+				Attrs: theme.AttrBold | theme.AttrItalic,
+			},
+		},
 	}
 	for _, c := range cases {
 		var buf bytes.Buffer
@@ -187,5 +200,45 @@ func TestSegWrite(t *testing.T) {
 		if got := buf.String(); got != want {
 			t.Fatalf("%s: Write = %q, want %q", c.name, got, want)
 		}
+	}
+}
+
+// TestSegWriteItalic pins the escape the terminal already understands: italic
+// alone is SGR 3 in one escape, and italic with bold is both attributes in the
+// same escape, not two.
+func TestSegWriteItalic(t *testing.T) {
+	plain := theme.Style{
+		Fg: theme.RGBColor(0, 0, 0), Bg: theme.RGBColor(0, 0, 0),
+	}
+	italic := theme.Style{
+		Fg: theme.RGBColor(0, 0, 0), Bg: theme.RGBColor(0, 0, 0), Attrs: theme.AttrItalic,
+	}
+	var buf bytes.Buffer
+	Write(&buf, Seg{Text: "x", Italic: true})
+	if want, got := italic.SGR()+"x", buf.String(); got != want {
+		t.Fatalf("italic run = %q, want %q", got, want)
+	}
+	if !bytes.Contains(buf.Bytes(), []byte(";3;")) {
+		t.Fatalf("italic run = %q, want SGR 3 in the escape", buf.String())
+	}
+
+	buf.Reset()
+	Write(&buf, Seg{Text: "x", Bold: true, Italic: true})
+	both := theme.Style{
+		Fg: theme.RGBColor(0, 0, 0), Bg: theme.RGBColor(0, 0, 0),
+		Attrs: theme.AttrBold | theme.AttrItalic,
+	}.SGR() + "x"
+	if got := buf.String(); got != both {
+		t.Fatalf("bold italic run = %q, want %q", got, both)
+	}
+	if n := strings.Count(buf.String(), "\x1b["); n != 1 {
+		t.Fatalf("bold italic run wrote %d escapes, want 1: %q", n, buf.String())
+	}
+
+	// A run without either is byte-identical to the plain run.
+	buf.Reset()
+	Write(&buf, Seg{Text: "x"})
+	if want, got := plain.SGR()+"x", buf.String(); got != want {
+		t.Fatalf("plain run = %q, want %q", got, want)
 	}
 }

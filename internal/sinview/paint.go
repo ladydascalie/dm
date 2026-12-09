@@ -16,6 +16,7 @@ import (
 
 	"dm/internal/cells"
 	"dm/internal/hintbar"
+	"dm/internal/markdown"
 	"dm/internal/segment"
 	"dm/internal/sin"
 	"dm/internal/theme"
@@ -501,7 +502,12 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 				pad()
 			case "assistant":
 				if strings.TrimSpace(r.Msg.Content) != "" {
-					line(r.Msg.Content, th.Palette.RailText)
+					if md, ok := m.answerRows(width, r.Msg.Content, blank); ok {
+						rows = append(rows, md...)
+						blank = strings.TrimSpace(plainRow(md[len(md)-1])) == ""
+					} else {
+						line(r.Msg.Content, th.Palette.RailText)
+					}
 				}
 				for _, call := range r.Msg.ToolCalls {
 					space()
@@ -546,6 +552,100 @@ func (m *model) textRows(text string, width int, fg theme.RGB) [][]segment.Seg {
 		}
 	}
 	return out
+}
+
+// answerRows paints a settled answer through the markdown renderer, one row per
+// markdown row at the content width. The streaming tail stays plain, because
+// markdown needs the whole answer: a half-arrived one parsed on every chunk
+// would flicker between punctuation and paint. ok is false when the renderer
+// yields no row for text that is not blank, so the caller keeps the plain rows.
+// blankAbove says the row before the answer is already ground, so a heading that
+// opens the answer does not buy a second blank row.
+func (m *model) answerRows(width int, text string, blankAbove bool) ([][]segment.Seg, bool) {
+	mdRows := markdown.Rows(text, width)
+	if len(mdRows) == 0 {
+		return nil, false
+	}
+	out := make([][]segment.Seg, 0, len(mdRows))
+	blank := blankAbove
+	for _, row := range mdRows {
+		if !blank && rowHasRole(row, markdown.Heading) {
+			// A heading opens a block: the blank row above it is the air the
+			// transcript puts around a turn, kept here so a heading does not sit
+			// against the paragraph before it.
+			out = append(out, m.ground(width))
+			blank = true
+		}
+		segs := m.answerRow(width, row)
+		out = append(out, segs)
+		blank = strings.TrimSpace(plainRow(segs)) == ""
+	}
+	return out, true
+}
+
+// answerRow maps one markdown row to its runs and pads it to the content width,
+// so every painted row owns its ground end to end.
+func (m *model) answerRow(width int, row markdown.Row) []segment.Seg {
+	segs := make([]segment.Seg, 0, len(row)+1)
+	for _, span := range row {
+		if span.Text == "" {
+			continue
+		}
+		segs = append(segs, answerSeg(span))
+	}
+	if pad := max(width-segment.SegCells(segs), 0); pad > 0 {
+		segs = append(segs, segment.Seg{Text: strings.Repeat(" ", pad), FG: th.Palette.RailBG, BG: th.Palette.RailBG})
+	}
+	return segs
+}
+
+// answerSeg paints one span in sin's own palette: prose in the rail text, the
+// weight and slant the terminal already understands, code and headings in the
+// accent, and the quiet parts dim. No role takes a background: the answer sits
+// on the rail ground.
+func answerSeg(span markdown.Span) segment.Seg {
+	seg := segment.Seg{Text: span.Text, FG: th.Palette.RailText, BG: th.Palette.RailBG}
+	switch span.Role {
+	case markdown.Bold:
+		seg.Bold = true
+	case markdown.Italic:
+		seg.Italic = true
+	case markdown.Code:
+		seg.FG = th.Palette.BarAccent
+	case markdown.Heading:
+		seg.FG = th.Palette.BarAccent
+		seg.Bold = true
+	case markdown.Bullet, markdown.Quote, markdown.Rule:
+		seg.FG = th.Palette.RailDim
+	case markdown.FenceLabel:
+		seg.FG = fenceLabelColour()
+	case markdown.FenceBody:
+		seg.FG = th.Palette.RailText
+	}
+	return seg
+}
+
+// fenceLabelColour is the accent laid low: a fence's language names the block
+// without competing with the code under it.
+func fenceLabelColour() theme.RGB {
+	return mixRGB(th.Palette.RailBG, th.Palette.BarAccent, 0.55)
+}
+
+// mixRGB returns the colour rot of the way from from to to, where rot is 0 to 1.
+func mixRGB(from, to theme.RGB, rot float64) theme.RGB {
+	blend := func(a, b int) int { return int(float64(a) + (float64(b)-float64(a))*rot) }
+	return theme.RGB{R: blend(from.R, to.R), G: blend(from.G, to.G), B: blend(from.B, to.B)}
+}
+
+// rowHasRole reports whether a markdown row carries role anywhere, so a
+// heading in a quote is found as well as one at the row's head.
+func rowHasRole(row markdown.Row, role markdown.Role) bool {
+	for _, span := range row {
+		if span.Role == role {
+			return true
+		}
+	}
+	return false
 }
 
 // plainRow is a row's text, for the blank check between turns.

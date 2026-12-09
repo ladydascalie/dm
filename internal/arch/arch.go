@@ -71,6 +71,7 @@ var Layers = []Layer{
 			"dm/internal/esctest",
 			"dm/internal/hintbar",
 			"dm/internal/keymapview",
+			"dm/internal/markdown",
 			"dm/internal/palette",
 			"dm/internal/panel",
 			"dm/internal/planview",
