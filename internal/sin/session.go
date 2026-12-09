@@ -7,12 +7,17 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 )
 
 // Session is an append-only JSONL log. Every fact the harness knows about a
 // conversation lives here; nothing else is state. Replay is the loader.
+//
+// The turn goroutine appends while the view reads, so the log's own state is
+// behind a lock: a write holds it, and every reader takes a snapshot.
 type Session struct {
+	mu    sync.RWMutex
 	id    string
 	file  *os.File
 	seq   int
@@ -143,6 +148,8 @@ func (s *Session) cmd(cmdline, out string, took time.Duration) error {
 }
 
 func (s *Session) write(r Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.seq++
 	r.Seq = s.seq
 	r.TS = time.Now().UTC().Format(time.RFC3339Nano)
@@ -167,14 +174,20 @@ func (s *Session) write(r Record) error {
 	return s.file.Sync()
 }
 
-func (s *Session) messages() []Message { return s.msgs }
+func (s *Session) messages() []Message {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]Message(nil), s.msgs...)
+}
 
 // contextMessages is what the model sees: the summary standing in for the older
 // part of the conversation, then the messages after the fold. The log itself is
 // never shortened, so the transcript and the timetable keep every turn.
 func (s *Session) contextMessages() []Message {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.summary == "" || s.compactAt <= 0 {
-		return s.msgs
+		return append([]Message(nil), s.msgs...)
 	}
 	at := min(s.compactAt, len(s.msgs))
 	out := make([]Message, 0, 1+len(s.msgs)-at)
@@ -188,27 +201,46 @@ func (s *Session) contextMessages() []Message {
 // compact folds the first n messages into a summary. A later compaction
 // replaces the earlier one, because the summary it wrote is folded in too.
 func (s *Session) compact(n int, summary string) error {
-	if n <= 0 || n > len(s.msgs) {
-		return fmt.Errorf("compaction covers %d of %d messages", n, len(s.msgs))
+	s.mu.RLock()
+	have := len(s.msgs)
+	s.mu.RUnlock()
+	if n <= 0 || n > have {
+		return fmt.Errorf("compaction covers %d of %d messages", n, have)
 	}
-	if err := s.write(Record{Kind: "compact", Note: strconv.Itoa(n), Body: summary}); err != nil {
-		return err
-	}
-	s.compactAt = n
-	s.summary = summary
-	return nil
+	// write updates compactAt and summary under the lock.
+	return s.write(Record{Kind: "compact", Note: strconv.Itoa(n), Body: summary})
 }
 
-// Transcript is every record, oldest first, for the view.
-func (s *Session) Transcript() []Record { return s.recs }
+// Records is how many records the transcript holds. It is the change marker a
+// view reads when it wants to know whether its cache is stale: the log is
+// append-only, so the count names every change.
+func (s *Session) Records() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.recs)
+}
+
+// Transcript is every record, oldest first, as a snapshot: a caller may read it
+// while a turn appends, and no later write reaches the copy.
+func (s *Session) Transcript() []Record {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]Record(nil), s.recs...)
+}
 
 // LastNote returns the most recent note of a kind.
-func (s *Session) LastNote(kind string) string { return s.notes[kind] }
+func (s *Session) LastNote(kind string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.notes[kind]
+}
 
 // History rebuilds the sent lines from the log, oldest first, so an attached
 // session recalls what was typed before it started. A skill stores the typed
 // line beside the expanded instructions, and a local command is a cmd record.
 func (s *Session) History() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	var hist []string
 	for _, r := range s.recs {
 		switch {
@@ -225,5 +257,10 @@ func (s *Session) History() []string {
 	return hist
 }
 
-// Close releases the log file.
-func (s *Session) Close() error { return s.file.Close() }
+// Close releases the log file. It waits for a write in flight, so a turn that
+// is still running cannot write into a closed file.
+func (s *Session) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.file.Close()
+}

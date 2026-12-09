@@ -57,7 +57,7 @@ type layout struct {
 // layoutOf fits the five pieces into cols by rows. One cell of margin each side
 // keeps the content off the pane's edge; below four columns the margin goes and
 // the content takes the whole row.
-func (m model) layoutOf() layout {
+func (m *model) layoutOf() layout {
 	l := layout{header: 0, rule: -1, prompt: -1, footer: -1}
 	if m.cols >= 4 {
 		l.margin = 1
@@ -212,19 +212,28 @@ func (m *model) transcript(width int) [][]segment.Seg {
 	recs := 0
 	session := ""
 	if m.log != nil {
-		recs = len(m.log.Transcript())
+		recs = m.log.Records()
 		session = m.session
 	}
 	key := rowsKey{width: width, session: session, recs: recs, think: m.showThink, expand: m.expandTools}
 	if key == m.cacheKey && m.cache != nil {
 		return m.cache
 	}
-	m.cache, m.cacheKey = m.buildRows(width), key
+	if m.log == nil {
+		m.cache, m.cacheKey, m.bill = nil, key, ""
+		return m.cache
+	}
+	// One snapshot serves the rows and the bill: the turn may append while the
+	// view is reading, so the copy is the frame's whole conversation.
+	snapshot := m.log.Transcript()
+	m.cache, m.cacheKey = m.buildRows(width, snapshot), key
+	m.bill = sin.MeterLine(snapshot, m.budget)
 	return m.cache
 }
 
-// buildRows renders one conversation at width.
-func (m *model) buildRows(width int) [][]segment.Seg {
+// buildRows renders one conversation at width. The caller hands in the snapshot
+// it read from the log, so the rows and the bill come from one read.
+func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 	var rows [][]segment.Seg
 	blank := false
 	line := func(text string, fg theme.RGB) {
@@ -253,7 +262,7 @@ func (m *model) buildRows(width int) [][]segment.Seg {
 	// block, in the order the loop ran them.
 	results := map[string]string{}
 	called := map[string]bool{}
-	for _, r := range m.log.Transcript() {
+	for _, r := range recs {
 		if r.Kind != "msg" || r.Msg == nil {
 			continue
 		}
@@ -267,7 +276,7 @@ func (m *model) buildRows(width int) [][]segment.Seg {
 		}
 	}
 
-	for _, r := range m.log.Transcript() {
+	for _, r := range recs {
 		switch r.Kind {
 		case "compact":
 			line(fmt.Sprintf("⟲ folded %s messages into a summary (%s)", r.Note, sizeBytes(len(r.Body))), th.Palette.RailDim)
@@ -572,12 +581,14 @@ func (m *model) headerRow(l layout) []segment.Seg {
 	return m.row(l, spread(left, right, l.width))
 }
 
-// meter is the measured bill, read from the log's usage records.
+// meter is the measured bill, read from the same snapshot the rows are built
+// from. The header paints before the body, so the call also warms the cache.
 func (m *model) meter() string {
 	if m.log == nil {
 		return ""
 	}
-	return sin.MeterLine(m.log.Transcript(), m.budget)
+	m.transcript(m.layoutOf().width)
+	return m.bill
 }
 
 // ruleRow is the dim horizontal rule above the prompt.

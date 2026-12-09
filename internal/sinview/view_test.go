@@ -7,6 +7,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -207,6 +210,24 @@ func TestSlashCommands(t *testing.T) {
 	}
 }
 
+// TestRunRefusesAPathLikeSession pins the front door's id rule: the id is a file
+// name under the state directory, so a path is refused before it is opened.
+func TestRunRefusesAPathLikeSession(t *testing.T) {
+	var errOut bytes.Buffer
+	code := Run(t.Context(), Options{
+		Once:    true,
+		Session: "../escape",
+		Out:     io.Discard,
+		ErrOut:  &errOut,
+	})
+	if code != 1 {
+		t.Fatalf("a path-like session left %d, want 1", code)
+	}
+	if !strings.Contains(errOut.String(), "bad session name") {
+		t.Fatalf("the refusal reads %q", errOut.String())
+	}
+}
+
 // TestSessionCommandListsSessions pins the no-argument form: it lists the logs
 // in the state directory and names the current one.
 func TestSessionCommandListsSessions(t *testing.T) {
@@ -268,5 +289,105 @@ func TestRunPrintsOneFrame(t *testing.T) {
 	}
 	if !strings.Contains(view, "sin · work · ") {
 		t.Errorf("frame does not name the session:\n%s", view)
+	}
+}
+
+// TestSessionListSortsByModTime pins the order: newest file first, even when
+// the rendered rows would sort the other way across a year boundary.
+func TestSessionListSortsByModTime(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "older", userRecord("x"))
+	writeLog(t, dir, "newer", userRecord("y"))
+	older := time.Date(2025, 12, 31, 23, 0, 0, 0, time.UTC)
+	newer := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(dir, "older.jsonl"), older, older); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, "newer.jsonl"), newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	rows := sessionChoices(dir, "older")
+	if len(rows) != 2 {
+		t.Fatalf("the list holds %d rows, want 2", len(rows))
+	}
+	if !strings.HasPrefix(rows[0], "newer") {
+		t.Fatalf("the list starts with %q, want the newer file", rows[0])
+	}
+	if !strings.Contains(rows[1], "current") {
+		t.Fatalf("the current log is not marked: %q", rows[1])
+	}
+}
+
+// loggingChat is the turn a race test drives: it appends to the session log the
+// way a real turn does, while the view paints.
+type loggingChat struct {
+	log     *sin.Session
+	chunks  int
+	started chan struct{}
+}
+
+func (f *loggingChat) Turn(ctx context.Context, _ string) error {
+	if f.started != nil {
+		close(f.started)
+	}
+	for i := 0; i < f.chunks; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := f.log.Note("tick", fmt.Sprintf("chunk %d", i)); err != nil {
+			return err
+		}
+		time.Sleep(300 * time.Microsecond)
+	}
+	return nil
+}
+
+// TestTurnAndPaintShareTheLog drives a turn and paints at the same time. Under
+// -race this is the view's read against the turn's write, through the log's
+// snapshot.
+func TestTurnAndPaintShareTheLog(t *testing.T) {
+	log := fakeLog(t, "main", userRecord("go"))
+	m := modelFor(t, log, 80, 24)
+	m.stream = &streamBuffer{}
+	fake := &loggingChat{log: log, chunks: 40, started: make(chan struct{})}
+	m.agent = fake
+	typeLine(m, "go")
+	cmds := m.key(tui.Key{Name: "enter"})
+	done := make(chan any, 1)
+	go func() { done <- cmds[0].Read() }()
+	<-fake.started
+	for i := 0; i < 40; i++ {
+		if err := m.paint(io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		m.tick()
+		time.Sleep(100 * time.Microsecond)
+	}
+	m.apply(<-done)
+	if got := log.Records(); got != 41 {
+		t.Fatalf("the log holds %d records, want the turn's 40 and the user line", got)
+	}
+}
+
+// TestShutdownJoinsTheTurn pins the end of the program: shutdown cancels the
+// turn and waits for its goroutine, so the log is closed after the last write.
+func TestShutdownJoinsTheTurn(t *testing.T) {
+	m := newModel("main")
+	fake := &fakeChat{block: true, started: make(chan struct{})}
+	m.agent = fake
+	typeLine(m, "long job")
+	cmds := m.key(tui.Key{Name: "enter"})
+	go func() { _ = cmds[0].Read() }()
+	<-fake.started
+
+	joined := make(chan struct{})
+	go func() {
+		m.shutdown()
+		close(joined)
+	}()
+	select {
+	case <-joined:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown returned before the turn goroutine")
 	}
 }

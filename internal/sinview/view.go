@@ -11,6 +11,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"dm/internal/cells"
@@ -66,6 +67,14 @@ type model struct {
 	// live and think are the turn streaming now, drained from stream on a tick.
 	live, think string
 	stream      *streamBuffer
+
+	// turns joins the turn goroutine on shutdown, so the log is closed after
+	// the last write rather than under it.
+	turns sync.WaitGroup
+
+	// bill is the measured meter line, rebuilt with the transcript rows from
+	// the same snapshot.
+	bill string
 
 	// busy is a turn in flight; aborted is the operator's esc having cancelled
 	// it, so the error reads as a cancellation and not a failure.
@@ -270,10 +279,15 @@ func (m *model) send(text string) []tui.Cmd {
 	m.label = "thinking"
 	m.notice, m.noticeErr = "", false
 	m.live, m.think = "", ""
+	if m.stream != nil {
+		m.stream.start()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	agent := m.agent
+	m.turns.Add(1)
 	return []tui.Cmd{{Read: func() any {
+		defer m.turns.Done()
 		defer cancel()
 		return turnDone{err: agent.Turn(ctx, text)}
 	}}}
@@ -298,6 +312,12 @@ func (m *model) apply(msg any) {
 	m.busy = false
 	m.cancel = nil
 	m.label = ""
+	// Settle the stream before the tail is cleared: a chunk the last tick did
+	// not drain is stale now that the log holds the answer, and a later tick
+	// would show it twice.
+	if m.stream != nil {
+		m.stream.settle()
+	}
 	m.live, m.think = "", ""
 	aborted := m.aborted
 	m.aborted = false
@@ -324,6 +344,18 @@ func (m *model) tick() {
 	}
 	if m.busy {
 		m.spin++
+	}
+}
+
+// shutdown stops a turn in flight and joins it, so the log is not closed under
+// a write and the loop is not left waiting on an answer nobody will read.
+func (m *model) shutdown() {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.turns.Wait()
+	if m.stream != nil {
+		m.stream.settle()
 	}
 }
 
@@ -403,6 +435,10 @@ func (m *model) switchSession(id string) {
 	m.panel = nil
 	m.prompt, m.caret = nil, 0
 	m.cache, m.cacheKey = nil, rowsKey{}
+	m.bill = ""
+	if m.stream != nil {
+		m.stream.settle()
+	}
 	m.notice, m.noticeErr = "session "+id, false
 }
 
@@ -430,8 +466,9 @@ func sessionChoices(state, current string) []string {
 		return nil
 	}
 	type choice struct {
-		id, when string
-		current  bool
+		id      string
+		mod     time.Time
+		current bool
 	}
 	var picks []choice
 	for _, e := range entries {
@@ -443,12 +480,14 @@ func sessionChoices(state, current string) []string {
 			continue
 		}
 		id := strings.TrimSuffix(e.Name(), ".jsonl")
-		picks = append(picks, choice{id: id, when: info.ModTime().Format("01-02 15:04"), current: id == current})
+		picks = append(picks, choice{id: id, mod: info.ModTime(), current: id == current})
 	}
-	sort.Slice(picks, func(i, j int) bool { return picks[i].when > picks[j].when })
+	// Newest first by the file's time, never by the rendered row: the display
+	// drops the year, and two years of logs would sort as one.
+	sort.Slice(picks, func(i, j int) bool { return picks[i].mod.After(picks[j].mod) })
 	rows := make([]string, 0, len(picks))
 	for _, p := range picks {
-		row := p.id + "  " + p.when
+		row := p.id + "  " + p.mod.Format("01-02 15:04")
 		if p.current {
 			row += "  current"
 		}

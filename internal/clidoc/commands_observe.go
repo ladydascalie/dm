@@ -5,7 +5,7 @@ var observeCommands = []cliCommand{
 	{
 		name:    "sin",
 		args:    "[--once]",
-		summary: "draw the sin view: one static conversation frame",
+		summary: "open a live conversation over sin's session log",
 		flags: []cliFlag{
 			{"s", "name", "session name"},
 			{"once", "", "print one frame and exit"},

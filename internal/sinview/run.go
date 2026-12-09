@@ -36,17 +36,44 @@ type streamBuffer struct {
 	text    strings.Builder
 	think   strings.Builder
 	stepped bool
+	active  bool
+}
+
+// start arms the buffer for one turn and drops whatever the last one left.
+func (b *streamBuffer) start() {
+	b.mu.Lock()
+	b.text.Reset()
+	b.think.Reset()
+	b.stepped = false
+	b.active = true
+	b.mu.Unlock()
+}
+
+// settle stops the buffer and discards its tail. A chunk that arrives after the
+// turn has settled is stale: the log holds the answer, and draining the tail
+// would paint it twice.
+func (b *streamBuffer) settle() {
+	b.mu.Lock()
+	b.text.Reset()
+	b.think.Reset()
+	b.stepped = false
+	b.active = false
+	b.mu.Unlock()
 }
 
 func (b *streamBuffer) pushText(s string) {
 	b.mu.Lock()
-	b.text.WriteString(s)
+	if b.active {
+		b.text.WriteString(s)
+	}
 	b.mu.Unlock()
 }
 
 func (b *streamBuffer) pushThink(s string) {
 	b.mu.Lock()
-	b.think.WriteString(s)
+	if b.active {
+		b.think.WriteString(s)
+	}
 	b.mu.Unlock()
 }
 
@@ -66,9 +93,11 @@ func (b *streamBuffer) drain() (text, think string, stepped bool) {
 // show the answer twice.
 func (b *streamBuffer) step(sin.Turn) {
 	b.mu.Lock()
-	b.text.Reset()
-	b.think.Reset()
-	b.stepped = true
+	if b.active {
+		b.text.Reset()
+		b.think.Reset()
+		b.stepped = true
+	}
 	b.mu.Unlock()
 }
 
@@ -84,6 +113,12 @@ func Run(ctx context.Context, o Options) int {
 	id := o.Session
 	if id == "" {
 		id = "main"
+	}
+	// The id names a file under the state directory, so a path-like one must be
+	// refused before it is opened, not joined and opened.
+	if !validSessionID(id) {
+		fmt.Fprintf(o.ErrOut, "sin: bad session name %q\n", id)
+		return 1
 	}
 	m := newModel(id)
 	if o.Width > 0 {
@@ -147,10 +182,9 @@ func Run(ctx context.Context, o Options) int {
 
 	code := tui.Run(ctx, os.Stdin, o.Out, o.ErrOut, tickRate(o.Interval), &live{m: m, mu: mu})
 
-	// A turn still in flight is nobody's once the screen is gone.
-	if m.cancel != nil {
-		m.cancel()
-	}
+	// A turn still in flight is nobody's once the screen is gone. Join it before
+	// the log is closed, so no write lands in a closed file.
+	m.shutdown()
 	if m.log != nil {
 		_ = m.log.Close()
 	}

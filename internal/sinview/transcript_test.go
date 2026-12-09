@@ -164,6 +164,7 @@ func TestLiveStreamDrainsOnATick(t *testing.T) {
 	buf := &streamBuffer{}
 	m.stream = buf
 	m.busy = true
+	buf.start()
 	buf.pushText("streamed ")
 	buf.pushThink("reasoning")
 	m.tick()
@@ -179,5 +180,27 @@ func TestLiveStreamDrainsOnATick(t *testing.T) {
 	m.tick()
 	if m.live != "" {
 		t.Fatalf("step left the streamed tail %q", m.live)
+	}
+}
+
+// TestSettledTurnDropsTheStaleTail pins the end of a turn: a chunk the last tick
+// did not drain is dropped when the turn settles, so the next tick cannot paint
+// the answer a second time beside the copy the log now holds.
+func TestSettledTurnDropsTheStaleTail(t *testing.T) {
+	log := fakeLog(t, "main", userRecord("go"))
+	m := modelFor(t, log, 60, 20)
+	buf := &streamBuffer{}
+	m.stream = buf
+	m.busy = true
+	buf.start()
+	buf.pushText("the answer, already written to the log")
+	// No tick between the chunk and the turn settling.
+	m.apply(turnDone{})
+	m.tick()
+	if m.live != "" {
+		t.Fatalf("the settled turn drained its stale tail: %q", m.live)
+	}
+	if view := m.view(); strings.Count(view, "already written to the log") > 0 {
+		t.Fatalf("the stale tail is still painted:\n%s", view)
 	}
 }
