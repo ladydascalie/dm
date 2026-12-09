@@ -24,7 +24,8 @@ func frameAt(cols, rows int) model {
 // TestFrameFillsThePane pins the layout: every row of the pane is written, and
 // every row is exactly cols wide.
 func TestFrameFillsThePane(t *testing.T) {
-	for _, size := range [][2]int{{100, 30}, {80, 24}, {40, 12}, {20, 8}, {8, 4}} {
+	sizes := [][2]int{{100, 30}, {80, 24}, {40, 12}, {20, 8}, {8, 4}, {3, 8}, {2, 4}, {1, 4}}
+	for _, size := range sizes {
 		m := frameAt(size[0], size[1])
 		rows := m.frame()
 		if len(rows) != size[1] {
@@ -65,6 +66,48 @@ func TestBandCoversTheContentWidth(t *testing.T) {
 	}
 	if band == 0 {
 		t.Fatal("no row carries the band")
+	}
+}
+
+// bandText is the band's text rows, top to bottom, blank band rows dropped.
+func bandText(t *testing.T, m model) []string {
+	t.Helper()
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+	var lines []string
+	for y := l.bodyTop; y < l.bodyTop+l.bodyRows; y++ {
+		if !sameRGB(grid.Cell(l.margin, y).Style.Bg, th.Palette.RailFocusBG) {
+			continue
+		}
+		var row strings.Builder
+		for x := l.margin + 2; x < l.margin+l.width; x++ {
+			row.WriteString(grid.Cell(x, y).Content)
+		}
+		if line := strings.TrimRight(row.String(), " "); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// TestBandWrapsTheTurn pins the band's width: a turn wider than the inset
+// column wraps onto further band rows instead of being clipped, and a body with
+// room for only one blank row keeps the whole turn. The 20x8 body holds three
+// text rows and one blank, so the blank rows never crowd the text out.
+func TestBandWrapsTheTurn(t *testing.T) {
+	for _, size := range [][2]int{{30, 12}, {20, 8}} {
+		m := frameAt(size[0], size[1])
+		l := m.layoutOf()
+		if cells.Cells(humanTurn) <= l.width-4 {
+			t.Fatalf("%dx%d: the content is %d cells, too wide to prove a wrap", size[0], size[1], l.width-4)
+		}
+		lines := bandText(t, m)
+		if len(lines) < 2 {
+			t.Fatalf("%dx%d: the turn took %d band rows, want at least two:\n%s", size[0], size[1], len(lines), m.view())
+		}
+		if got := strings.Join(lines, " "); got != humanTurn {
+			t.Errorf("%dx%d: the band reads %q, want %q", size[0], size[1], got, humanTurn)
+		}
 	}
 }
 
@@ -136,6 +179,108 @@ func TestPromptRowHoldsTheCursor(t *testing.T) {
 	caret := grid.Cell(l.margin+2+m.caret, l.prompt)
 	if caret.Style.Attrs&vt.Reverse == 0 {
 		t.Fatalf("the caret did not move past the typed rune: %+v", caret)
+	}
+}
+
+// TestBandAndBlockShareTheContentColumn pins the body's one column: the band
+// and the tool block open on the first content cell and close on the last, so
+// the turn and its tool call read as one column of text.
+func TestBandAndBlockShareTheContentColumn(t *testing.T) {
+	m := frameAt(100, 30)
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+	left, right := l.margin, l.margin+l.width-1
+
+	leftEdges := th.Glyphs.BorderVertical + th.Glyphs.BorderTopLeft + th.Glyphs.BorderBottomLeft
+	rightEdges := th.Glyphs.BorderVertical + th.Glyphs.BorderTopRight + th.Glyphs.BorderBottomRight
+	band, block := 0, 0
+	for y := l.bodyTop; y < l.bodyTop+l.bodyRows; y++ {
+		lc, rc := grid.Cell(left, y), grid.Cell(right, y)
+		if sameRGB(lc.Style.Bg, th.Palette.RailFocusBG) {
+			band++
+			if !sameRGB(rc.Style.Bg, th.Palette.RailFocusBG) {
+				t.Fatalf("band row %d: the band opens on column %d and stops before %d", y, left, right)
+			}
+			continue
+		}
+		if strings.Contains(leftEdges, lc.Content) {
+			block++
+			if !strings.Contains(rightEdges, rc.Content) {
+				t.Fatalf("block row %d: the left border is on %d and the right border is not on %d: %q", y, left, right, rc.Content)
+			}
+			continue
+		}
+		if lc.Content != " " {
+			t.Errorf("body row %d starts on %q, which is neither band, block nor ground", y, lc.Content)
+		}
+	}
+	if band == 0 {
+		t.Fatalf("no band row in the body:\n%s", m.view())
+	}
+	if block == 0 {
+		t.Fatalf("no block row in the body:\n%s", m.view())
+	}
+}
+
+// TestPromptRowKeepsTheCaretOnWideRunes pins the caret in cells: a wide rune
+// takes two columns, so the caret lands after both and never splits one.
+func TestPromptRowKeepsTheCaretOnWideRunes(t *testing.T) {
+	m := frameAt(40, 12)
+	for _, name := range []string{"日", "本"} {
+		m, _ = m.key(tui.Key{Name: name})
+	}
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+
+	for i, want := range []string{"日", "本"} {
+		if got := grid.Cell(l.margin+2+i*2, l.prompt).Content; got != want {
+			t.Fatalf("prompt cell %d carries %q, want %q", l.margin+2+i*2, got, want)
+		}
+	}
+	// Two wide runes are four cells, so the caret sits on the fifth.
+	caret := grid.Cell(l.margin+2+4, l.prompt)
+	if caret.Style.Attrs&vt.Reverse == 0 {
+		t.Fatalf("the caret did not follow the wide runes: %+v", caret)
+	}
+	if caret.Content != " " {
+		t.Errorf("the caret cell paints %q, want a blank", caret.Content)
+	}
+	if last := grid.Cell(l.margin+l.width-1, l.prompt); last.Style.Attrs&vt.Reverse != 0 {
+		t.Errorf("the caret also landed on the last content cell")
+	}
+
+	// A caret on a wide rune sits on its first cell: the cell is reverse video
+	// and still paints the rune whole.
+	m, _ = m.key(tui.Key{Name: "left"})
+	grid = testutilGrid(t, m)
+	onRune := grid.Cell(l.margin+2+2, l.prompt)
+	if onRune.Style.Attrs&vt.Reverse == 0 {
+		t.Fatalf("the caret on a wide rune is not reverse video: %+v", onRune)
+	}
+	if onRune.Content != "本" {
+		t.Errorf("the caret cell paints %q, want the wide rune", onRune.Content)
+	}
+	if next := grid.Cell(l.margin+2+3, l.prompt); next.Content != "本" {
+		t.Errorf("the wide rune lost its second cell: %q", next.Content)
+	}
+}
+
+// TestPromptLimitCountsCells pins the line cap in cells: two wide runes fill a
+// four-cell prompt, and the next rune is refused.
+func TestPromptLimitCountsCells(t *testing.T) {
+	m := frameAt(8, 4)
+	if got := m.promptLimit(); got != 4 {
+		t.Fatalf("the prompt limit is %d cells, want 4", got)
+	}
+	for _, name := range []string{"日", "本"} {
+		m, _ = m.key(tui.Key{Name: name})
+	}
+	if len(m.prompt) != 2 || m.caret != 2 {
+		t.Fatalf("two wide runes left %q caret %d, want two runes and caret 2", string(m.prompt), m.caret)
+	}
+	m, _ = m.key(tui.Key{Name: "x"})
+	if len(m.prompt) != 2 {
+		t.Fatalf("a rune past the cell cap was inserted: %q", string(m.prompt))
 	}
 }
 
