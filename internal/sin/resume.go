@@ -141,9 +141,11 @@ func (r Resume) Line() string {
 	return "resumed: " + strings.Join(parts, ", ")
 }
 
-// BeginResume compares the log's session note with the tree now. A log with no
-// note records one and reports nothing: there is no earlier run to compare. The
-// second and later opens fold the differences into the system prompt.
+// BeginResume compares the log's session note with the tree now. It writes the
+// note on every compare, so the next open compares against the run that just
+// opened it, never against the first run the log ever had. A log with no note
+// reports nothing: there is no earlier run to compare. The later opens fold the
+// differences into the system prompt.
 func (a *Agent) BeginResume(workspace string) (Resume, error) {
 	git := a.git
 	if git == nil {
@@ -156,10 +158,12 @@ func (a *Agent) BeginResume(workspace string) (Resume, error) {
 		return Resume{}, nil
 	}
 	old, ok := a.sessionPoint()
+	// The note follows the run that just opened the log, so the boundary reads
+	// "since you last ran", not "since the log began".
+	if err := a.log.Note("session", encodePoint(now)); err != nil {
+		return Resume{}, err
+	}
 	if !ok {
-		if err := a.log.Note("session", encodePoint(now)); err != nil {
-			return Resume{}, err
-		}
 		return Resume{}, nil
 	}
 	r := Resume{Old: old, New: now, Worktrees: trees}
