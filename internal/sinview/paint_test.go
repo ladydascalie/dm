@@ -6,6 +6,7 @@ package sinview
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -152,6 +153,137 @@ func TestToolBlockBorderCloses(t *testing.T) {
 		line := content(y)
 		if !strings.HasPrefix(line, th.Glyphs.BorderVertical) || !strings.HasSuffix(line, th.Glyphs.BorderVertical) {
 			t.Errorf("block row %d does not sit between verticals: %q", y, line)
+		}
+	}
+}
+
+// blockRowsAt paints one tool call's block at a content width.
+func blockRowsAt(width int, name, args, result string) [][]segment.Seg {
+	return newModel("main").blockRows(width, name, args, result, true)
+}
+
+// blockInside is one framed row as the text between its verticals, padding
+// and all.
+func blockInside(t *testing.T, row []segment.Seg) string {
+	t.Helper()
+	text := plainRow(row)
+	if !strings.HasPrefix(text, th.Glyphs.BorderVertical) || !strings.HasSuffix(text, th.Glyphs.BorderVertical) {
+		t.Fatalf("row is not framed: %q", text)
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(text, th.Glyphs.BorderVertical+" "), " "+th.Glyphs.BorderVertical)
+}
+
+// TestToolBlockTitleKeepsTheCorner pins the top border: the tool's name, a
+// border run, then the corner on the last content cell. A name wider than the
+// box is clipped to the budget, never pushing the corner off the row.
+func TestToolBlockTitleKeepsTheCorner(t *testing.T) {
+	long := strings.Repeat("dm/", 100)
+	for _, width := range []int{20, 40, 80} {
+		rows := blockRowsAt(width, "bash", `{"command":"`+long+`"}`, "ok")
+		top := plainRow(rows[0])
+		if got := segment.SegCells(rows[0]); got != width {
+			t.Fatalf("%d: the title row is %d cells, want %d", width, got, width)
+		}
+		if !strings.HasPrefix(top, th.Glyphs.BorderTopLeft+" ") {
+			t.Errorf("%d: the title does not open with the corner: %q", width, top)
+		}
+		if !strings.HasSuffix(top, th.Glyphs.BorderTopRight) {
+			t.Errorf("%d: the title does not close: %q", width, top)
+		}
+		title := strings.TrimSuffix(strings.TrimPrefix(top, th.Glyphs.BorderTopLeft+" "), th.Glyphs.BorderTopRight)
+		if !strings.HasPrefix(title, "bash") {
+			t.Errorf("%d: the title does not name the tool: %q", width, title)
+		}
+		run := strings.TrimPrefix(title[len("bash"):], " ")
+		if run == "" || strings.Trim(run, th.Glyphs.BorderHorizontal) != "" {
+			t.Errorf("%d: no border run between the name and the corner: %q", width, title)
+		}
+		if strings.Contains(top, "dm/") {
+			t.Errorf("%d: the args reached the top border: %q", width, top)
+		}
+	}
+
+	// A name that alone is wider than the budget is clipped, and the corner
+	// still lands on the last content cell.
+	rows := blockRowsAt(20, strings.Repeat("N", 40), "", "ok")
+	top := plainRow(rows[0])
+	if got := segment.SegCells(rows[0]); got != 20 {
+		t.Fatalf("the clipped title row is %d cells, want 20", got)
+	}
+	if !strings.HasSuffix(top, th.Glyphs.BorderTopRight) {
+		t.Errorf("the clipped title does not close: %q", top)
+	}
+	if strings.Contains(top, strings.Repeat("N", 18)) {
+		t.Errorf("the name is not clipped to the budget: %q", top)
+	}
+}
+
+// TestToolBlockSummaryWrapsTheCommand pins the args inside the box: dim rows
+// under the top border hold the wrapped command, a summary longer than three
+// wrapped rows ends with a row that counts what it left out, and every row of
+// the block is exactly the content width.
+func TestToolBlockSummaryWrapsTheCommand(t *testing.T) {
+	cmd := strings.Repeat("dm/", 100) // 300 cells, no spaces to break on
+	for _, width := range []int{20, 40, 80, 120} {
+		rows := blockRowsAt(width, "bash", `{"command":"`+cmd+`"}`, "ok")
+		for y, row := range rows {
+			if got := segment.SegCells(row); got != width {
+				t.Errorf("%d row %d: %d cells, want %d", width, y, got, width)
+			}
+		}
+		want := len(wrapLineAt(cmd, width-4, blockInset))
+		if want < 1 {
+			t.Fatalf("%d: the command wraps to nothing", width)
+		}
+		var painted []string
+		for _, row := range rows[1 : len(rows)-2] {
+			if row[1].FG != th.Palette.RailDim {
+				t.Errorf("%d: a summary row is not dim: %+v", width, row[1])
+			}
+			painted = append(painted, strings.TrimRight(blockInside(t, row), " "))
+		}
+		if got := rows[len(rows)-2][1].FG; got != th.Palette.RailText {
+			t.Errorf("%d: the body row is not in the body's ink: %+v", width, got)
+		}
+		shown := want
+		if want > toolSummaryLines {
+			shown = toolSummaryLines + 1
+		}
+		if len(painted) != shown {
+			t.Fatalf("%d: %d summary rows, want %d (the command wraps to %d)", width, len(painted), shown, want)
+		}
+		got := strings.Join(painted, "")
+		if want > toolSummaryLines {
+			last := painted[len(painted)-1]
+			if wantRow := fmt.Sprintf("… %d more rows", want-toolSummaryLines); last != wantRow {
+				t.Errorf("%d: the cap row is %q, want %q", width, last, wantRow)
+			}
+			got = strings.Join(painted[:len(painted)-1], "")
+		}
+		if !strings.HasPrefix(cmd, got) {
+			t.Errorf("%d: the summary paints %q, which is not the command's start", width, got)
+		}
+		if want <= toolSummaryLines && got != cmd {
+			t.Errorf("%d: the summary paints %q, want the whole command", width, got)
+		}
+	}
+}
+
+// TestToolBlockWithoutArgsKeepsItsShape pins the empty summary: no rows, so the
+// block is the top border, the body and the bottom border, as before.
+func TestToolBlockWithoutArgsKeepsItsShape(t *testing.T) {
+	for _, args := range []string{"", "  "} {
+		rows := blockRowsAt(40, "Read", args, "package sinview")
+		if len(rows) != 3 {
+			t.Fatalf("args %q: block is %d rows, want the title, the body and the bottom", args, len(rows))
+		}
+		for y, row := range rows {
+			if got := segment.SegCells(row); got != 40 {
+				t.Errorf("args %q row %d: %d cells, want 40", args, y, got)
+			}
+		}
+		if got := strings.TrimRight(blockInside(t, rows[1]), " "); got != "package sinview" {
+			t.Errorf("args %q: the body row is %q", args, got)
 		}
 	}
 }
