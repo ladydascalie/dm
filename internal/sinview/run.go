@@ -18,7 +18,8 @@ import (
 )
 
 // Options is what the command hands the view. A zero width or height keeps the
-// default frame; --once and a pipe take the synchronous path.
+// default frame; --once and a pipe take the synchronous path. A headless switch
+// answers instead of drawing.
 type Options struct {
 	Once     bool
 	Width    int
@@ -27,6 +28,7 @@ type Options struct {
 	Interval time.Duration
 	Out      io.Writer
 	ErrOut   io.Writer
+	Headless Headless
 }
 
 // streamBuffer is what a turn writes between ticks: the answer and the
@@ -119,6 +121,10 @@ func Run(ctx context.Context, o Options) int {
 	if !validSessionID(id) {
 		fmt.Fprintf(o.ErrOut, "sin: bad session name %q\n", id)
 		return 1
+	}
+	// A headless run never paints, so it skips the model and the frame.
+	if o.Headless.Active() {
+		return runHeadless(ctx, o, id)
 	}
 	m := newModel(id)
 	if o.Width > 0 {

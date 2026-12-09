@@ -11,7 +11,8 @@ import (
 
 // runSinVerb opens the sin view: a live conversation over sin's session log.
 // The view loads sin's config and prompts and builds the agent; the parse only
-// resolves the session name and the one-frame switch.
+// resolves the session name and the switches. A headless switch answers one
+// section instead of drawing, so a pipe or a script never needs the screen.
 func runSinVerb(root string, args []string) error {
 	c := newFlagsAt(root, "sin")
 	if err := c.parse(args); err != nil {
@@ -28,6 +29,14 @@ func runSinVerb(root string, args []string) error {
 		Interval: 50 * time.Millisecond,
 		Out:      os.Stdout,
 		ErrOut:   os.Stderr,
+		Headless: sinview.Headless{
+			OneShot: c.oneShot,
+			Prompt:  c.promptReport,
+			Stats:   c.statsPrint,
+			Config:  c.configPrint,
+			Tools:   c.toolsPrint,
+			Skills:  c.skillsPrint,
+		},
 	})
 	if code != 0 {
 		return fmt.Errorf("sin: exited %d", code)

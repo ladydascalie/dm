@@ -157,7 +157,11 @@ func (r *dmRunner) ensure(ctx context.Context) error {
 				continue
 			}
 			r.pane = res.Pane
-			_ = r.log.Note("pane", r.pane)
+			// A report's runner has no log: it exists to name the tool set,
+			// and nothing it starts needs a pane to remember.
+			if r.log != nil {
+				_ = r.log.Note("pane", r.pane)
+			}
 			return nil
 		}
 	}

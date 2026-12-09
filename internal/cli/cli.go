@@ -65,6 +65,13 @@ type cmdFlags struct {
 	stale        bool
 	once         bool
 	noWait       bool
+	// The sin headless switches: one turn, or one report.
+	oneShot      string
+	promptReport bool
+	statsPrint   bool
+	configPrint  bool
+	toolsPrint   bool
+	skillsPrint  bool
 	print        bool
 	uninstall    bool
 	args         []string
@@ -282,7 +289,7 @@ func reorder(args []string) []string {
 // semantics do not move. A table row with no binding is a mistake in the
 // table, and register reports it rather than panicking mid-parse.
 func (c *cmdFlags) register(name, desc string) error {
-	if c.registerSession(name, desc) || c.registerSecret(name, desc) || c.registerPlugin(name, desc) || c.registerDev(name, desc) {
+	if c.registerSession(name, desc) || c.registerSecret(name, desc) || c.registerPlugin(name, desc) || c.registerDev(name, desc) || c.registerSin(name, desc) {
 		return nil
 	}
 	return fmt.Errorf("cli: no field binding for flag %s", name)
@@ -433,6 +440,28 @@ func (c *cmdFlags) registerDev(name, desc string) bool {
 	return true
 }
 
+// registerSin binds the flags the sin verb carries: the one-shot turn and the
+// five reports, so a pipe or a script gets sin's doors without the screen.
+func (c *cmdFlags) registerSin(name, desc string) bool {
+	switch name {
+	case "p":
+		c.fs.StringVar(&c.oneShot, "p", "", desc)
+	case "prompt":
+		c.fs.BoolVar(&c.promptReport, "prompt", false, desc)
+	case "stats":
+		c.fs.BoolVar(&c.statsPrint, "stats", false, desc)
+	case "config":
+		c.fs.BoolVar(&c.configPrint, "config", false, desc)
+	case "tools":
+		c.fs.BoolVar(&c.toolsPrint, "tools", false, desc)
+	case "skills":
+		c.fs.BoolVar(&c.skillsPrint, "skills", false, desc)
+	default:
+		return false
+	}
+	return true
+}
+
 // repeatValue is a repeatable flag value: --env KEY=VALUE or --argv WORD.
 // Each occurrence appends one entry, so a flag can take several.
 type repeatValue struct{ p *[]string }
@@ -524,6 +553,7 @@ var withValue = map[string]bool{
 	"-to": true, "--to": true,
 	"-addr": true, "--addr": true, "-token": true, "--token": true,
 	"-L": true, "--L": true, "-layout": true, "--layout": true,
+	"-p": true, "--p": true,
 }
 
 // Run parses argv and runs one verb. The state root comes from
