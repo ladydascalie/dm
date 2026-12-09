@@ -31,6 +31,10 @@ var th = theme.DefaultTheme()
 // rest is behind ctrl+o.
 const toolBodyLines = 12
 
+// toolSummaryLines caps the args summary at the rows a command is worth inside
+// the box. The rest is named on the cap's last row.
+const toolSummaryLines = 3
+
 // spinnerFrames are the busy mark's rotation.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
@@ -718,15 +722,18 @@ func (m *model) bandRows(width int, text string, images []string) [][]segment.Se
 	return append(out, band(""))
 }
 
-// blockRows draws one tool call as a titled, bordered block: a top border
-// carrying the name and its args, one padded row per result line, and a closing
-// border. A running call says so; an empty result says so; a long result is
-// capped until ctrl+o lifts the cap.
+// blockRows draws one tool call as a bordered block: a top border carrying the
+// tool's name, the args summary on dim rows inside the box, one padded row per
+// result line, and a closing border. A running call says so; an empty result
+// says so; a long result is capped until ctrl+o lifts the cap.
 func (m *model) blockRows(width int, name, args, result string, found bool) [][]segment.Seg {
 	if width < 4 {
 		return nil
 	}
-	out := [][]segment.Seg{m.blockTop(width, name, toolSummary(args))}
+	out := [][]segment.Seg{m.blockTop(width, name)}
+	for _, line := range summaryBody(toolSummary(args), max(width-4, 1)) {
+		out = append(out, m.blockDimLine(width, line))
+	}
 	var body []string
 	switch {
 	case !found:
@@ -765,7 +772,25 @@ func toolBody(result string, width, maxLines int) []string {
 	return out
 }
 
-// toolSummary is the argument line on the border. A known key reads as a
+// summaryBody wraps the args summary to the inside of the block and caps it,
+// because the top border holds only the name. The cap's last row names the rows
+// it left out, so a long command says how much of it is off screen.
+func summaryBody(summary string, width int) []string {
+	if strings.TrimSpace(summary) == "" {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(summary, "\n") {
+		out = append(out, wrapLineAt(line, max(1, width), blockInset)...)
+	}
+	if len(out) > toolSummaryLines {
+		more := len(out) - toolSummaryLines
+		out = append(out[:toolSummaryLines], fmt.Sprintf("… %d more rows", more))
+	}
+	return out
+}
+
+// toolSummary is the argument line as one string. A known key reads as a
 // command or a path; otherwise the raw JSON is the honest thing to show.
 func toolSummary(args string) string {
 	var obj map[string]any
@@ -809,38 +834,42 @@ func sizeBytes(n int) string {
 	}
 }
 
-// blockTop lays the title row: the corner and pad, the name, its args, then the
-// horizontal fill to the far corner. A title longer than the row is elided, so
-// the corner is always the last cell.
-func (m *model) blockTop(width int, name, args string) []segment.Seg {
+// blockTop lays the title row: the corner and a pad, the tool's name, then a
+// run of border to the far corner. Only the name belongs here: the args sit
+// inside the box, so the title never ends against cut text.
+func (m *model) blockTop(width int, name string) []segment.Seg {
 	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
 	nameSeg := segment.Seg{Text: sanitize(name, blockInset), FG: th.States["working"].Colour, BG: th.Palette.RailBG}
-	argSeg := segment.Seg{Text: sanitize(args, blockInset), FG: th.Palette.RailDim, BG: th.Palette.RailBG}
 	budget := max(width-3, 0)
-	if cells.Cells(nameSeg.Text)+cells.Cells(argSeg.Text) > budget {
-		if cells.Cells(nameSeg.Text) > budget {
-			nameSeg.Text = cells.Clip(nameSeg.Text, budget)
-			argSeg.Text = ""
-		} else {
-			argSeg.Text = cells.Clip(argSeg.Text, budget-cells.Cells(nameSeg.Text))
-		}
+	if cells.Cells(nameSeg.Text) > budget {
+		nameSeg.Text = cells.Clip(nameSeg.Text, budget)
 	}
-	if argSeg.Text != "" {
-		argSeg.Text = " " + argSeg.Text
+	if gap := budget - cells.Cells(nameSeg.Text); gap > 0 {
+		nameSeg.Text += " "
 	}
-	used := cells.Cells(nameSeg.Text) + cells.Cells(argSeg.Text)
-	fill := strings.Repeat(th.Glyphs.BorderHorizontal, max(budget-used, 0))
+	fill := strings.Repeat(th.Glyphs.BorderHorizontal, max(budget-cells.Cells(nameSeg.Text), 0))
 
 	top := border
 	top.Text = th.Glyphs.BorderTopLeft + " "
 	end := border
 	end.Text = fill + th.Glyphs.BorderTopRight
-	return []segment.Seg{top, nameSeg, argSeg, end}
+	return []segment.Seg{top, nameSeg, end}
 }
 
 // blockLine is one body row: the vertical borders and the text padded to the
-// inner width.
+// inner width in the body's ink.
 func (m *model) blockLine(width int, text string) []segment.Seg {
+	return m.blockRow(width, text, th.Palette.RailText)
+}
+
+// blockDimLine is one summary row: the body's frame in the dim ink, so the
+// command reads as context and the result as the answer.
+func (m *model) blockDimLine(width int, text string) []segment.Seg {
+	return m.blockRow(width, text, th.Palette.RailDim)
+}
+
+// blockRow is one row between the verticals, padded to the inner width.
+func (m *model) blockRow(width int, text string, fg theme.RGB) []segment.Seg {
 	inner := max(width-4, 0)
 	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
 	lead := border
@@ -849,7 +878,7 @@ func (m *model) blockLine(width int, text string) []segment.Seg {
 	tail.Text = " " + th.Glyphs.BorderVertical
 	return []segment.Seg{
 		lead,
-		{Text: padTo(cells.Clip(text, inner), inner), FG: th.Palette.RailText, BG: th.Palette.RailBG},
+		{Text: padTo(cells.Clip(text, inner), inner), FG: fg, BG: th.Palette.RailBG},
 		tail,
 	}
 }
