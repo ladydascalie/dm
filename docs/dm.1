@@ -409,6 +409,8 @@ run a command and register it under its repo, worktree and branch
 .br
 \fB--shelf\fP run the command in its own shelved pane
 .br
+\fB--group name\fP with --shelf: the shelf group the pane joins
+.br
 \fB--task name\fP the declared task this run belongs to, ahead of the command
 .br
 Example: \fBdm dev go run .\fP
@@ -768,6 +770,9 @@ do not move focus to the new pane
 .TP
 \fBshelf\fP
 split: leave the new pane on the shelf
+.TP
+\fBgroup\fP
+split: the shelf group the new pane joins, shown as a subheader in the sidebar
 .TP
 \fBlayout\fP
 select-layout: even-horizontal, even-vertical, main-horizontal, main-vertical or tiled; next cycles the stored preset forward

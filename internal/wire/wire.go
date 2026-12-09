@@ -78,6 +78,10 @@ type Msg struct {
 	// with no rect and no window. The split is one request, so no client can
 	// focus or type into the pane before it is set aside.
 	Shelf bool `json:"shelf,omitempty"`
+	// Group is the shelf group the split's new pane joins. A split with no
+	// group leaves the pane in the default group, the one an ungrouped shelf
+	// shows, so a session that never names a group looks as it always did.
+	Group string `json:"group,omitempty"`
 	// Argv is the program a new pane runs instead of a shell, program first.
 	// The split, new-window and new-workspace actions carry it. Empty means
 	// $SHELL -l.
@@ -225,6 +229,9 @@ type PaneInfo struct {
 	// PTY, but it is in no window's tree, so Rect is zero and no walk that
 	// feeds geometry may count it.
 	Shelf bool `json:"shelf,omitempty"`
+	// Group is the shelf group the pane belongs to. Empty is the default
+	// group, which holds every pane no split gave a group.
+	Group string `json:"group,omitempty"`
 }
 
 // CloseRestart is the Msg a close frame carries when the server is leaving on
@@ -256,6 +263,24 @@ const ShelfFoldTarget = "shelf"
 // ProjectTargetPrefix marks a toggle-fold target as a project name rather than
 // a workspace or window id.
 const ProjectTargetPrefix = "project:"
+
+// ShelfGroupTargetPrefix marks a toggle-fold target as a shelf group name. The
+// name follows the prefix, and the prefix alone names the default group, whose
+// name is the empty string.
+const ShelfGroupTargetPrefix = "shelfgroup:"
+
+// ShelfGroupTarget is the toggle-fold target of a shelf group.
+func ShelfGroupTarget(group string) string { return ShelfGroupTargetPrefix + group }
+
+// ShelfGroupIsFolded reports whether a shelf group is folded. A group absent
+// from folds takes the default: the unnamed group is unfolded and every named
+// group is folded. An explicit false in the map unfolds a named group.
+func ShelfGroupIsFolded(folds map[string]bool, group string) bool {
+	if folded, ok := folds[group]; ok {
+		return folded
+	}
+	return group != ""
+}
 
 // AllPane is one pane anywhere in the session, for a sidebar that lists the
 // whole fleet. Panes stays the active window; All is everything, grouped by
@@ -342,6 +367,9 @@ type AllPane struct {
 	// PTY and its state, but it is in no window's tree, so Workspace and
 	// Window stay empty: the flag is the whole of its place.
 	Shelf bool `json:"shelf,omitempty"`
+	// Group is the shelf group the pane belongs to, empty for the default
+	// group and for a pane in a window.
+	Group string `json:"group,omitempty"`
 }
 
 // WindowInfo is one window in the active workspace: its id, its name, whether
@@ -407,6 +435,12 @@ type Snapshot struct {
 	// ShelfFolded hides the rail's shelf rows, the way a window's fold hides
 	// its panes.
 	ShelfFolded bool `json:"shelfFolded,omitempty"`
+	// ShelfGroupFolded is the set of shelf group names whose rows the rail
+	// hides. A name absent from the map takes the default: the unnamed group
+	// is unfolded, so an ungrouped shelf lists its members, and a named group
+	// is folded, so sin's rows wait one press away. Nil is a session that
+	// never folded a group.
+	ShelfGroupFolded map[string]bool `json:"shelfGroupFolded,omitempty"`
 	// Ask is every question the session lists: the open ones and the answered
 	// ones not yet closed, oldest first. It is the flattened wire shape, so a
 	// client that attaches mid-question draws the open ones at once. The

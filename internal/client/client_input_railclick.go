@@ -144,8 +144,9 @@ func (t *tui) railMarkPress(x, y int) bool {
 	return false
 }
 
-// railRowPress runs a press on a project, pane, fold, shelf header, window,
-// workspace or shelf row. It reports false when the press names no row.
+// railRowPress runs a press on a project, pane, fold, shelf group, shelf
+// header, window, workspace or shelf row. It reports false when the press names
+// no row.
 func (t *tui) railRowPress(x, y int) bool {
 	if it, ok := rail.RailItemAt(t.snap, x, y, t.railOff); ok && it.Kind == rail.Project {
 		return t.railProjectPress(it, x, y)
@@ -155,6 +156,15 @@ func (t *tui) railRowPress(x, y int) bool {
 	}
 	if id := rail.RailFoldAt(t.snap, x, y, t.railOff); id != "" {
 		return t.railFoldPress(id)
+	}
+	if group, ok := rail.RailShelfGroupAt(t.snap, x, y, t.railOff); ok {
+		// A group subheader folds that group alone. The section's own fold is
+		// the header above it and stays independent of every group fold.
+		t.clearRailPress()
+		if t.conn != nil {
+			_ = t.conn.Send(wire.Msg{Type: "req", Action: "toggle-fold", Target: wire.ShelfGroupTarget(group)})
+		}
+		return true
 	}
 	if rail.RailShelfHeaderAt(t.snap, x, y, t.railOff) {
 		// The header's body summons the shelf float, the way the status bar's
@@ -206,8 +216,8 @@ func (t *tui) railPanePress(x, y int, id string) bool {
 	return true
 }
 
-// railFoldPress toggles the fold of the workspace or window whose caret took the
-// press. Nothing moves focus.
+// railFoldPress toggles the fold of the workspace, window, shelf section or
+// shelf group whose caret took the press. Nothing moves focus.
 func (t *tui) railFoldPress(id string) bool {
 	t.clearRailPress()
 	if t.conn != nil {

@@ -20,9 +20,11 @@ const (
 	Pane
 	Gap
 	// ShelfHeader is the foldable header of the shelf section that follows the
-	// last workspace. Shelf is one shelved pane's row under it.
+	// last workspace. ShelfGroupHeader is one group's foldable subheader under
+	// it, and Shelf is one shelved pane's row under that.
 	ShelfHeader
 	Shelf
+	ShelfGroupHeader
 )
 
 // RailItem is one sidebar row. It exists so drawing and hit-testing share the
@@ -86,6 +88,10 @@ type RailItem struct {
 	// which repo it is in. The thin rail has no window row to hoist the facts
 	// to, so there every pane row inside a repository is its own mark.
 	PaneMark bool
+	// Group is the shelf group a subheader names, empty for the default group.
+	// Text is what the row paints, so the default group's label and its name
+	// are told apart here.
+	Group string
 }
 
 // askPanes is the set of panes the session lists a question on. The snapshot

@@ -60,12 +60,19 @@ func runList(c *cmdFlags) error {
 // paneRowsForList is what dm list prints: every pane the snapshot's All carries
 // in workspace and window order, then the shelved panes, which no window holds.
 // The shelf entries ride the table alone: All stays the windowed fleet the rail,
-// the switcher and the window ranks walk.
+// the switcher and the window ranks walk. The shelf loop carries them from
+// Panes, so an All that lists them too does not print them twice.
 func paneRowsForList(snap *wire.Snapshot) []wire.AllPane {
 	if snap == nil {
 		return nil
 	}
-	rows := append(make([]wire.AllPane, 0, len(snap.All)+len(snap.Panes)), snap.All...)
+	rows := make([]wire.AllPane, 0, len(snap.All)+len(snap.Panes))
+	for _, p := range snap.All {
+		if p.Shelf {
+			continue
+		}
+		rows = append(rows, p)
+	}
 	for _, p := range snap.Panes {
 		if !p.Shelf {
 			continue
@@ -73,16 +80,17 @@ func paneRowsForList(snap *wire.Snapshot) []wire.AllPane {
 		rows = append(rows, wire.AllPane{
 			ID: p.ID, Name: p.Name, Status: p.Status, Message: p.Message,
 			// A shelved pane answers no workspace and no window: the shelf is
-			// its address, and the table says so where both would be.
+			// its address, and the table says so where both would be. Group
+			// names the shelf group it sits in, empty for the default one.
 			Agent:     p.Status != "" && p.Status != "unknown",
-			Workspace: "shelf", Window: "-",
+			Workspace: "shelf", Window: "-", Group: p.Group,
 		})
 	}
 	return rows
 }
 
-// printPaneTable prints one row per pane: its id, workspace, window, app,
-// status, cwd and branch. A star marks the focused pane.
+// printPaneTable prints one row per pane: its id, workspace, window, shelf
+// group, app, status, cwd and branch. A star marks the focused pane.
 func printPaneTable(panes []wire.AllPane) {
 	if len(panes) == 0 {
 		fmt.Println("no panes")
@@ -106,9 +114,9 @@ func printPaneTable(panes []wire.AllPane) {
 		if status == "" || status == "unknown" {
 			status = "-"
 		}
-		rows = append(rows, []string{id, p.Workspace, p.Window, app, status, dashIfEmpty(p.Cwd), dashIfEmpty(p.Branch)})
+		rows = append(rows, []string{id, p.Workspace, p.Window, dashIfEmpty(p.Group), app, status, dashIfEmpty(p.Cwd), dashIfEmpty(p.Branch)})
 	}
-	printTable([]string{"PANE", "WS", "WINDOW", "APP", "STATUS", "CWD", "BRANCH"}, rows)
+	printTable([]string{"PANE", "WS", "WINDOW", "GROUP", "APP", "STATUS", "CWD", "BRANCH"}, rows)
 }
 
 // runLs prints one row per session: its state, counts, project and the

@@ -163,6 +163,10 @@ const maxName = 128
 // and no control characters.
 func checkName(name string) error { return box.CheckText("name", name, maxName) }
 
+// checkGroup applies the same label rule to a shelf group name, so a control
+// character cannot reach the rail row that paints it.
+func checkGroup(group string) error { return box.CheckText("group", group, maxName) }
+
 // renameWorkspace sets the workspace name and nothing else: the id, the active
 // index, the windows and the panes stay. A background workspace is fair game.
 func (s *server) renameWorkspace(id, name string) error {

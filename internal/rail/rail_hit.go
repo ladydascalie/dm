@@ -74,6 +74,30 @@ func RailShelfHeaderAt(snap *wire.Snapshot, x, y, off int) bool {
 	return i >= 0 && items[i].Kind == ShelfHeader
 }
 
+// RailShelfGroupAt returns the shelf group whose subheader body is under x,y.
+// The caret cell belongs to the fold, so it answers no group. The default
+// group's name is the empty string, which the second value tells from no row at
+// all. A press there folds that group alone.
+func RailShelfGroupAt(snap *wire.Snapshot, x, y, off int) (string, bool) {
+	if snap == nil || snap.Rail <= 0 || x < 0 || x >= snap.Rail {
+		return "", false
+	}
+	if layout.RailCompact(snap.Rail) {
+		return "", false
+	}
+	// The row indents two cells, so cell 3 is the caret and the body starts at
+	// cell 4.
+	if x < 4 {
+		return "", false
+	}
+	items := RailItems(snap)
+	i := railItemRow(snap, y, off)
+	if i < 0 || items[i].Kind != ShelfGroupHeader {
+		return "", false
+	}
+	return items[i].Group, true
+}
+
 // RailWindowAt returns the window whose row is under x,y, for a focus click. A
 // window line and its note line both answer. The thin rail has no window row,
 // so it never answers.
@@ -249,6 +273,12 @@ func RailFoldAt(snap *wire.Snapshot, x, y, off int) string {
 			return ""
 		}
 		return wire.ShelfFoldTarget
+	case ShelfGroupHeader:
+		// The subheader indents two cells, so its caret sits in column 3.
+		if x != 3 {
+			return ""
+		}
+		return wire.ShelfGroupTarget(it.Group)
 	}
 	return ""
 }

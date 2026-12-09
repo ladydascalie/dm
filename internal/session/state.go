@@ -89,6 +89,10 @@ type PaneState struct {
 	// the block's env, then the host's DM_PLUGIN_* values. Empty for a
 	// plain pane. Persisted so a respawn reproduces the launch.
 	PluginEnv []string `json:"plugin_env,omitempty"`
+	// Group is the shelf group the pane joins when it is shelved. Empty is
+	// the default group, which holds every pane no split gave a group, so a
+	// state file written before groups existed loads with every pane in it.
+	Group string `json:"group,omitempty"`
 }
 
 type State struct {
@@ -164,6 +168,12 @@ type State struct {
 	Shelf       []string `json:"shelf,omitempty"`
 	ShelfActive int      `json:"shelfActive,omitempty"`
 	ShelfFolded bool     `json:"shelfFolded,omitempty"`
+	// ShelfGroupFolded is the set of shelf group names whose rail subheader
+	// is folded. An absent name takes the default: the unnamed group is
+	// unfolded and every named group is folded. Nil is the default of a
+	// state file written before groups existed, and it serializes only once
+	// a group has been folded or unfolded by hand.
+	ShelfGroupFolded map[string]bool `json:"shelfGroupFolded,omitempty"`
 }
 
 // NewStateAt builds a fresh state for name under the state tree rooted at

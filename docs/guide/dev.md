@@ -66,10 +66,21 @@ which run it is instead of `w1p7`. The folder is the directory's base name. A
 name over 128 bytes is cut on a rune boundary, so the server never refuses a
 command that is legal to run.
 
+Add `--group <name>` after `--shelf` and the pane joins that shelf group. The
+sidebar draws one subheader per group with its member count, and a folded group
+keeps its subheader while hiding its rows. Without the flag the pane joins the
+default group, whose subheader appears only once a named group exists, so a
+shelf with no group reads as it always did.
+
+```sh
+dm dev --shelf --group sin go run .
+```
+
 The shelf is a session surface. `--shelf` needs `DM_SESSION` and `DM_PANE` and
 refuses outside a pane: there is no session to split in and no pane to split.
-`--shelf` with no command is an error. An explicit `--` after the flag is the
-escape, so a command whose first word is `--shelf` still starts.
+`--shelf` with no command is an error, and so is `--group` with no name. An
+explicit `--` after the flags is the escape, so a command whose first word is
+`--shelf` or `--group` still starts.
 
 Blind spot: a shelved pane has no rect until the shelf opens it, so its PTY
 starts at a default size. A dev server that reads its columns sees that default
