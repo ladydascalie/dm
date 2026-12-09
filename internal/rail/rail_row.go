@@ -416,27 +416,44 @@ func railRowShelfHeader(th theme.Theme, it RailItem, compact bool, set theme.Gly
 }
 
 // railRowShelfGroupHeader is one shelf group's subheader: two cells of indent,
-// the caret, a space, the group's name and its member count in brackets, so a
-// folded group still says how many rows it hides. The thin rail paints no
-// section header, so it paints no subheader either.
+// then ShelfGroupHeaderSegs. The thin rail paints no section header, so it
+// paints no subheader either.
 func railRowShelfGroupHeader(th theme.Theme, it RailItem, compact bool) (left, right []segment.Seg) {
 	if compact {
 		return nil, nil
 	}
+	base := th.Palette.RailWindow
+	left = append([]segment.Seg{{Text: "  ", FG: base}}, ShelfGroupHeaderSegs(th, it.Text, it.Count, it.Folded, false)...)
+	return left, nil
+}
+
+// ShelfGroupHeaderSegs is the run a shelf group paints: the caret, a space, the
+// group's name and its member count in brackets, so a folded group still says
+// how many members it hides. The rail indents it as a subheader; the shelf
+// float's chip strip paints it as the one chip of a folded group, so both read
+// the same run. focus gives the run the focus ground and a bright bold name, for
+// a folded group holding the member the shelf body shows.
+func ShelfGroupHeaderSegs(th theme.Theme, label string, count int, folded, focus bool) []segment.Seg {
 	p, g := th.Palette, th.Glyphs
 	base := p.RailWindow
 	caret := g.FoldOpen
-	if it.Folded {
+	if folded {
 		caret = g.FoldClosed
 	}
-	left = []segment.Seg{
-		{Text: "  ", FG: base},
-		{Text: caret, FG: base},
-		{Text: " ", FG: base},
-		{Text: it.Text, FG: base},
-		{Text: " (" + strconv.Itoa(it.Count) + ")", FG: p.RailDim},
+	ground := p.RailBG
+	if focus {
+		ground = p.RailFocusBG
 	}
-	return left, nil
+	name := segment.Seg{Text: label, FG: base, BG: ground}
+	if focus {
+		name.FG, name.Bold = p.RailText, true
+	}
+	return []segment.Seg{
+		{Text: caret, FG: base, BG: ground},
+		{Text: " ", FG: base, BG: ground},
+		name,
+		{Text: " (" + strconv.Itoa(count) + ")", FG: p.RailDim, BG: ground},
+	}
 }
 
 // railRowShelf is a shelved pane's row. In the thin rail it takes the thin row's
