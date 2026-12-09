@@ -14,9 +14,24 @@ import (
 // DefaultModel is what a config with no model runs on.
 const DefaultModel = "deepseek/deepseek-v4.1-flash-1017"
 
-// DefaultTurnLimit is the tokens one turn may spend, prompt and completion
-// summed. Zero disables the cap.
+// DefaultTurnLimit is the fallback cap for a turn with no fold to derive from.
+// Zero disables the cap.
 const DefaultTurnLimit = 200000
+
+// defaultTurnLimit is the cap a turn gets when neither the file nor the
+// environment sets one. A turn may run maxRounds rounds, and every round
+// re-sends the folded prompt, so the worst honest turn is maxRounds prompts of
+// Budget size. Deriving the cap keeps it tied to the fold: raise the budget and
+// the cap follows.
+//
+// A budget of zero switches the fold off. The prompt then has no size to
+// derive from, so the fallback guards the turn instead.
+func defaultTurnLimit(budget int) int {
+	if budget <= 0 {
+		return DefaultTurnLimit
+	}
+	return maxRounds * budget
+}
 
 // Config is everything the core needs. Nothing here is a plugin point.
 type Config struct {
@@ -47,12 +62,15 @@ type fileSettings struct {
 func LoadConfig() (Config, error) {
 	dir := filepath.Join(configHome(), "sin")
 	c := Config{
-		Model:     os.Getenv("SIN_MODEL"),
-		Dir:       dir,
-		State:     filepath.Join(stateHome(), "sin"),
-		Budget:    32000,
-		TurnLimit: DefaultTurnLimit,
+		Model:  os.Getenv("SIN_MODEL"),
+		Dir:    dir,
+		State:  filepath.Join(stateHome(), "sin"),
+		Budget: 32000,
 	}
+	// turnSet records an explicit cap. Without one the cap is derived from the
+	// budget once the budget is final, because the file may set one and the
+	// environment may overrule it.
+	turnSet := false
 
 	fs, err := readSettings(dir)
 	if err != nil {
@@ -66,6 +84,7 @@ func LoadConfig() (Config, error) {
 	}
 	if fs.TurnLimit != nil && *fs.TurnLimit >= 0 {
 		c.TurnLimit = *fs.TurnLimit
+		turnSet = true
 	}
 
 	if c.Model == "" {
@@ -79,10 +98,14 @@ func LoadConfig() (Config, error) {
 	if v := os.Getenv("SIN_TURN_LIMIT"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			c.TurnLimit = n
+			turnSet = true
 		}
 	}
 	if v := os.Getenv("SIN_MODEL"); v != "" {
 		c.Model = v
+	}
+	if !turnSet {
+		c.TurnLimit = defaultTurnLimit(c.Budget)
 	}
 
 	wd, err := os.Getwd()

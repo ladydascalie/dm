@@ -17,6 +17,13 @@ import (
 func ReportConfig(w io.Writer, cfg Config) {
 	fmt.Fprintf(w, "model    %s\n", cfg.Model)
 	fmt.Fprintf(w, "budget   %d tok\n", cfg.Budget)
+	// The cap is derived from the budget unless the file or the environment
+	// sets one, so it is reported next to what it derives from.
+	if cfg.TurnLimit > 0 {
+		fmt.Fprintf(w, "turn cap %d tok\n", cfg.TurnLimit)
+	} else {
+		fmt.Fprintf(w, "turn cap off\n")
+	}
 	fmt.Fprintf(w, "dir      %s\n", cfg.Dir)
 	presence(w, "config", filepath.Join(cfg.Dir, "config.json"))
 	presence(w, "prompt", filepath.Join(cfg.Dir, "system.md"))

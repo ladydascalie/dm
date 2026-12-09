@@ -309,6 +309,38 @@ func TestLoadConfigReadsTurnLimit(t *testing.T) {
 	}
 }
 
+func TestLoadConfigDerivesTurnLimitFromBudget(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "test-key")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := maxRounds * cfg.Budget; cfg.TurnLimit != want {
+		t.Fatalf("TurnLimit = %d, want %d: maxRounds * Budget", cfg.TurnLimit, want)
+	}
+
+	// The cap follows the budget, because a round re-sends the folded prompt.
+	t.Setenv("SIN_BUDGET", "1000")
+	if cfg, err = LoadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if want := maxRounds * 1000; cfg.TurnLimit != want {
+		t.Fatalf("TurnLimit = %d, want %d after SIN_BUDGET", cfg.TurnLimit, want)
+	}
+
+	// A budget of zero switches the fold off, so there is no size to derive
+	// from and the fallback guards the turn.
+	t.Setenv("SIN_BUDGET", "0")
+	if cfg, err = LoadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TurnLimit != DefaultTurnLimit {
+		t.Fatalf("TurnLimit = %d, want %d with no fold", cfg.TurnLimit, DefaultTurnLimit)
+	}
+}
+
 func TestReadStreamKeepsTheReasoning(t *testing.T) {
 	body := strings.Join([]string{
 		`data: {"choices":[{"delta":{"reasoning":"weigh "}}]}`,
