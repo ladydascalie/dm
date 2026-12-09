@@ -31,19 +31,30 @@ const (
 	Italic
 	// Code is an inline code span.
 	Code
-	// Heading is an ATX heading, whole.
-	Heading
+	// Heading1 is a level-one ATX heading, whole.
+	Heading1
+	// Heading2 is a level-two ATX heading, whole.
+	Heading2
+	// Heading3 is a level-three ATX heading, whole. A deeper heading
+	// folds here, so the outline stops at three.
+	Heading3
 	// Quote is a blockquote's `│ ` prefix.
 	Quote
 	// Bullet is a list marker, ordered or not.
 	Bullet
-	// Rule is a thematic break.
+	// Rule is a thematic break or the rule under a table's header.
 	Rule
 	// FenceLabel is a fenced block's language, empty when it has none.
 	FenceLabel
 	// FenceBody is one line of a fenced block's code.
 	FenceBody
+	// TableHeader is one cell of a table's header row.
+	TableHeader
 )
+
+// Heading is the name Heading1 carried before the outline gained levels. It
+// stays until the paint layer maps the three roles, so the tree builds.
+const Heading = Heading1
 
 // String names the role the way a failure reads.
 func (r Role) String() string {
@@ -54,8 +65,12 @@ func (r Role) String() string {
 		return "Italic"
 	case Code:
 		return "Code"
-	case Heading:
-		return "Heading"
+	case Heading1:
+		return "Heading1"
+	case Heading2:
+		return "Heading2"
+	case Heading3:
+		return "Heading3"
 	case Quote:
 		return "Quote"
 	case Bullet:
@@ -66,6 +81,8 @@ func (r Role) String() string {
 		return "FenceLabel"
 	case FenceBody:
 		return "FenceBody"
+	case TableHeader:
+		return "TableHeader"
 	default:
 		return "Text"
 	}
@@ -95,7 +112,7 @@ func Rows(src string, width int) []Row {
 	doc := engine.Parser().Parse(text.NewReader(source))
 	r := &render{src: source, width: width}
 	r.blocks(doc, env{})
-	return r.rows
+	return r.trimBlank()
 }
 
 // env is where the next block paints: how deep the quote is and how many cells
@@ -112,19 +129,64 @@ type render struct {
 	rows  []Row
 }
 
-// blocks renders every child of n as a block.
+// blocks renders every child of n as a block, with one blank row between two
+// siblings that are separate blocks. Siblings share a level by construction, so
+// the separator never crosses a list item or a quote's edge.
 func (r *render) blocks(n ast.Node, e env) {
+	var prev ast.Node
 	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		if prev != nil && separate(prev, c) && !r.endsBlank() {
+			r.blank()
+		}
 		r.block(c, e)
+		prev = c
 	}
+}
+
+// separate says whether two sibling blocks need a blank row between them. A
+// heading carries its air above and glues to the block it heads, so nothing
+// follows it; two headings still part, because the second needs its own air.
+func separate(prev, next ast.Node) bool {
+	_, heading := prev.(*ast.Heading)
+	_, another := next.(*ast.Heading)
+	return !heading || another
+}
+
+// blank appends the separator row: one span holding a single space, so a caller
+// that pads rows paints ground rather than nothing.
+func (r *render) blank() {
+	r.rows = append(r.rows, Row{{Text: " ", Role: Text}})
+}
+
+// endsBlank reports whether the last row is already a separator.
+func (r *render) endsBlank() bool {
+	return len(r.rows) > 0 && blankRow(r.rows[len(r.rows)-1])
+}
+
+// blankRow says whether a row is the one-space separator.
+func blankRow(row Row) bool {
+	return len(row) == 1 && row[0].Role == Text && row[0].Text == " "
+}
+
+// trimBlank drops separators that landed at the very start or end of the rows,
+// which can only happen when a block emits nothing.
+func (r *render) trimBlank() []Row {
+	start, end := 0, len(r.rows)
+	for start < end && blankRow(r.rows[start]) {
+		start++
+	}
+	for end > start && blankRow(r.rows[end-1]) {
+		end--
+	}
+	return r.rows[start:end]
 }
 
 // block renders one block node.
 func (r *render) block(n ast.Node, e env) {
 	switch node := n.(type) {
 	case *ast.Heading:
-		// A heading is one paint, so its inline roles fold into Heading.
-		r.emit(r.inline(node, Heading, true), e, "", 0)
+		// A heading is one paint, so its inline roles fold into its level.
+		r.emit(r.inline(node, headingRole(node.Level), true), e, "", 0)
 	case *ast.Paragraph:
 		r.emit(r.inline(node, Text, false), e, "", 0)
 	case *ast.TextBlock:
@@ -153,6 +215,18 @@ func (r *render) block(n ast.Node, e env) {
 			return
 		}
 		r.emit([]Span{{Text: string(n.Text(r.src)), Role: Text}}, e, "", 0)
+	}
+}
+
+// headingRole maps an ATX level to its role. h4 and deeper fold into Heading3.
+func headingRole(level int) Role {
+	switch level {
+	case 1:
+		return Heading1
+	case 2:
+		return Heading2
+	default:
+		return Heading3
 	}
 }
 
@@ -255,8 +329,9 @@ func (r *render) rule(e env) {
 	r.rows = append(r.rows, row)
 }
 
-// table renders a table as plain aligned text. The alignment lives in the
-// spaces, not in a rule, so a narrow width stays readable.
+// table renders a table as a header, a rule, then aligned data. The header's
+// cells carry TableHeader so a caller can pick them out; the alignment row is
+// the parser's, so it never becomes a row.
 func (r *render) table(n *gast.Table, e env) {
 	var lines [][]string
 	for row := n.FirstChild(); row != nil; row = row.NextSibling() {
@@ -295,20 +370,56 @@ func (r *render) table(n *gast.Table, e env) {
 			widths[i] = 1
 		}
 	}
-	for _, line := range lines {
-		var b strings.Builder
-		for i := 0; i < cols; i++ {
-			if i > 0 {
-				b.WriteString("  ")
-			}
-			cell := ""
-			if i < len(line) {
-				cell = line[i]
-			}
-			b.WriteString(cells.Pad(cell, widths[i]))
-		}
-		r.emit([]Span{{Text: strings.TrimRight(b.String(), " "), Role: Text}}, e, "", 0)
+	r.tableRow(lines[0], widths, true, e)
+	r.tableRule(widths, e)
+	for _, line := range lines[1:] {
+		r.tableRow(line, widths, false, e)
 	}
+}
+
+// tableRow lays one table line on as aligned cells, the header's cells under
+// TableHeader and a data row's under Text.
+func (r *render) tableRow(line []string, widths []int, header bool, e env) {
+	var spans []Span
+	for i := range widths {
+		if i > 0 {
+			add(&spans, Span{Text: "  ", Role: Text})
+		}
+		cell := ""
+		if i < len(line) {
+			cell = line[i]
+		}
+		role := Text
+		if header {
+			role = TableHeader
+		}
+		add(&spans, Span{Text: cells.Pad(cell, widths[i]), Role: role})
+	}
+	if n := len(spans); n > 0 {
+		spans[n-1].Text = strings.TrimRight(spans[n-1].Text, " ")
+		if spans[n-1].Text == "" {
+			spans = spans[:n-1]
+		}
+	}
+	r.emit(spans, e, "", 0)
+}
+
+// tableRule paints the rule under the header: as wide as the table, never
+// wider than the row it sits in.
+func (r *render) tableRule(widths []int, e env) {
+	w := 2 * (len(widths) - 1)
+	for _, width := range widths {
+		w += width
+	}
+	if room := r.width - spansCells(r.prefix(e, 0, "")); w > room {
+		w = room
+	}
+	if w < 1 {
+		w = 1
+	}
+	row := cloneSpans(r.prefix(e, 0, ""))
+	row = append(row, Span{Text: strings.Repeat("─", w), Role: Rule})
+	r.rows = append(r.rows, row)
 }
 
 // plain joins spans into the text a table cell holds: the roles are dropped

@@ -9,12 +9,18 @@ import (
 	"testing"
 
 	"dm/internal/segment"
+	"dm/internal/theme"
 	"dm/internal/vt"
 )
 
 // styledAnswer carries one of every role: a heading, prose with bold, italic and
 // inline code, a bullet list, a quote, a rule and a json fence.
-const styledAnswer = "## Plan\n\nShip **bold** and _italic_ and `code` here.\n\n- one\n- two\n\n> quoted\n\n---\n\n```json\n{\"ok\":true}\n```\n"
+const styledAnswer = "## Plan\n\nShip **bold** and _italic_ and `code` here.\n\n- one\n- two\n\n> quoted\n\n---\n\n| name | count |\n| --- | --- |\n| x | 12 |\n\n```json\n{\"ok\":true}\n```\n"
+
+// blockAnswer is the fixture's shape in one answer: two paragraphs, three
+// heading levels, two lists, a rule and a table. Every blank row in it comes
+// from the markdown package.
+const blockAnswer = "First paragraph.\n\nSecond paragraph.\n\n# Top\n\n## Section\n\n### Detail\n\n- one\n- two\n\n1. first\n2. second\n\n---\n\n| name | count |\n| --- | --- |\n| x | 12 |\n\nClosing paragraph.\n"
 
 // cellOfText finds want on the first painted row that holds it and returns the
 // cell where it starts. The fixture holds only single-cell runes before the
@@ -53,8 +59,8 @@ func TestAnswerPaintsMarkdown(t *testing.T) {
 		t.Errorf("inline code = %+v, want the accent", code)
 	}
 	head := cellOfText(t, grid, "Plan")
-	if !sameRGB(head.Style.Fg, th.Palette.BarAccent) || head.Style.Attrs&vt.Bold == 0 {
-		t.Errorf("heading = %+v, want the accent in bold", head)
+	if !sameRGB(head.Style.Fg, th.Palette.BarAccent) || head.Style.Attrs&vt.Bold != 0 {
+		t.Errorf("heading = %+v, want the accent without bold", head)
 	}
 	for _, want := range []struct {
 		text string
@@ -75,7 +81,8 @@ func TestAnswerPaintsMarkdown(t *testing.T) {
 		t.Errorf("fence body = %+v, want the rail text", c)
 	}
 
-	// A heading opens a block: the row above it is ground.
+	// A heading opens a block: exactly one row above it is ground, and the row
+	// above that is not, so the caller and the rows do not both space it.
 	y := rowFor(t, grid, "Plan")
 	l := m.layoutOf()
 	for x := l.margin; x < l.margin+l.width; x++ {
@@ -83,6 +90,7 @@ func TestAnswerPaintsMarkdown(t *testing.T) {
 			t.Fatalf("the row above the heading holds %q at cell %d, want ground", c.Content, x)
 		}
 	}
+
 }
 
 // TestAnswerCarriesNoBackground proves the answer keeps the rail ground: no
@@ -158,7 +166,7 @@ func TestAnswerFencePaintsNoControlByte(t *testing.T) {
 func TestAnswerFallsBackToPlainRows(t *testing.T) {
 	const answer = "```\n```\n"
 	m := modelFor(t, fakeLog(t, "main", assistantRecord(answer)), 60, 20)
-	rows, ok := m.answerRows(m.layoutOf().width, answer, false)
+	rows, ok := m.answerRows(m.layoutOf().width, answer)
 	if ok || rows != nil {
 		t.Fatalf("the empty fence rendered %d rows, want a refusal", len(rows))
 	}
@@ -186,5 +194,177 @@ func TestAnswerRowsFitTheWidth(t *testing.T) {
 		if text := gridText(testutilGrid(t, m)); !strings.Contains(text, "Ship bold and italic and code here.") {
 			t.Errorf("%d cols: the answer is not painted:\n%s", cols, text)
 		}
+	}
+}
+
+// segText joins one painted run set, the line the pane shows.
+func segText(segs []segment.Seg) string {
+	var b strings.Builder
+	for _, seg := range segs {
+		b.WriteString(seg.Text)
+	}
+	return b.String()
+}
+
+// segOf finds the first painted span whose text holds want.
+func segOf(t *testing.T, rows [][]segment.Seg, want string) segment.Seg {
+	t.Helper()
+	for _, row := range rows {
+		for _, seg := range row {
+			if strings.Contains(seg.Text, want) {
+				return seg
+			}
+		}
+	}
+	t.Fatalf("no painted span holds %q", want)
+	return segment.Seg{}
+}
+
+// TestAnswerBlockSpacing proves an answer's blocks are separated by the rows the
+// markdown package emits: one blank row, never two, and no blank row at either
+// end of the answer.
+func TestAnswerBlockSpacing(t *testing.T) {
+	m := modelFor(t, fakeLog(t, "main"), 80, 40)
+	rows, ok := m.answerRows(80, blockAnswer)
+	if !ok {
+		t.Fatal("the answer rendered no rows")
+	}
+	want := []string{
+		"First paragraph.", "",
+		"Second paragraph.", "",
+		"Top", "",
+		"Section", "",
+		"Detail",
+		"• one", "• two", "",
+		"1. first", "2. second", "",
+		"RULE 80", "",
+		"name  count", "RULE 11", "x     12", "",
+		"Closing paragraph.",
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("rows = %d, want %d", len(rows), len(want))
+	}
+	for i, w := range want {
+		got := strings.TrimRight(segText(rows[i]), " ")
+		switch w {
+		case "RULE 80", "RULE 11":
+			n := 80
+			if w == "RULE 11" {
+				n = 11
+			}
+			if got != strings.Repeat("─", n) {
+				t.Errorf("row %d = %q, want a rule %d cells wide", i, got, n)
+			}
+		default:
+			if got != w {
+				t.Errorf("row %d = %q, want %q", i, got, w)
+			}
+		}
+	}
+	for i := 1; i < len(rows); i++ {
+		if strings.TrimSpace(segText(rows[i])) == "" && strings.TrimSpace(segText(rows[i-1])) == "" {
+			t.Errorf("rows %d and %d are both blank", i-1, i)
+		}
+	}
+	if strings.TrimSpace(segText(rows[0])) == "" || strings.TrimSpace(segText(rows[len(rows)-1])) == "" {
+		t.Error("the answer opens or closes with a blank row")
+	}
+}
+
+// TestAnswerHeadingLevelsPaint proves the outline reads without a marker: the
+// top level is the accent in bold, the second the accent alone, the third dim
+// and bold.
+func TestAnswerHeadingLevelsPaint(t *testing.T) {
+	m := modelFor(t, fakeLog(t, "main"), 80, 40)
+	rows, ok := m.answerRows(80, blockAnswer)
+	if !ok {
+		t.Fatal("the answer rendered no rows")
+	}
+	for _, want := range []struct {
+		text string
+		fg   theme.RGB
+		bold bool
+	}{
+		{"Top", th.Palette.BarAccent, true},
+		{"Section", th.Palette.BarAccent, false},
+		{"Detail", th.Palette.RailDim, true},
+	} {
+		seg := segOf(t, rows, want.text)
+		if seg.FG != want.fg || seg.Bold != want.bold {
+			t.Errorf("%q = fg %+v bold %v, want fg %+v bold %v", want.text, seg.FG, seg.Bold, want.fg, want.bold)
+		}
+	}
+}
+
+// TestAnswerTableHeaderPaints proves a table reads as a header above its rule:
+// the header's cells are the accent in bold, the rule is dim, then the data.
+func TestAnswerTableHeaderPaints(t *testing.T) {
+	m := modelFor(t, fakeLog(t, "main"), 80, 40)
+	rows, ok := m.answerRows(80, blockAnswer)
+	if !ok {
+		t.Fatal("the answer rendered no rows")
+	}
+	header := segOf(t, rows, "name")
+	if header.FG != th.Palette.BarAccent || !header.Bold {
+		t.Errorf("table header = fg %+v bold %v, want the accent in bold", header.FG, header.Bold)
+	}
+	at := -1
+	for i, row := range rows {
+		if strings.TrimRight(segText(row), " ") == "name  count" {
+			at = i
+			break
+		}
+	}
+	if at < 0 || at+2 >= len(rows) {
+		t.Fatalf("no header row found")
+	}
+	if got := strings.TrimRight(segText(rows[at+1]), " "); strings.Trim(got, "─") != "" || got == "" {
+		t.Fatalf("row under the header = %q, want a rule", got)
+	}
+	for _, seg := range rows[at+1] {
+		if strings.TrimSpace(seg.Text) == "" {
+			continue
+		}
+		if seg.FG != th.Palette.RailDim {
+			t.Errorf("table rule = fg %+v, want the rail dim", seg.FG)
+		}
+	}
+	if got := strings.TrimRight(segText(rows[at+2]), " "); got != "x     12" {
+		t.Errorf("data row = %q, want x     12", got)
+	}
+}
+
+// TestAnswerHeadingIsNotSpacedTwice proves the caller adds no heading blank: an
+// answer that opens with a heading paints the heading on its first row, and a
+// paragraph before a heading has exactly one blank row between them.
+func TestAnswerHeadingIsNotSpacedTwice(t *testing.T) {
+	m := modelFor(t, fakeLog(t, "main"), 80, 40)
+	rows, ok := m.answerRows(80, "## Title\n\nBody under it.\n")
+	if !ok || len(rows) != 2 {
+		t.Fatalf("rows = %d, want the heading and its body", len(rows))
+	}
+	if got := strings.TrimRight(segText(rows[0]), " "); got != "Title" {
+		t.Errorf("first row = %q, want Title", got)
+	}
+	if got := strings.TrimRight(segText(rows[1]), " "); got != "Body under it." {
+		t.Errorf("second row = %q, want the body", got)
+	}
+
+	rows, ok = m.answerRows(80, "A paragraph.\n\n## Title\n\nBody.\n")
+	if !ok {
+		t.Fatal("the answer rendered no rows")
+	}
+	between := 0
+	for _, row := range rows[1:] {
+		if strings.TrimSpace(segText(row)) == "" {
+			between++
+			continue
+		}
+		if strings.TrimRight(segText(row), " ") == "Title" {
+			break
+		}
+	}
+	if between != 1 {
+		t.Errorf("blank rows before the heading = %d, want 1", between)
 	}
 }

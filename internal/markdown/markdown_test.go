@@ -127,7 +127,7 @@ func TestBlockShapes(t *testing.T) {
 			t.Fatalf("rows = %q", allText(rows))
 		}
 		for _, s := range rows[0] {
-			if s.Role != Heading {
+			if s.Role != Heading2 {
 				t.Errorf("heading span role = %v", s.Role)
 			}
 		}
@@ -266,19 +266,190 @@ func TestRowsFit(t *testing.T) {
 }
 
 // TestTablePlainText proves a table reaches a row as aligned plain text: the
-// columns are padded in spaces, and no pipe or rule survives.
+// columns are padded in spaces, and no pipe or alignment row survives.
 func TestTablePlainText(t *testing.T) {
 	t.Parallel()
 	rows := Rows("| name | count |\n| --- | --- |\n| x | 12 |\n", 80)
 	lines := strings.Split(strings.TrimSuffix(allText(rows), "\n"), "\n")
-	if len(lines) != 2 {
+	if len(lines) != 3 {
 		t.Fatalf("table rows = %q", lines)
 	}
-	if lines[0] != "name  count" || lines[1] != "x     12" {
+	if lines[0] != "name  count" || lines[2] != "x     12" {
 		t.Fatalf("aligned lines = %q", lines)
 	}
-	if strings.Contains(allText(rows), "|") || strings.Contains(allText(rows), "-") {
+	if strings.Trim(lines[1], "─") != "" || lines[1] == "" {
+		t.Fatalf("rule row = %q, want a run of ─", lines[1])
+	}
+	if strings.Contains(allText(rows), "|") || strings.Contains(allText(rows), "---") {
 		t.Errorf("table markup survived: %q", allText(rows))
+	}
+}
+
+// TestTableHeader proves a table reads as a header, a rule, then data: the
+// header's cells carry TableHeader, the rule follows it, and the alignment row
+// is swallowed.
+func TestTableHeader(t *testing.T) {
+	t.Parallel()
+	rows := Rows("| name | count |\n| --- | --- |\n| x | 12 |\n", 80)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %q", allText(rows))
+	}
+	got := spansWithRole(rows[0], TableHeader)
+	if len(got) != 2 || got[0] != "name" || got[1] != "count" {
+		t.Fatalf("header cells = %q", got)
+	}
+	if spansWithRole(rows[2], TableHeader) != nil {
+		t.Errorf("a data cell carries TableHeader: %+v", rows[2])
+	}
+	for _, span := range rows[1] {
+		if span.Role != Rule {
+			t.Errorf("rule row holds role %v: %+v", span.Role, rows[1])
+		}
+	}
+	if rowText(rows[2]) != "x     12" {
+		t.Errorf("data row = %q", rowText(rows[2]))
+	}
+}
+
+// TestBlockSeparation proves the fixture's shapes: one blank row between two
+// sibling blocks, none at the very start or end, and none inside a list.
+func TestBlockSeparation(t *testing.T) {
+	t.Parallel()
+	assertRows := func(t *testing.T, rows []Row, want ...string) {
+		t.Helper()
+		if len(rows) != len(want) {
+			t.Fatalf("rows = %q, want %q", allText(rows), want)
+		}
+		for i, w := range want {
+			if rowText(rows[i]) != w {
+				t.Errorf("row %d = %q, want %q", i, rowText(rows[i]), w)
+			}
+		}
+	}
+	t.Run("paragraph to paragraph", func(t *testing.T) {
+		rows := Rows("First paragraph.\n\nSecond paragraph.\n", 80)
+		assertRows(t, rows, "First paragraph.", " ", "Second paragraph.")
+		if len(rows[1]) != 1 || rows[1][0].Role != Text || rows[1][0].Text != " " {
+			t.Fatalf("separator = %#v, want one Text span holding a space", rows[1])
+		}
+	})
+	t.Run("paragraph to ordered list", func(t *testing.T) {
+		rows := Rows("A paragraph.\n\n1. one\n2. two\n", 80)
+		assertRows(t, rows, "A paragraph.", " ", "1. one", "2. two")
+	})
+	t.Run("two lists", func(t *testing.T) {
+		rows := Rows("- a\n- b\n\n1. c\n2. d\n", 80)
+		assertRows(t, rows, "• a", "• b", " ", "1. c", "2. d")
+	})
+	t.Run("rule to paragraph", func(t *testing.T) {
+		rows := Rows("---\n\nAfter the rule.\n", 80)
+		assertRows(t, rows, strings.Repeat("─", 80), " ", "After the rule.")
+		for _, span := range rows[0] {
+			if span.Role != Rule {
+				t.Errorf("rule row holds role %v", span.Role)
+			}
+		}
+	})
+	t.Run("list items adjacent", func(t *testing.T) {
+		rows := Rows("- a\n- b\n- c\n", 80)
+		assertRows(t, rows, "• a", "• b", "• c")
+		for i, row := range rows {
+			if blankRow(row) {
+				t.Errorf("blank row inside the list at %d", i)
+			}
+		}
+	})
+	t.Run("no blank at start or end", func(t *testing.T) {
+		rows := Rows("\n\nFirst.\n\n---\n\n", 80)
+		if len(rows) == 0 {
+			t.Fatal("no rows")
+		}
+		if blankRow(rows[0]) || blankRow(rows[len(rows)-1]) {
+			t.Fatalf("rows open or close blank: %q", allText(rows))
+		}
+	})
+	t.Run("heading glues to its block", func(t *testing.T) {
+		rows := Rows("## Title\n\nBody under the heading.\n", 80)
+		assertRows(t, rows, "Title", "Body under the heading.")
+	})
+}
+
+// TestHeadingLevels proves h1, h2 and h3 keep their level and h4 and deeper
+// fold into Heading3.
+func TestHeadingLevels(t *testing.T) {
+	t.Parallel()
+	rows := Rows("# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n", 80)
+	want := []struct {
+		text string
+		role Role
+	}{
+		{"One", Heading1},
+		{"", 0},
+		{"Two", Heading2},
+		{"", 0},
+		{"Three", Heading3},
+		{"", 0},
+		{"Four", Heading3},
+		{"", 0},
+		{"Five", Heading3},
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("rows = %q", allText(rows))
+	}
+	for i, w := range want {
+		if w.text == "" {
+			if !blankRow(rows[i]) {
+				t.Errorf("row %d = %q, want a separator", i, rowText(rows[i]))
+			}
+			continue
+		}
+		if got := rowText(rows[i]); got != w.text {
+			t.Errorf("row %d = %q, want %q", i, got, w.text)
+		}
+		for _, span := range rows[i] {
+			if span.Role != w.role {
+				t.Errorf("%q span role = %v, want %v", w.text, span.Role, w.role)
+			}
+		}
+	}
+}
+
+// TestSeparatedRowsFitTheWidth proves the new separators and the table rule keep
+// the width contract at the two fixture widths.
+func TestSeparatedRowsFitTheWidth(t *testing.T) {
+	t.Parallel()
+	src := strings.Join([]string{
+		"## Table",
+		"",
+		"| Column | Type | Notes |",
+		"| --- | --- | --- |",
+		"| `turnGap` | const int | blank rows around a human turn |",
+		"",
+		"Two paragraphs here.",
+		"",
+		"And a second one with **bold** and `code`.",
+		"",
+		"1. one",
+		"2. two",
+		"",
+		"A closing paragraph.",
+	}, "\n")
+	for _, width := range []int{40, 80} {
+		rows := Rows(src, width)
+		if len(rows) == 0 {
+			t.Fatalf("%d cols: no rows", width)
+		}
+		if blankRow(rows[0]) || blankRow(rows[len(rows)-1]) {
+			t.Errorf("%d cols: rows open or close blank", width)
+		}
+		for i, row := range rows {
+			if got := spansCells(row); got > width {
+				t.Errorf("%d cols: row %d is %d cells: %q", width, i, got, rowText(row))
+			}
+			if blankRow(row) && (len(row) != 1 || row[0].Text != " ") {
+				t.Errorf("%d cols: separator %d = %#v", width, i, row)
+			}
+		}
 	}
 }
 
