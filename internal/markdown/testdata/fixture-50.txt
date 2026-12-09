@@ -1,0 +1,100 @@
+Text:Here is a rendering fixture. Every block below is
+Text:deliberate.
+Text:␣
+Heading2:Headings
+Text:␣
+Heading3:Third level
+Text:␣
+Heading3:Fourth level
+Text:␣
+Heading2:Inline styles
+Text:Plain text,␣ | Bold:bold | Text:,␣ | Italic:italic | Text:,␣ | Bold:bold italic | Text:,␣ | Strike:struck | Text:,
+Code:inline code | Text:, and a␣ | Link:link to the repo | Text:.
+Text:␣
+Text:A sentence with a very long unbroken token to
+Text:test wrapping:
+Code:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Code:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Code:aa
+Text:␣
+Text:Unicode: ✓ ✗ → ← ↑ ↓ ─ │ ┌ ┐ └ ┘ · … — no em dash
+Text:there, that was a test. Box:␣ | Code:╭─╮
+Text:␣
+Heading2:Lists
+Bullet:•␣ | Text:First item
+Bullet:•␣ | Text:Second item
+Text:␣␣ | Bullet:•␣ | Text:Nested one level
+Text:␣␣ | Bullet:•␣ | Text:Nested with␣ | Code:code
+Text:␣␣␣␣ | Bullet:•␣ | Text:Nested two levels
+Bullet:•␣ | Text:Third item
+Text:␣
+Bullet:1.␣ | Text:Ordered first
+Bullet:2.␣ | Text:Ordered second
+Text:␣␣␣ | Bullet:1.␣ | Text:Nested ordered
+Text:␣␣␣ | Bullet:2.␣ | Text:Another
+Bullet:3.␣ | Text:Ordered third
+Text:␣
+Bullet:•␣ | Text:[x] Done task
+Bullet:•␣ | Text:[ ] Open task
+Bullet:•␣ | Text:[ ] Another open task
+Text:␣
+Heading2:Table
+TableHeader:Column␣ | Text:␣␣ | TableHeader:Type␣␣␣␣␣ | Text:␣␣ | TableHeader:Notes
+Rule:──────────────────────────────────────────────────
+Text:turnGap  const int  blank rows around a human turn
+Text:pad      func       gap above and below the band
+Text:space    func       one blank ground row, never d…
+Text:␣
+Heading2:Go
+FenceLabel:go
+FenceBody:// pad is the gap between a human turn and the tur
+FenceBody:n on either side.
+FenceBody:func (m *model) pad(width int) {
+FenceBody:␣␣␣␣if turnGap <= 0 {
+FenceBody:␣␣␣␣␣␣␣␣return
+FenceBody:␣␣␣␣}
+FenceBody:␣␣␣␣for i := 0; i < turnGap; i++ {
+FenceBody:␣␣␣␣␣␣␣␣m.rows = append(m.rows, m.ground(width))
+FenceBody:␣␣␣␣}
+FenceBody:}
+Text:␣
+Heading2:Shell
+FenceLabel:bash
+FenceBody:git show HEAD -m --first-parent -- internal/sinvie
+FenceBody:w/paint.go | head -70
+FenceBody:rg -n 'turnGap' internal/sinview/
+FenceBody:go test ./internal/sinview/ -run TestTranscript -c
+FenceBody:ount=1
+Text:␣
+Heading2:Diff
+FenceLabel:diff
+FenceBody:--- a/internal/sinview/paint.go
+FenceBody:+++ b/internal/sinview/paint.go
+FenceBody:@@ -255,7 +255,7 @@ func (m *model) buildRows(widt
+FenceBody:h int, recs []sin.Record) [][]segment.Seg {
+FenceBody:␣␣␣␣gap := func() {
+FenceBody:␣␣␣␣␣␣␣␣if len(rows) > 0 {
+FenceBody:-           space()
+FenceBody:+           pad()
+FenceBody:␣␣␣␣␣␣␣␣}
+FenceBody:␣␣␣␣}
+Text:␣
+Heading2:Quote
+Quote:│␣ | Text:A lane's summary is not evidence. 68% to 82% of
+Quote:│␣ | Text:failed agent runs end with a finished-sounding
+Quote:│␣ | Text:answer.
+Quote:│␣
+Quote:│ │␣ | Text:Nested quote, one level deeper.
+Text:␣
+Heading2:Rule
+Rule:──────────────────────────────────────────────────
+Text:␣
+Text:Trailing paragraph after the horizontal rule, to
+Text:check the space that follows it.
+Text:␣
+Text:Two things worth watching while you render this:
+Text:␣
+Bullet:1.␣ | Text:Whether the fenced block keeps its language
+Text:␣␣␣ | Text:hint without leaking it as text.
+Bullet:2.␣ | Text:Whether the table's alignment row is swallowed
+Text:␣␣␣ | Text:or printed.
