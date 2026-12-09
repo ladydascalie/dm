@@ -570,7 +570,7 @@ func TestMCPHTTPLive(t *testing.T) {
 	}
 	s, ok := findMCPServer(m.Servers, "github")
 	if !ok {
-		t.Fatal("pi defines no github server")
+		t.Fatal("the file defines no github server")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

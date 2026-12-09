@@ -1,9 +1,9 @@
 package sin
 
-// The MCP listing: what pi defines, what sin selects, and where each server
-// would connect. It reads two files and never connects, so it needs no model
-// and no key. No interpolated value appears: a !command is redacted and a
-// ${VAR} prints as the variable's name, never its value.
+// The MCP listing: the definition sin holds and where each server would
+// connect. It reads one file and never connects, so it needs no model and no
+// key. No interpolated value appears: a !command is redacted and a ${VAR}
+// prints as the variable's name, never its value.
 
 import (
 	"fmt"
@@ -15,8 +15,8 @@ import (
 )
 
 // ReportMCP writes the MCP listing and returns a refused file's error. A
-// missing mcp.json is no servers and a missing mcp.kdl is no MCP, so the
-// ordinary machine prints a listing with nothing selected and exits zero.
+// missing mcp.kdl is no MCP, so the ordinary machine prints a listing with a
+// server count of zero and exits zero.
 func ReportMCP(w io.Writer) error {
 	m, err := LoadMCP()
 	if err != nil {
@@ -26,25 +26,23 @@ func ReportMCP(w io.Writer) error {
 	return nil
 }
 
-// writeMCP prints both files and every server they name. The selection is the
-// per-server state, so a server sin does not connect to is still listed.
+// writeMCP prints the file and every server it defines.
 func writeMCP(w io.Writer, m MCPConfig) {
-	fmt.Fprintf(w, "%-8s %s (%d servers)\n", "mcp", m.File, len(m.Servers))
-	if fileExists(m.Selection) {
-		fmt.Fprintf(w, "%-8s %s (%d selected)\n", "select", m.Selection, len(m.Selected))
+	if fileExists(m.File) {
+		fmt.Fprintf(w, "%-8s %s (%d servers)\n", "mcp", m.File, len(m.Servers))
 	} else {
-		fmt.Fprintf(w, "%-8s %s (absent: no MCP)\n", "select", m.Selection)
+		fmt.Fprintf(w, "%-8s %s (absent: no MCP)\n", "mcp", m.File)
 	}
 	for _, s := range m.Servers {
-		writeMCPServer(w, s, m.Selected)
+		writeMCPServer(w, s)
 	}
 }
 
 // writeMCPServer prints one definition: its state, its endpoint and its
-// selected tools. Every value that could carry a secret is printed as its
+// declared tools. Every value that could carry a secret is printed as its
 // source, never as the resolved value.
-func writeMCPServer(w io.Writer, s MCPServer, selected []MCPSelect) {
-	fmt.Fprintf(w, "\n%-16s %-5s %s\n", s.Name, s.Transport(), mcpState(s, selected))
+func writeMCPServer(w io.Writer, s MCPServer) {
+	fmt.Fprintf(w, "\n%-16s %-5s %s\n", s.Name, s.Transport(), mcpState(s))
 	if s.Command != "" {
 		fmt.Fprintf(w, "  %-8s %s\n", "command", strings.Join(append([]string{s.Command}, s.Args...), " "))
 	}
@@ -55,7 +53,7 @@ func writeMCPServer(w io.Writer, s MCPServer, selected []MCPSelect) {
 		fmt.Fprintf(w, "  %-8s %s\n", "cwd", s.Cwd)
 	}
 	// Only a moved timeout is worth a row: the default is the silence.
-	if s.Timeout != mcpTimeout {
+	if s.Timeout != defaultMCPTimeout {
 		fmt.Fprintf(w, "  %-8s %s\n", "timeout", mcpTimeoutString(s.Timeout))
 	}
 	for _, k := range sortedMCPKeys(s.Env) {
@@ -67,25 +65,18 @@ func writeMCPServer(w io.Writer, s MCPServer, selected []MCPSelect) {
 	if s.Description != "" {
 		fmt.Fprintf(w, "  %-8s %s\n", "about", s.Description)
 	}
-	if pick, ok := findMCPSelect(selected, s.Name); ok {
-		fmt.Fprintf(w, "  %-8s %s\n", "tools", listedMCPTools(pick.Tools))
+	fmt.Fprintf(w, "  %-8s %s\n", "exposure", s.Exposure)
+	for _, e := range s.Overrides {
+		fmt.Fprintf(w, "  %-8s %s %s\n", "override", e.Pattern, e.Exposure)
 	}
 }
 
-// mcpState says whether sin connects to this server and why not.
-func mcpState(s MCPServer, selected []MCPSelect) string {
-	_, picked := findMCPSelect(selected, s.Name)
-	switch {
-	case s.Transport() == "":
-		return "no command or url"
-	case !s.Enabled && picked:
-		return "selected, disabled"
-	case !s.Enabled:
-		return "disabled"
-	case picked:
-		return "selected"
+// mcpState says whether sin connects to this server.
+func mcpState(s MCPServer) string {
+	if s.Enabled {
+		return "enabled"
 	}
-	return "not selected"
+	return "disabled"
 }
 
 // listedMCPValue prints one env or header value. A !command is a secret's
@@ -96,24 +87,6 @@ func listedMCPValue(key, value string) string {
 		return redact.Marker(key)
 	}
 	return value
-}
-
-// listedMCPTools names the selected tools, or every tool the server lists.
-func listedMCPTools(tools []string) string {
-	if len(tools) == 0 {
-		return "all"
-	}
-	return strings.Join(tools, ", ")
-}
-
-// findMCPSelect returns one server's selection.
-func findMCPSelect(selected []MCPSelect, name string) (MCPSelect, bool) {
-	for _, p := range selected {
-		if p.Server == name {
-			return p, true
-		}
-	}
-	return MCPSelect{}, false
 }
 
 // mcpTimeoutString renders a timeout without the trailing zero a Duration

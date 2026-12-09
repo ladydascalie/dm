@@ -23,6 +23,19 @@ type ShelfRunner interface {
 	Shelf(ctx context.Context, cmdline string) (pane string, err error)
 }
 
+// PaneRunner is a Runner whose session owns one pane that outlives a turn. The
+// script bridge runs there, because a script outlives the call that started it.
+// Pane adopts the pane the log names, so a restart finds the same shell.
+type PaneRunner interface {
+	Runner
+	// Pane returns the session's pane id, creating the pane when it is absent.
+	Pane(ctx context.Context) (pane string, err error)
+	// Write sends one line, with its Enter, into the pane and does not wait.
+	Write(ctx context.Context, line string) error
+	// Interrupt sends ctrl-c into the pane.
+	Interrupt(ctx context.Context) error
+}
+
 // LocalRunner runs a command as a child process in Root. It is the default, and
 // it is inert by design: a harness with no host still runs, and tests need no
 // pane.

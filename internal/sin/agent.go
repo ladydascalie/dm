@@ -36,11 +36,12 @@ type Agent struct {
 	rounds  int
 }
 
-// Tool is one registered tool: its name, and whether it is a builtin or the
-// program that provides it.
+// Tool is one registered tool: its name, whether it is a builtin or the
+// program that provides it, and how far it reaches the model.
 type Tool struct {
-	Name   string
-	Origin string
+	Name     string
+	Origin   string
+	Exposure string
 }
 
 // Turn is one thing the loop did: the line the operator sent, a tool call, a
@@ -84,8 +85,8 @@ type Options struct {
 	// Env is what external tools are discovered from. Nil means the process
 	// environment, so a test can say "none".
 	Env func(string) string
-	// MCP overrides the MCP selection the tool surface connects. Nil reads
-	// pi's mcp.json and sin's mcp.kdl.
+	// MCP overrides the MCP definition the tool surface connects. Nil reads
+	// sin's mcp.kdl.
 	MCP *MCPConfig
 }
 
@@ -138,6 +139,9 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		runtime:  cfg.Runtime,
 		mcp:      mcp,
 		mcpNote:  mcpNote,
+		log:      log,
+		loaded:   loadedTools(log),
+		stateDir: cfg.State,
 	})
 	env := o.Env
 	if env == nil {
@@ -145,6 +149,15 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 	}
 	a.notes = a.tools.discover(env)
 	return a
+}
+
+// loadedTools is what a resumed session already declared through a search, so
+// a rebuild declares the same surface.
+func loadedTools(log *Session) []string {
+	if log == nil {
+		return nil
+	}
+	return log.LoadedTools()
 }
 
 // Session is the log this agent appends to.

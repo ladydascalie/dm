@@ -569,7 +569,7 @@ func TestMCPStdioLive(t *testing.T) {
 	}
 	s, ok := findMCPServer(m.Servers, "grafana")
 	if !ok {
-		t.Fatal("pi defines no grafana server")
+		t.Fatal("the file defines no grafana server")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

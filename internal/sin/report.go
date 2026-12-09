@@ -125,10 +125,11 @@ func ReportSkills(w io.Writer, p Prompts) {
 	}
 }
 
-// ReportTools writes every registered tool and where it came from. The registry
-// is built exactly as a live one is, so what it lists is what a turn would send.
-// A tool that failed to describe itself comes back as a note for the caller to
-// report; it is not a failure of the listing.
+// ReportTools writes every registered tool, its exposure and where it came
+// from. The registry is built exactly as a live one is, so what it lists is
+// what a turn could reach, and an undeclared tool is visible beside a declared
+// one. A tool that failed to describe itself comes back as a note for the
+// caller to report; it is not a failure of the listing.
 func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
 	prompts := LoadPrompts(DefaultPromptPaths(cfg))
 	if o.Prompts != nil {
@@ -160,6 +161,7 @@ func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
 		toolsDir: toolsDir,
 		mcp:      mcp,
 		mcpNote:  mcpNote,
+		stateDir: cfg.State,
 		// The same runtime a live agent passes, so the run tool described by
 		// the listing names the default the config row names.
 		runtime: cfg.Runtime,
@@ -173,7 +175,7 @@ func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
 	}
 	notes := r.discover(env)
 	for _, t := range r.list() {
-		fmt.Fprintf(w, "%-10s %s\n", t.Name, t.Origin)
+		fmt.Fprintf(w, "%-34s %-9s %s\n", t.Name, t.Exposure, t.Origin)
 	}
 	return notes
 }

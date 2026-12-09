@@ -14,12 +14,12 @@ import (
 	"time"
 )
 
-// mcpCallConfig is one fake server in the selection and nothing else.
+// mcpCallConfig is one fake server in the file and nothing else.
 func mcpCallConfig(t *testing.T, mode string) MCPConfig {
 	t.Helper()
 	mcpStdioHome(t)
 	s := mcpHelperServer(t, mode)
-	return MCPConfig{File: "mcp.json", Servers: []MCPServer{s}}
+	return MCPConfig{File: "mcp.kdl", Servers: []MCPServer{s}}
 }
 
 // TestMCPCallPrintsTheText proves the door prints what the tool returned and
@@ -70,7 +70,7 @@ func TestMCPCallIsErrorExitsNonZero(t *testing.T) {
 func TestMCPCallRefusals(t *testing.T) {
 	disabled := mcpHelperServer(t, "toolsurface")
 	disabled.Enabled = false
-	m := MCPConfig{File: "mcp.json", Servers: []MCPServer{disabled}}
+	m := MCPConfig{File: "mcp.kdl", Servers: []MCPServer{disabled}}
 	cases := []struct {
 		name   string
 		server string
@@ -102,7 +102,7 @@ func TestMCPCallRefusals(t *testing.T) {
 // naming the server, not a hang and not a zero exit.
 func TestMCPCallTransportFailure(t *testing.T) {
 	mcpStdioHome(t)
-	m := MCPConfig{File: "mcp.json", Servers: []MCPServer{{
+	m := MCPConfig{File: "mcp.kdl", Servers: []MCPServer{{
 		Name:    "broken",
 		Enabled: true,
 		Command: filepath.Join(t.TempDir(), "no-such-command"),
@@ -130,7 +130,7 @@ func TestMCPCallLeavesNoProcess(t *testing.T) {
 	// The stubborn child answers initialize and then never answers the call, so
 	// the call ends on the server's timeout.
 	s.Timeout = 200 * time.Millisecond
-	m := MCPConfig{File: "mcp.json", Servers: []MCPServer{s}}
+	m := MCPConfig{File: "mcp.kdl", Servers: []MCPServer{s}}
 	var out bytes.Buffer
 	err := MCPCall(context.Background(), &out, m, "fake", "read_thing", "{}")
 	if err == nil {

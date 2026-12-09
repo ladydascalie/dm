@@ -119,7 +119,7 @@ func DialMCPStdio(ctx context.Context, s MCPServer) (MCPClient, error) {
 	s = resolved
 	timeout := s.Timeout
 	if timeout <= 0 {
-		timeout = mcpTimeout
+		timeout = defaultMCPTimeout
 	}
 	cmd := exec.Command(s.Command, s.Args...)
 	cmd.Dir = s.Cwd
