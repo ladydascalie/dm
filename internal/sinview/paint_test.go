@@ -893,6 +893,46 @@ func TestHeaderAndFooterCarryTheBill(t *testing.T) {
 	}
 }
 
+// TestHeaderBillReadsTheOpenTurn proves the bill row is the turn meter: a wide
+// pane names the open turn's cost, and a narrow one folds that segment away
+// instead of pushing the header past the pane.
+func TestHeaderBillReadsTheOpenTurn(t *testing.T) {
+	log := fakeLog(t, "main",
+		userRecord("go"),
+		sin.Record{
+			Kind:  "usage",
+			Model: "test/model",
+			Usage: &sin.Usage{PromptTokens: 13440, CompletionTokens: 200, Cost: 0.0041},
+			Chars: &sin.ReqChars{},
+		},
+	)
+	m := modelFor(t, log, 100, 30)
+	m.budget = 32000
+	l := m.layoutOf()
+	header := strings.Split(m.view(), "\n")[l.header]
+	for _, want := range []string{"13k ctx", "$0.00410", "42% of 32k", "turn $"} {
+		if !strings.Contains(header, want) {
+			t.Fatalf("header = %q, missing %q", header, want)
+		}
+	}
+
+	// At 40 columns the turn's cost is the segment that goes, so the bill still
+	// fits the pane.
+	narrow := modelFor(t, log, 40, 30)
+	narrow.budget = 32000
+	nl := narrow.layoutOf()
+	hrow := strings.Split(narrow.view(), "\n")[nl.header]
+	if strings.Contains(hrow, "turn $") {
+		t.Fatalf("header at 40 = %q, want the turn segment folded away", hrow)
+	}
+	if !strings.Contains(hrow, "ctx") {
+		t.Fatalf("header at 40 = %q, want the bill", hrow)
+	}
+	if got := cells.Cells(strings.TrimRight(hrow, " ")); got > narrow.cols {
+		t.Fatalf("header at 40 is %d cells, wider than the pane %d", got, narrow.cols)
+	}
+}
+
 // TestLoopPaintsResizesAndQuits drives the real loop through a pty: it enters
 // the alternate screen, paints the frame, takes a typed line, repaints on
 // SIGWINCH, and gives the terminal back when ctrl+c quits.

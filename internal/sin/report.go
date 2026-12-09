@@ -17,8 +17,8 @@ import (
 func ReportConfig(w io.Writer, cfg Config) {
 	fmt.Fprintf(w, "model    %s\n", cfg.Model)
 	fmt.Fprintf(w, "budget   %d tok\n", cfg.Budget)
-	// The cap is derived from the budget unless the file or the environment
-	// sets one, so it is reported next to what it derives from.
+	// The cap is off unless the file or the environment sets one, so the
+	// ordinary row says off.
 	if cfg.TurnLimit > 0 {
 		fmt.Fprintf(w, "turn cap %d tok\n", cfg.TurnLimit)
 	} else {
@@ -32,9 +32,8 @@ func ReportConfig(w io.Writer, cfg Config) {
 		rounds = DefaultRounds
 	}
 	fmt.Fprintf(w, "%-8s %d rounds\n", "rounds", rounds)
-	// The runtime sits beside the settings it changes, and it is named after
-	// the turn cap because the cap is the other derived value. The resolver is
-	// the one the run tool calls, so this row cannot disagree with the door.
+	// The runtime sits beside the settings it changes. The resolver is the one
+	// the run tool calls, so this row cannot disagree with the door.
 	runtimeRow(w, cfg.Runtime)
 	fmt.Fprintf(w, "dir      %s\n", cfg.Dir)
 	presence(w, "config", filepath.Join(cfg.Dir, configName))

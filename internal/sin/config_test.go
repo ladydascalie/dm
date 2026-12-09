@@ -205,8 +205,7 @@ func TestLoadConfigKDLSettings(t *testing.T) {
 }
 
 // TestLoadConfigEnvWins proves every environment override still wins over the
-// file, and that the turn cap derives from the final budget when neither the
-// file nor the environment sets one.
+// file, and that no seam setting a cap leaves it off.
 func TestLoadConfigEnvWins(t *testing.T) {
 	seamHome(t, "model \"file/model\"\nbudget 1000\nturn-limit 5000\nruntime \"lua\"\n")
 	t.Setenv("SIN_MODEL", "env/model")
@@ -231,15 +230,18 @@ func TestLoadConfigEnvWins(t *testing.T) {
 		t.Fatalf("Runtime = %q, want the environment's", cfg.Runtime)
 	}
 
-	// With neither seam setting a cap, the cap derives from the final budget.
+	// With neither seam setting a cap, the final budget derives nothing.
 	seamHome(t, "budget 1000\n")
 	t.Setenv("SIN_BUDGET", "2000")
 	cfg, err = LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := defaultTurnLimit(DefaultRounds, 2000); cfg.TurnLimit != want {
-		t.Fatalf("TurnLimit = %d, want %d: the cap follows the final budget", cfg.TurnLimit, want)
+	if cfg.Budget != 2000 {
+		t.Fatalf("Budget = %d, want the environment's 2000", cfg.Budget)
+	}
+	if cfg.TurnLimit != 0 {
+		t.Fatalf("TurnLimit = %d, want 0: the budget derives no cap", cfg.TurnLimit)
 	}
 }
 
@@ -279,10 +281,9 @@ func TestLoadConfigRounds(t *testing.T) {
 	if cfg.Rounds != 3 {
 		t.Fatalf("Rounds = %d, want the file's 3", cfg.Rounds)
 	}
-	// The derived cap follows the allowance: three rounds, three prompts of
-	// budget size.
-	if want := defaultTurnLimit(3, cfg.Budget); cfg.TurnLimit != want {
-		t.Fatalf("TurnLimit = %d, want %d: the cap follows the allowance", cfg.TurnLimit, want)
+	// The allowance bounds the turn alone: three rounds derive no token cap.
+	if cfg.TurnLimit != 0 {
+		t.Fatalf("TurnLimit = %d, want 0: the allowance derives no cap", cfg.TurnLimit)
 	}
 
 	t.Setenv("SIN_ROUNDS", "6")

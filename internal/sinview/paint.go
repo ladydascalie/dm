@@ -406,7 +406,9 @@ func (m *model) transcript(width int) [][]segment.Seg {
 	// view is reading, so the copy is the frame's whole conversation.
 	snapshot := m.log.Transcript()
 	m.cache, m.cacheKey = m.buildRows(width, snapshot), key
-	m.bill = sin.MeterLine(snapshot, m.budget)
+	// The bill is folded to this frame's width: it is pinned on the header, so
+	// a narrow pane is the meter's own business, not the row's.
+	m.bill = sin.TurnMeter(snapshot, m.budget, width)
 	return m.cache
 }
 

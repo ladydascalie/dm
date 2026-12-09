@@ -31,7 +31,7 @@ func TestReports(t *testing.T) {
 	cfg := Config{
 		Model:     "test/model",
 		Budget:    32000,
-		TurnLimit: DefaultRounds * 32000,
+		TurnLimit: 200000,
 		Dir:       dir,
 		State:     filepath.Join(home, ".local", "state", "sin"),
 		Workspace: filepath.Join(home, "work"),
@@ -74,7 +74,7 @@ func TestReports(t *testing.T) {
 			want: []string{
 				"model    test/model",
 				"budget   32000 tok",
-				fmt.Sprintf("turn cap %d tok", DefaultRounds*32000),
+				"turn cap 200000 tok",
 				fmt.Sprintf("%-8s %d rounds", "rounds", DefaultRounds),
 				"dir      " + dir,
 				line("config", filepath.Join(dir, configName), "present"),

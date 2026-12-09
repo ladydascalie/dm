@@ -21,25 +21,6 @@ const DefaultModel = "deepseek/deepseek-v4.1-flash-1017"
 // no allowance.
 const DefaultRounds = 24
 
-// DefaultTurnLimit is the fallback cap for a turn with no fold to derive from.
-// Zero disables the cap.
-const DefaultTurnLimit = 200000
-
-// defaultTurnLimit is the cap a turn gets when neither the file nor the
-// environment sets one. A turn may run its allowance of rounds, and every round
-// re-sends the folded prompt, so the worst honest turn is that many prompts of
-// Budget size. Deriving the cap keeps it tied to both settings: raise the
-// budget or the allowance and the cap follows.
-//
-// A budget of zero switches the fold off. The prompt then has no size to
-// derive from, so the fallback guards the turn instead.
-func defaultTurnLimit(rounds, budget int) int {
-	if budget <= 0 {
-		return DefaultTurnLimit
-	}
-	return rounds * budget
-}
-
 // Config is everything the core needs. Nothing here is a plugin point.
 type Config struct {
 	Model     string
@@ -52,7 +33,12 @@ type Config struct {
 	// Budget is the prompt size at which the harness folds the older part of
 	// the conversation into a summary. Zero disables compaction.
 	Budget int
-	// TurnLimit is the tokens one turn may spend. Zero disables the cap.
+	// TurnLimit is the tokens one turn may spend. Zero is the default and
+	// means no cap: the round allowance already bounds a turn, and a cap
+	// derived from rounds times budget was a second way to say the same thing
+	// that asked the operator twice at one boundary. Only the file or
+	// SIN_TURN_LIMIT turns it on, and then it asks its own question, doubling
+	// on a Continue for the rest of the turn.
 	TurnLimit int
 	// Rounds is the turn's allowance: how many model rounds run before the
 	// gate asks the operator whether to carry on.
@@ -166,11 +152,6 @@ func LoadConfig() (Config, error) {
 		Rounds:  DefaultRounds,
 		Runtime: RuntimeAuto,
 	}
-	// turnSet records an explicit cap. Without one the cap is derived from the
-	// budget once the budget is final, because the file may set one and the
-	// environment may overrule it.
-	turnSet := false
-
 	fs, err := readSettings(dir)
 	if err != nil {
 		return refuseLoad(c, err)
@@ -183,7 +164,6 @@ func LoadConfig() (Config, error) {
 	}
 	if fs.TurnLimit != nil {
 		c.TurnLimit = *fs.TurnLimit
-		turnSet = true
 	}
 	if fs.Rounds != nil {
 		c.Rounds = *fs.Rounds
@@ -200,7 +180,6 @@ func LoadConfig() (Config, error) {
 	if v := os.Getenv("SIN_TURN_LIMIT"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			c.TurnLimit = n
-			turnSet = true
 		}
 	}
 	if v := os.Getenv("SIN_MODEL"); v != "" {
@@ -223,10 +202,6 @@ func LoadConfig() (Config, error) {
 		return refuseLoad(c, err)
 	}
 	c.Runtime = runtime
-
-	if !turnSet {
-		c.TurnLimit = defaultTurnLimit(c.Rounds, c.Budget)
-	}
 
 	wd, err := os.Getwd()
 	if err != nil {

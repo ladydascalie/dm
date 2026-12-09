@@ -35,7 +35,8 @@ func seamHome(t *testing.T, file string) {
 }
 
 // TestLoadConfigSeamDefaults proves the union's first seam: with no runtime and
-// no cap the loader derives the cap from the budget and probes a runtime.
+// no cap the loader probes a runtime and leaves the cap off. Neither the budget
+// nor the allowance derives one.
 func TestLoadConfigSeamDefaults(t *testing.T) {
 	fakePath(t, "lua")
 	seamHome(t, "")
@@ -47,8 +48,8 @@ func TestLoadConfigSeamDefaults(t *testing.T) {
 	if cfg.Runtime != RuntimeAuto {
 		t.Fatalf("Runtime = %q, want auto", cfg.Runtime)
 	}
-	if want := cfg.Rounds * cfg.Budget; cfg.TurnLimit != want {
-		t.Fatalf("TurnLimit = %d, want %d: Rounds * Budget", cfg.TurnLimit, want)
+	if cfg.TurnLimit != 0 {
+		t.Fatalf("TurnLimit = %d, want 0: no seam set a cap", cfg.TurnLimit)
 	}
 
 	// The probed runtime is the one auto resolves, not the host's first install.
@@ -57,14 +58,19 @@ func TestLoadConfigSeamDefaults(t *testing.T) {
 		t.Fatalf("pickRuntime = %q, %v, want lua", name, err)
 	}
 
-	// The cap follows the budget once the environment makes the budget final.
+	// A budget and an allowance are not a cap: the turn is bounded by its
+	// rounds alone, so the operator is asked at one boundary, not two.
 	t.Setenv("SIN_BUDGET", "1000")
+	t.Setenv("SIN_ROUNDS", "3")
 	cfg, err = LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := cfg.Rounds * 1000; cfg.TurnLimit != want {
-		t.Fatalf("TurnLimit = %d, want %d after SIN_BUDGET", cfg.TurnLimit, want)
+	if cfg.Budget != 1000 || cfg.Rounds != 3 {
+		t.Fatalf("Budget, Rounds = %d, %d, want the environment's 1000 and 3", cfg.Budget, cfg.Rounds)
+	}
+	if cfg.TurnLimit != 0 {
+		t.Fatalf("TurnLimit = %d, want 0 after SIN_BUDGET and SIN_ROUNDS", cfg.TurnLimit)
 	}
 	if cfg.Runtime != RuntimeAuto {
 		t.Fatalf("Runtime = %q, want auto", cfg.Runtime)
@@ -88,8 +94,8 @@ func TestLoadConfigSeamExplicitHonoursBoth(t *testing.T) {
 		t.Fatalf("TurnLimit = %d, want 5000: the file's cap wins over the budget", cfg.TurnLimit)
 	}
 
-	// The environment overrules both, and the explicit cap still is not
-	// replaced by the derived one.
+	// The environment overrules both, and the explicit cap survives on its own:
+	// nothing derives one behind it.
 	t.Setenv("SIN_RUNTIME", "node")
 	t.Setenv("SIN_TURN_LIMIT", "4000")
 	cfg, err = LoadConfig()
@@ -101,6 +107,17 @@ func TestLoadConfigSeamExplicitHonoursBoth(t *testing.T) {
 	}
 	if cfg.TurnLimit != 4000 {
 		t.Fatalf("TurnLimit = %d, want 4000", cfg.TurnLimit)
+	}
+
+	// A file that says zero means off, not a fallback: the setting is the only
+	// way a cap exists.
+	seamHome(t, "turn-limit 0\n")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TurnLimit != 0 {
+		t.Fatalf("TurnLimit = %d, want 0: the file said off", cfg.TurnLimit)
 	}
 }
 
