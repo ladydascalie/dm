@@ -48,6 +48,9 @@ const (
 // inputStep routes the bytes at the head of the buffer. The layer on top takes
 // them first and the main keymap last.
 func (t *tui) inputStep() inputStep {
+	if s := t.kittyStep(); s != stepPass {
+		return s
+	}
 	if t.dismissTop() {
 		return stepNext
 	}
@@ -280,6 +283,14 @@ func (t *tui) bulkStep() inputStep {
 	ci := -1
 	if len(prefix) > 0 {
 		ci = bytes.Index(t.inbuf, prefix)
+	}
+	if ki := kittyAt(t.inbuf); ki > 0 && (ci < 0 || ki < ci) {
+		// Plain bytes before a kitty sequence are keys. The sequence is
+		// translated at the head on the next pass, where a split read can
+		// complete it, so no pane ever sees half of one.
+		_ = t.conn.Send(wire.Msg{Type: "keys", Keys: t.inbuf[:ki]})
+		t.inbuf = append([]byte(nil), t.inbuf[ki:]...)
+		return stepNext
 	}
 	if ci >= 0 && (pi < 0 || ci < pi) {
 		// The prefix arms. Bytes before it belong to the pane.

@@ -212,6 +212,15 @@ type tui struct {
 	pasteHeld     int       // buffer length when pasteDeadline was last extended
 	pasteOff      bool      // one pass with paste detection off
 
+	// kittyDeadline bounds a kitty keyboard sequence whose head is already
+	// more than its escape byte, and kittyHeld is the buffer length when it
+	// was last extended. kittyOff is one pass with the translation off, so a
+	// sequence that stalled reaches the routes as the plain bytes it always
+	// was.
+	kittyDeadline time.Time
+	kittyHeld     int
+	kittyOff      bool
+
 	// termFG and termBG are the colours the outer terminal answered OSC 10
 	// and OSC 11 with. termDeadline bounds a partial reply, termGrace the
 	// wait for the second reply, and termSent* what the server already has.
