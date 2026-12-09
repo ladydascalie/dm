@@ -54,7 +54,7 @@ func writeMCPServer(w io.Writer, s MCPServer) {
 	}
 	// Only a moved timeout is worth a row: the default is the silence.
 	if s.Timeout != defaultMCPTimeout {
-		fmt.Fprintf(w, "  %-8s %s\n", "timeout", defaultMCPTimeoutString(s.Timeout))
+		fmt.Fprintf(w, "  %-8s %s\n", "timeout", mcpTimeoutString(s.Timeout))
 	}
 	for _, k := range sortedMCPKeys(s.Env) {
 		fmt.Fprintf(w, "  %-8s %s=%s\n", "env", k, listedMCPValue(k, s.Env[k]))
@@ -65,7 +65,10 @@ func writeMCPServer(w io.Writer, s MCPServer) {
 	if s.Description != "" {
 		fmt.Fprintf(w, "  %-8s %s\n", "about", s.Description)
 	}
-	fmt.Fprintf(w, "  %-8s %s\n", "tools", listedMCPTools(s.Tools))
+	fmt.Fprintf(w, "  %-8s %s\n", "exposure", s.Exposure)
+	for _, e := range s.Overrides {
+		fmt.Fprintf(w, "  %-8s %s %s\n", "override", e.Pattern, e.Exposure)
+	}
 }
 
 // mcpState says whether sin connects to this server.
@@ -86,17 +89,9 @@ func listedMCPValue(key, value string) string {
 	return value
 }
 
-// listedMCPTools names the declared tools, or every tool the server lists.
-func listedMCPTools(tools []string) string {
-	if len(tools) == 0 {
-		return "all"
-	}
-	return strings.Join(tools, ", ")
-}
-
-// defaultMCPTimeoutString renders a timeout without the trailing zero a Duration
+// mcpTimeoutString renders a timeout without the trailing zero a Duration
 // prints for whole seconds, so a listing reads 60s rather than 1m0s.
-func defaultMCPTimeoutString(d time.Duration) string {
+func mcpTimeoutString(d time.Duration) string {
 	if d%time.Second == 0 {
 		return fmt.Sprintf("%ds", int64(d/time.Second))
 	}

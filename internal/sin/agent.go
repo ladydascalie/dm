@@ -36,11 +36,12 @@ type Agent struct {
 	rounds  int
 }
 
-// Tool is one registered tool: its name, and whether it is a builtin or the
-// program that provides it.
+// Tool is one registered tool: its name, whether it is a builtin or the
+// program that provides it, and how far it reaches the model.
 type Tool struct {
-	Name   string
-	Origin string
+	Name     string
+	Origin   string
+	Exposure string
 }
 
 // Turn is one thing the loop did: the line the operator sent, a tool call, a

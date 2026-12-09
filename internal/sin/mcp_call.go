@@ -28,6 +28,11 @@ func MCPCall(ctx context.Context, w io.Writer, m MCPConfig, server, tool, args s
 	if !ok {
 		return fmt.Errorf("mcp: server %q: not in %s", server, m.File)
 	}
+	// Hidden is the one exposure no door reaches. The file is enough to know
+	// it, so the refusal comes before anything is started.
+	if s.exposureFor(tool) == ExposureHidden {
+		return fmt.Errorf("mcp: server %q tool %q is hidden: no door reaches it", server, tool)
+	}
 	// The shape is the caller's mistake, so it is refused before the server's
 	// state: a bad argument object is not a reason to start anything.
 	if args == "" {

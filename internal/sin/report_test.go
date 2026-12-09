@@ -116,11 +116,11 @@ func TestReports(t *testing.T) {
 				ReportTools(w, cfg, Options{Prompts: &prompts, Env: func(string) string { return "" }}, "main")
 			},
 			want: []string{
-				"bash       builtin",
-				"edit       builtin",
-				"read       builtin",
-				"skill      builtin",
-				"write      builtin",
+				fmt.Sprintf("%-34s %-9s %s", "bash", "direct", "builtin"),
+				fmt.Sprintf("%-34s %-9s %s", "edit", "direct", "builtin"),
+				fmt.Sprintf("%-34s %-9s %s", "read", "direct", "builtin"),
+				fmt.Sprintf("%-34s %-9s %s", "skill", "direct", "builtin"),
+				fmt.Sprintf("%-34s %-9s %s", "write", "direct", "builtin"),
 			},
 			// A registry with no host and no shelf runner has neither tool.
 			not: []string{"ask", "shelf"},
@@ -191,7 +191,7 @@ func TestReportShippedTools(t *testing.T) {
 	out := b.String()
 	for _, name := range []string{"mem", "plan", "ved-edit", "ved-insert", "ved-sub"} {
 		origin := "sin-tool-" + name
-		want := fmt.Sprintf("%-10s %s", name, origin)
+		want := fmt.Sprintf("%-34s %-9s %s", name, "direct", origin)
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
 		}

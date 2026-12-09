@@ -123,24 +123,16 @@ func dialMCPForTools(ctx context.Context, s MCPServer) (MCPClient, error) {
 	return nil, fmt.Errorf("mcp: server %q has neither a command nor a url", s.Name)
 }
 
-// addMCPTools declares the tools one server node names. The schema is the
-// server's own, copied whole; the description carries the server's sentence
-// when it has one.
+// addMCPTools registers every tool the server lists with the exposure its
+// definition gives it. The schema is the server's own, copied whole; the
+// description carries the server's sentence when it has one. Only a direct
+// tool is declared; decls reads that from the exposure.
 func (r *registry) addMCPTools(s MCPServer, tools []MCPTool) {
-	wanted := map[string]bool{}
-	for _, name := range s.Tools {
-		wanted[name] = true
-	}
-	seen := map[string]bool{}
 	for _, t := range tools {
 		if t.Name == "" {
 			r.notes = append(r.notes, fmt.Sprintf("%s%q: a tool with no name", mcpNotePrefix, s.Name))
 			continue
 		}
-		if len(s.Tools) > 0 && !wanted[t.Name] {
-			continue
-		}
-		seen[t.Name] = true
 		var schema map[string]any
 		if len(t.Schema) > 0 {
 			if err := json.Unmarshal(t.Schema, &schema); err != nil {
@@ -153,7 +145,8 @@ func (r *registry) addMCPTools(s MCPServer, tools []MCPTool) {
 		}
 		name := mcpToolName(s.Name, t.Name)
 		r.fns[name] = toolSpec{
-			origin: "mcp:" + s.Name,
+			origin:   "mcp:" + s.Name,
+			exposure: s.exposureFor(t.Name),
 			decl: ToolDecl{Type: "function", Function: FuncDecl{
 				Name:        name,
 				Description: mcpToolDescription(s, t),
@@ -162,11 +155,6 @@ func (r *registry) addMCPTools(s MCPServer, tools []MCPTool) {
 			run: func(ctx context.Context, args json.RawMessage) string {
 				return r.callMCP(ctx, s.Name, t.Name, args)
 			},
-		}
-	}
-	for _, name := range s.Tools {
-		if !seen[name] {
-			r.notes = append(r.notes, fmt.Sprintf("%s%q: no tool named %q", mcpNotePrefix, s.Name, name))
 		}
 	}
 }

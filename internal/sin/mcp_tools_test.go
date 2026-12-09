@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,13 +40,17 @@ func mcpFakeSurface(t *testing.T) MCPServer {
 }
 
 // mcpGrafana takes the file's grafana server and declares the given tools
-// from it, so a live test names its own selection.
+// direct, so a live test names its own selection without rewriting the file.
 func mcpGrafana(m MCPConfig, tools []string) (MCPServer, error) {
 	s, ok := findMCPServer(m.Servers, "grafana")
 	if !ok {
 		return MCPServer{}, errors.New("the file defines no grafana server")
 	}
-	s.Tools = tools
+	s.Exposure = ExposureCodemode
+	s.Overrides = nil
+	for _, tool := range tools {
+		s.Overrides = append(s.Overrides, Override{Pattern: tool, Exposure: ExposureDirect})
+	}
 	return s, nil
 }
 
@@ -93,25 +98,6 @@ func TestMCPToolsDeclared(t *testing.T) {
 	// The name with punctuation is declared under underscores.
 	if _, ok := r.fns["mcp__fake__weird_name_v2"]; !ok {
 		t.Errorf("the sanitised name is missing; have %v", r.names())
-	}
-}
-
-// TestMCPToolsSelectedOnly proves a selection of named tools declares those
-// tools alone, and names a tool the server does not list.
-func TestMCPToolsSelectedOnly(t *testing.T) {
-	s := mcpFakeSurface(t)
-	s.Tools = []string{"read_thing", "no_such_tool"}
-	r, notes := mcpToolsRegistry(t, []MCPServer{s})
-	if _, ok := r.fns["mcp__fake__read_thing"]; !ok {
-		t.Fatalf("read_thing is not declared; have %v", r.names())
-	}
-	for _, absent := range []string{"mcp__fake__image", "mcp__fake__fail", "mcp__fake__weird_name_v2"} {
-		if _, ok := r.fns[absent]; ok {
-			t.Errorf("%s is declared, want only the selected tools", absent)
-		}
-	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "no_such_tool") {
-		t.Fatalf("notes = %v, want the missing tool named", notes)
 	}
 }
 
@@ -203,7 +189,9 @@ func TestMCPToolsListing(t *testing.T) {
 	for _, k := range sortedMCPKeys(server.Env) {
 		body += "    env " + kdlQuote(k) + " " + kdlQuote(server.Env[k]) + "\n"
 	}
-	body += "    description " + kdlQuote(server.Description) + "\n}\n"
+	body += "    description " + kdlQuote(server.Description) + "\n"
+	body += "    exposure \"direct\"\n"
+	body += "    tool-exposure \"fail\" \"deferred\"\n}\n"
 	writeMCPAt(t, home, body)
 
 	var buf strings.Builder
@@ -214,9 +202,9 @@ func TestMCPToolsListing(t *testing.T) {
 	}
 	out := buf.String()
 	for _, want := range []string{
-		"mcp__fake__read_thing mcp:fake",
-		"mcp__fake__image mcp:fake",
-		"read       builtin",
+		fmt.Sprintf("%-34s %-9s %s", "mcp__fake__read_thing", "direct", "mcp:fake"),
+		fmt.Sprintf("%-34s %-9s %s", "mcp__fake__fail", "deferred", "mcp:fake"),
+		fmt.Sprintf("%-34s %-9s %s", "read", "direct", "builtin"),
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("listing omits %q:\n%s", want, out)
@@ -285,8 +273,8 @@ func TestMCPActivationCost(t *testing.T) {
 	// either way, so they are not part of the activation's cost.
 	var decls []ToolDecl
 	for _, name := range r.names() {
-		if strings.HasPrefix(r.fns[name].origin, "mcp:") {
-			decls = append(decls, r.fns[name].decl)
+		if spec := r.fns[name]; strings.HasPrefix(spec.origin, "mcp:") && spec.exposure == ExposureDirect {
+			decls = append(decls, spec.decl)
 		}
 	}
 	_, withTools, err := client.Chat(ctx, msgs, decls, StreamSink{})
@@ -351,7 +339,7 @@ func TestMCPToolsLive(t *testing.T) {
 	var n int
 	for _, name := range r.names() {
 		spec := r.fns[name]
-		if !strings.HasPrefix(spec.origin, "mcp:") {
+		if !strings.HasPrefix(spec.origin, "mcp:") || spec.exposure != ExposureDirect {
 			continue
 		}
 		b, err := json.Marshal(spec.decl.Function)

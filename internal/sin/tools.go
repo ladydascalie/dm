@@ -17,8 +17,11 @@ type toolFn func(ctx context.Context, args json.RawMessage) string
 
 type toolSpec struct {
 	origin string
-	decl   ToolDecl
-	run    toolFn
+	// exposure is how far the tool reaches the model. Direct tools are
+	// declared; every other exposure is not.
+	exposure Exposure
+	decl     ToolDecl
+	run      toolFn
 }
 
 type registry struct {
@@ -158,16 +161,22 @@ func newRegistry(c toolsConfig) *registry {
 
 func (r *registry) add(name, desc string, params map[string]any, fn toolFn) {
 	r.fns[name] = toolSpec{
-		origin: "builtin",
-		decl:   ToolDecl{Type: "function", Function: FuncDecl{Name: name, Description: desc, Parameters: params}},
-		run:    fn,
+		origin:   "builtin",
+		exposure: ExposureDirect,
+		decl:     ToolDecl{Type: "function", Function: FuncDecl{Name: name, Description: desc, Parameters: params}},
+		run:      fn,
 	}
 }
 
+// decls is the tool surface the model is offered: direct tools only. A
+// deferred tool waits for a search, a codemode tool waits for a script, and a
+// hidden tool waits for nothing.
 func (r *registry) decls() []ToolDecl {
 	out := make([]ToolDecl, 0, len(r.fns))
 	for _, name := range r.names() {
-		out = append(out, r.fns[name].decl)
+		if spec := r.fns[name]; spec.exposure == ExposureDirect {
+			out = append(out, spec.decl)
+		}
 	}
 	return out
 }
@@ -181,11 +190,12 @@ func (r *registry) names() []string {
 	return names
 }
 
-// list is the registry as a view prints it: name and where it came from.
+// list is the registry as a view prints it: name, where it came from and how
+// far it reaches.
 func (r *registry) list() []Tool {
 	out := make([]Tool, 0, len(r.fns))
 	for _, name := range r.names() {
-		out = append(out, Tool{Name: name, Origin: r.fns[name].origin})
+		out = append(out, Tool{Name: name, Origin: r.fns[name].origin, Exposure: string(r.fns[name].exposure)})
 	}
 	return out
 }
@@ -194,6 +204,11 @@ func (r *registry) run(ctx context.Context, name, rawArgs string) string {
 	spec, ok := r.fns[name]
 	if !ok {
 		return fmt.Sprintf("error: no tool named %q", name)
+	}
+	// Hidden is the one exposure with no door: not the model, not a script,
+	// not a debug call. The refusal names the tool so a reader knows why.
+	if spec.exposure == ExposureHidden {
+		return fmt.Sprintf("error: tool %q is hidden: no door reaches it", name)
 	}
 	if strings.TrimSpace(rawArgs) == "" {
 		rawArgs = "{}"

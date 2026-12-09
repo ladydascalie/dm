@@ -71,8 +71,9 @@ server "grafana" {
     env "GRAFANA_URL" "https://lootlocker.grafana.net"
     env "GRAFANA_SERVICE_ACCOUNT_TOKEN" "!op read op://Private/grafana/credential"
     timeout 30
-    tool "list_datasources"
-    tool "query_prometheus"
+    exposure "direct"
+    tool-exposure "query_*" "codemode"
+    tool-exposure "list_datasources" "deferred"
 }
 server "github" {
     url "https://api.githubcopilot.com/mcp/"
@@ -136,8 +137,23 @@ func TestMCPFileShape(t *testing.T) {
 	if grafana.Env["GRAFANA_URL"] != "https://lootlocker.grafana.net" {
 		t.Errorf("env = %v", grafana.Env)
 	}
-	if len(grafana.Tools) != 2 || grafana.Tools[0] != "list_datasources" {
-		t.Errorf("tools = %v, want the two declared names in file order", grafana.Tools)
+	if grafana.Exposure != ExposureDirect {
+		t.Errorf("exposure = %q, want direct", grafana.Exposure)
+	}
+	if len(grafana.Overrides) != 2 {
+		t.Fatalf("tool-exposure = %v, want the two overrides", grafana.Overrides)
+	}
+	if grafana.Overrides[0] != (Override{Pattern: "query_*", Exposure: ExposureCodemode}) {
+		t.Errorf("first override = %+v", grafana.Overrides[0])
+	}
+	for tool, want := range map[string]Exposure{
+		"query_prometheus":  ExposureCodemode, // the pattern
+		"list_datasources":  ExposureDeferred, // the exact name
+		"search_dashboards": ExposureDirect,   // the server's own exposure
+	} {
+		if got := grafana.exposureFor(tool); got != want {
+			t.Errorf("%s = %q, want %q", tool, got, want)
+		}
 	}
 
 	github, _ := findMCPServer(m.Servers, "github")
@@ -147,8 +163,12 @@ func TestMCPFileShape(t *testing.T) {
 	if github.Headers["X-MCP-Toolsets"] != "all" {
 		t.Errorf("headers = %v", github.Headers)
 	}
-	if len(github.Tools) != 0 {
-		t.Errorf("tools = %v, want none: the server declares every tool it lists", github.Tools)
+	// A server with no exposure is codemode, as pi's is.
+	if github.Exposure != defaultExposure {
+		t.Errorf("exposure = %q, want the codemode default", github.Exposure)
+	}
+	if got := github.exposureFor("get_me"); got != ExposureCodemode {
+		t.Errorf("get_me = %q, want codemode", got)
 	}
 
 	quiet, _ := findMCPServer(m.Servers, "quiet")
@@ -234,8 +254,11 @@ func TestMCPRefusals(t *testing.T) {
 		{"command twice", "server \"a\" {\n    command \"x\"\n    command \"y\"\n}\n", 3, "command is set twice"},
 		{"env key twice", "server \"a\" {\n    command \"x\"\n    env \"K\" \"1\"\n    env \"K\" \"2\"\n}\n", 4, "env \"K\" is set twice"},
 		{"header key twice", "server \"a\" {\n    url \"u\"\n    header \"K\" \"1\"\n    header \"K\" \"2\"\n}\n", 4, "header \"K\" is set twice"},
-		{"tool twice", "server \"a\" {\n    command \"x\"\n    tool \"t\"\n    tool \"t\"\n}\n", 4, "declared twice"},
-		{"tool with a block", "server \"a\" {\n    command \"x\"\n    tool \"t\" {\n        command \"y\"\n    }\n}\n", 3, "takes no block"},
+		{"unknown exposure", "server \"a\" {\n    command \"x\"\n    exposure \"public\"\n}\n", 3, "direct, deferred, codemode or hidden"},
+		{"unknown tool exposure", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t*\" \"public\"\n}\n", 3, "direct, deferred, codemode or hidden"},
+		{"override twice", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t*\" \"direct\"\n    tool-exposure \"t*\" \"hidden\"\n}\n", 4, "is set twice"},
+		{"override with a block", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t\" {\n        command \"y\"\n    }\n}\n", 3, "takes no block"},
+		{"override with one value", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t\"\n}\n", 3, "name and a value"},
 		{"env with one value", "server \"a\" {\n    command \"x\"\n    env \"K\"\n}\n", 3, "name and a value"},
 		{"args with no value", "server \"a\" {\n    command \"x\"\n    args\n}\n", 3, "wants a value"},
 		{"timeout not a number", "server \"a\" {\n    command \"x\"\n    timeout soon\n}\n", 3, "whole number of seconds"},
@@ -424,7 +447,9 @@ func TestMCPListRedactsSecrets(t *testing.T) {
 		"command  uvx mcp-grafana --disable-write",
 		"env      GRAFANA_URL=https://lootlocker.grafana.net",
 		"env      GRAFANA_SERVICE_ACCOUNT_TOKEN=[GRAFANA_SERVICE_ACCOUNT_TOKEN redacted]",
-		"tools    list_datasources, query_prometheus",
+		"exposure direct",
+		"override query_* codemode",
+		"override list_datasources deferred",
 		"github           http  enabled",
 		"header   Authorization: [Authorization redacted]",
 		"header   X-MCP-Toolsets: all",
@@ -455,8 +480,8 @@ func TestMCPListShowsEveryTool(t *testing.T) {
 	if !strings.Contains(out, "github           http  enabled") {
 		t.Errorf("listing omits the github state:\n%s", out)
 	}
-	if !strings.Contains(out, "tools    all") {
-		t.Errorf("listing does not declare all tools:\n%s", out)
+	if !strings.Contains(out, "exposure codemode") {
+		t.Errorf("listing omits the default exposure:\n%s", out)
 	}
 	if !strings.Contains(out, "timeout  30s") {
 		t.Errorf("listing omits the moved timeout:\n%s", out)

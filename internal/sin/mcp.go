@@ -25,13 +25,15 @@ const mcpName = "mcp.kdl"
 const defaultMCPTimeout = 60 * time.Second
 
 // MCPServer is one server node of sin's mcp.kdl, resolved for use. A command
-// selects the stdio transport and a url selects streamable HTTP.
+// selects the stdio transport, a url selects streamable HTTP, and the exposure
+// decides how far each of its tools reaches.
 type MCPServer struct {
 	Name    string
 	Enabled bool
-	// Tools are the tool names the node declares. No names declares every
-	// tool the server lists.
-	Tools       []string
+	// Exposure is the server's default for its tools. Empty is codemode.
+	Exposure Exposure
+	// Overrides are the per-tool exposure overrides, in file order.
+	Overrides   []Override
 	Command     string
 	Args        []string
 	Env         map[string]string

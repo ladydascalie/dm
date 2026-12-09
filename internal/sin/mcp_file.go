@@ -61,11 +61,11 @@ func parseMCPFile(src string) ([]MCPServer, error) {
 }
 
 // mcpServer reads one server node. Every field is a child node; args, env,
-// header and tool repeat, and every other field is set once.
+// header and tool-exposure repeat, and every other field is set once.
 func mcpServer(n kdl.Node, name string) (MCPServer, error) {
-	s := MCPServer{Name: name, Enabled: true, Timeout: defaultMCPTimeout}
+	s := MCPServer{Name: name, Enabled: true, Timeout: defaultMCPTimeout, Exposure: defaultExposure}
 	seen := make(map[string]bool, len(n.Children))
-	tools := make(map[string]bool, len(n.Children))
+	overrides := make(map[string]bool, len(n.Children))
 	var commandLine, urlLine int
 	for _, c := range n.Children {
 		var err error
@@ -77,8 +77,13 @@ func mcpServer(n kdl.Node, name string) (MCPServer, error) {
 			}
 		case "env", "header":
 			err = mcpSetPair(&s, c, name)
-		case "tool":
-			err = mcpAddTool(&s, c, name, tools)
+		case "exposure":
+			var v string
+			if v, err = mcpOnce(c, name, seen); err == nil {
+				s.Exposure, err = mcpExposure(c, v)
+			}
+		case "tool-exposure":
+			err = mcpAddOverride(&s, c, name, overrides)
 		case "command":
 			commandLine = c.Line
 			s.Command, err = mcpOnce(c, name, seen)
@@ -138,21 +143,36 @@ func mcpSetPair(s *MCPServer, c kdl.Node, server string) error {
 	return nil
 }
 
-// mcpAddTool adds one declared tool name. A repeated name is refused.
-func mcpAddTool(s *MCPServer, c kdl.Node, server string, tools map[string]bool) error {
-	tool, err := mcpValue(c, server)
+// mcpAddOverride adds one tool-exposure child: a pattern and its exposure. A
+// repeated pattern is refused, because the first one would be the only one
+// that ever matched.
+func mcpAddOverride(s *MCPServer, c kdl.Node, server string, seen map[string]bool) error {
+	pattern, value, err := mcpPair(c, server)
 	if err != nil {
 		return err
 	}
-	if tool == "" {
-		return refusal(c.Line, "tool wants a name, in server %q", server)
+	if pattern == "" {
+		return refusal(c.Line, "tool-exposure wants a pattern, in server %q", server)
 	}
-	if tools[tool] {
-		return refusal(c.Line, "tool %q is declared twice in server %q", tool, server)
+	if seen[pattern] {
+		return refusal(c.Line, "tool-exposure %q is set twice in server %q", pattern, server)
 	}
-	tools[tool] = true
-	s.Tools = append(s.Tools, tool)
+	seen[pattern] = true
+	exposure, err := mcpExposure(c, value)
+	if err != nil {
+		return err
+	}
+	s.Overrides = append(s.Overrides, Override{Pattern: pattern, Exposure: exposure})
 	return nil
+}
+
+// mcpExposure reads one exposure name and refuses an unknown one at its line.
+func mcpExposure(c kdl.Node, v string) (Exposure, error) {
+	exposure, ok := parseExposure(v)
+	if !ok {
+		return "", refusal(c.Line, "%s wants %s, got %q", c.Name, exposureNames, v)
+	}
+	return exposure, nil
 }
 
 // mcpOnce reads one single-valued node and records that it is set.
