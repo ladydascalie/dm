@@ -139,6 +139,8 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		runtime:  cfg.Runtime,
 		mcp:      mcp,
 		mcpNote:  mcpNote,
+		log:      log,
+		loaded:   loadedTools(log),
 	})
 	env := o.Env
 	if env == nil {
@@ -146,6 +148,15 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 	}
 	a.notes = a.tools.discover(env)
 	return a
+}
+
+// loadedTools is what a resumed session already declared through a search, so
+// a rebuild declares the same surface.
+func loadedTools(log *Session) []string {
+	if log == nil {
+		return nil
+	}
+	return log.LoadedTools()
 }
 
 // Session is the log this agent appends to.

@@ -105,6 +105,9 @@ func (r *registry) connectMCP(m MCPConfig) {
 		res := results[i]
 		if res.err != nil {
 			r.notes = append(r.notes, res.err.Error())
+			// Named once in a search answer: the catalog cannot offer a
+			// server that never started.
+			r.mcpFailed = append(r.mcpFailed, s.Name)
 			continue
 		}
 		r.mcpClients[s.Name] = res.client
@@ -147,6 +150,7 @@ func (r *registry) addMCPTools(s MCPServer, tools []MCPTool) {
 		r.fns[name] = toolSpec{
 			origin:   "mcp:" + s.Name,
 			exposure: s.exposureFor(t.Name),
+			about:    t.Description,
 			decl: ToolDecl{Type: "function", Function: FuncDecl{
 				Name:        name,
 				Description: mcpToolDescription(s, t),

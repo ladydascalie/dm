@@ -20,8 +20,12 @@ type toolSpec struct {
 	// exposure is how far the tool reaches the model. Direct tools are
 	// declared; every other exposure is not.
 	exposure Exposure
-	decl     ToolDecl
-	run      toolFn
+	// about is the tool's own sentence, kept apart from the declaration's
+	// description. A search matches on it and shows it, so a server's own
+	// sentence does not answer for every one of its tools.
+	about string
+	decl  ToolDecl
+	run   toolFn
 }
 
 type registry struct {
@@ -42,6 +46,16 @@ type registry struct {
 	mcpClients map[string]MCPClient
 	mcpCtx     context.Context
 	mcpCancel  context.CancelFunc
+	// mcpFailed names every server that did not connect, so a search can say
+	// which server it could not offer.
+	mcpFailed []string
+	// loaded is every tool a search declared early. A loaded tool is
+	// declared like a direct one for the rest of the session.
+	loaded map[string]bool
+	// log records what a search loaded, so a resumed session declares the
+	// same tools. Nil leaves the surface unrecorded, which is what a listing
+	// wants.
+	log *Session
 }
 
 // toolsConfig groups what a registry needs, so the constructor signature does
@@ -58,10 +72,14 @@ type toolsConfig struct {
 	toolsDir string
 	// runtime is the configured interpreter. Empty means auto.
 	runtime string
-	// mcp is the selection to connect. Nil builds no MCP tools.
+	// mcp is the definition to connect. Nil builds no MCP tools.
 	mcp *MCPConfig
 	// mcpNote is a refused MCP file, kept so the startup line says why.
 	mcpNote string
+	// loaded is every tool a searched branch already declared.
+	loaded []string
+	// log is the session to record a load to. Nil records nothing.
+	log *Session
 }
 
 func newRegistry(c toolsConfig) *registry {
@@ -84,6 +102,11 @@ func newRegistry(c toolsConfig) *registry {
 		toolsDir:   c.toolsDir,
 		runtime:    c.runtime,
 		mcpClients: map[string]MCPClient{},
+		loaded:     map[string]bool{},
+		log:        c.log,
+	}
+	for _, name := range c.loaded {
+		r.loaded[name] = true
 	}
 	// Registry build is the one place the shipped wrappers are written, and
 	// they go to state, never to the operator's config directory.
@@ -122,6 +145,8 @@ func newRegistry(c toolsConfig) *registry {
 	}, "command"), r.bash)
 
 	r.addRun()
+
+	r.addToolSearch()
 
 	if len(r.skills) > 0 {
 		r.add("skill", "Load a skill's full instructions by name.", object(map[string]any{
@@ -168,17 +193,23 @@ func (r *registry) add(name, desc string, params map[string]any, fn toolFn) {
 	}
 }
 
-// decls is the tool surface the model is offered: direct tools only. A
-// deferred tool waits for a search, a codemode tool waits for a script, and a
-// hidden tool waits for nothing.
+// decls is the tool surface the model is offered: a direct tool, and a tool a
+// search already declared. A deferred tool waits for a search, a codemode tool
+// waits for a script, and a hidden tool waits for nothing.
 func (r *registry) decls() []ToolDecl {
 	out := make([]ToolDecl, 0, len(r.fns))
 	for _, name := range r.names() {
-		if spec := r.fns[name]; spec.exposure == ExposureDirect {
-			out = append(out, spec.decl)
+		if r.declared(name) {
+			out = append(out, r.fns[name].decl)
 		}
 	}
 	return out
+}
+
+// declared reports whether the model is offered this tool: its exposure is
+// direct, or a search loaded it.
+func (r *registry) declared(name string) bool {
+	return r.fns[name].exposure == ExposureDirect || r.loaded[name]
 }
 
 func (r *registry) names() []string {
@@ -191,11 +222,16 @@ func (r *registry) names() []string {
 }
 
 // list is the registry as a view prints it: name, where it came from and how
-// far it reaches.
+// far it reaches. A tool a search loaded is listed as direct, because that is
+// what it now is.
 func (r *registry) list() []Tool {
 	out := make([]Tool, 0, len(r.fns))
 	for _, name := range r.names() {
-		out = append(out, Tool{Name: name, Origin: r.fns[name].origin, Exposure: string(r.fns[name].exposure)})
+		t := Tool{Name: name, Origin: r.fns[name].origin, Exposure: string(r.fns[name].exposure)}
+		if r.loaded[name] {
+			t.Exposure = string(ExposureDirect)
+		}
+		out = append(out, t)
 	}
 	return out
 }
