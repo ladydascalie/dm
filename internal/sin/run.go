@@ -188,7 +188,10 @@ func runtimeSetting(file, env string) (string, error) {
 		return RuntimeAuto, nil
 	}
 	if v != RuntimeAuto && !knownRuntime(v) {
-		return "", fmt.Errorf("runtime %q is not one of %s", v, runtimeSet)
+		// The environment states a name with no file and no line, so the
+		// refusal carries neither. A name from the file is refused at its line
+		// when the file is parsed.
+		return "", refusal(0, "runtime %q is not one of %s", v, runtimeSet)
 	}
 	return v, nil
 }
