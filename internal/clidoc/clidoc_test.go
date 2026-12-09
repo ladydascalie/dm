@@ -211,3 +211,25 @@ func TestVerbHelpCarriesTheRow(t *testing.T) {
 		t.Errorf("VerbHelp(unknown) = %q, want empty", got)
 	}
 }
+
+// TestSinRowDeclaresTheRoundsFlag proves the table carries the flag the command
+// parses: the row is the parse-time source of truth, so a flag it did not
+// declare would be refused. The usage line names it too, so the help and the
+// pages show what the verb reads.
+func TestSinRowDeclaresTheRoundsFlag(t *testing.T) {
+	for _, f := range VerbFlags("sin") {
+		if f.Name == "rounds" {
+			if f.Arg != "N" {
+				t.Fatalf("--rounds takes %q, want N", f.Arg)
+			}
+			if !strings.Contains(f.Desc, "gate") {
+				t.Errorf("--rounds reads %q, want the gate named", f.Desc)
+			}
+			if help := VerbHelp("sin"); !strings.Contains(help, "[--rounds N]") {
+				t.Errorf("the sin usage line omits --rounds:\n%s", help)
+			}
+			return
+		}
+	}
+	t.Fatal("dm sin declares no --rounds flag")
+}

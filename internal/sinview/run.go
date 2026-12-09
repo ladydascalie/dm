@@ -22,10 +22,13 @@ import (
 // default frame; --once and a pipe take the synchronous path. A headless switch
 // answers instead of drawing.
 type Options struct {
-	Once     bool
-	Width    int
-	Height   int
-	Session  string
+	Once    bool
+	Width   int
+	Height  int
+	Session string
+	// Rounds is this run's turn allowance: how many rounds the gate lets the
+	// turn run before it asks. Zero leaves the config to decide.
+	Rounds   int
 	Interval time.Duration
 	Out      io.Writer
 	ErrOut   io.Writer
@@ -180,7 +183,7 @@ func Run(ctx context.Context, o Options) int {
 		if err != nil {
 			return nil, nil, err
 		}
-		return log, openAgent(cfg, log, buf, o.Out, mu), nil
+		return log, openAgent(cfg, log, o, agentWiring{buf: buf, mu: mu}), nil
 	}
 	m.open = open
 
@@ -215,19 +218,36 @@ func refuseConfig(errOut io.Writer, err error) bool {
 	return true
 }
 
+// agentWiring groups what the live view adds to a command's options: the stream
+// buffer its ticks drain, and the lock the painter shares with status frames.
+type agentWiring struct {
+	buf *streamBuffer
+	mu  *sync.Mutex
+}
+
+// agentOptions is the loop's half of the view's switches: the asker and prompts
+// every door shares, and the round flag. A door adds its own runner and hooks,
+// so the one value the command sets about the loop travels here and nowhere
+// else.
+func agentOptions(cfg sin.Config, o Options, prompts *sin.Prompts) sin.Options {
+	return sin.Options{
+		Asker:   newAsker(cfg),
+		Prompts: prompts,
+		Rounds:  o.Rounds,
+	}
+}
+
 // openAgent builds one session's loop: sin's prompts and tools, dm's runner,
 // hooks and asker, and the stream buffer the view drains.
-func openAgent(cfg sin.Config, log *sin.Session, buf *streamBuffer, out io.Writer, mu *sync.Mutex) *sin.Agent {
+func openAgent(cfg sin.Config, log *sin.Session, o Options, w agentWiring) *sin.Agent {
 	prompts := sin.LoadPrompts(sin.DefaultPromptPaths(cfg))
-	a := sin.NewAgent(cfg, log, sin.Options{
-		Runner:  newRunner(cfg, log),
-		Hooks:   newHooks(out, mu),
-		Asker:   newAsker(cfg),
-		Prompts: &prompts,
-	})
-	a.Stream = buf.pushText
-	a.Think = buf.pushThink
-	a.Steps = buf.step
+	opt := agentOptions(cfg, o, &prompts)
+	opt.Runner = newRunner(cfg, log)
+	opt.Hooks = newHooks(o.Out, w.mu)
+	a := sin.NewAgent(cfg, log, opt)
+	a.Stream = w.buf.pushText
+	a.Think = w.buf.pushThink
+	a.Steps = w.buf.step
 	return a
 }
 

@@ -133,7 +133,7 @@ var flagDefaults = map[string]string{
 	"live": "false", "stale": "false", "shelf": "false",
 	"interval": "1s", "once": "false", "no-wait": "false", "task": "",
 	"p": "", "prompt": "false", "stats": "false", "config": "false",
-	"tools": "false", "skills": "false",
+	"tools": "false", "skills": "false", "rounds": "",
 }
 
 // TestFlagDefaultsSurvivePerVerbRegistration proves the per-verb sets keep
@@ -179,7 +179,7 @@ var fieldFlag = map[string]string{
 	"check":      "check", "print": "print", "uninstall": "uninstall",
 	"live": "live", "stale": "stale",
 	"interval": "interval", "once": "once", "noWait": "no-wait",
-	"oneShot": "p", "promptReport": "prompt", "statsPrint": "stats",
+	"oneShot": "p", "rounds": "rounds", "promptReport": "prompt", "statsPrint": "stats",
 	"configPrint": "config", "toolsPrint": "tools", "skillsPrint": "skills",
 }
 

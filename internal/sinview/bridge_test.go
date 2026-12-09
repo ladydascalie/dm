@@ -103,10 +103,11 @@ func TestBoxArgs(t *testing.T) {
 // TestAskPayload pins the body dm ask open reads: a label per option.
 func TestAskPayload(t *testing.T) {
 	body, err := askPayload([]sin.Question{{
-		Question:    "Which base?",
-		Header:      "base",
-		Options:     []string{"main", "old"},
-		MultiSelect: true,
+		Question:           "Which base?",
+		Header:             "base",
+		Options:            []string{"main", "old"},
+		OptionDescriptions: []string{"the trunk", ""},
+		MultiSelect:        true,
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +118,8 @@ func TestAskPayload(t *testing.T) {
 			Header      string `json:"header"`
 			MultiSelect bool   `json:"multiSelect"`
 			Options     []struct {
-				Label string `json:"label"`
+				Label       string `json:"label"`
+				Description string `json:"description"`
 			} `json:"options"`
 		} `json:"questions"`
 	}
@@ -130,6 +132,11 @@ func TestAskPayload(t *testing.T) {
 	q := got.Questions[0]
 	if q.Question != "Which base?" || q.Header != "base" || !q.MultiSelect || len(q.Options) != 2 || q.Options[1].Label != "old" {
 		t.Fatalf("payload question is %+v", q)
+	}
+	// The description travels beside its label, and a label without one sends
+	// nothing: dm renders what it is given.
+	if q.Options[0].Description != "the trunk" || q.Options[1].Description != "" {
+		t.Fatalf("payload options are %+v", q.Options)
 	}
 }
 

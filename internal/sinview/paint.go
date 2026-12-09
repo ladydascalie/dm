@@ -410,6 +410,47 @@ func (m *model) transcript(width int) [][]segment.Seg {
 	return m.cache
 }
 
+// gateLine renders one gate record as the transcript's one dim line: the answer
+// the operator gave, and the size a Continue bought. The record keeps the
+// question, so the size is read from there rather than repeated in a field.
+func gateLine(r sin.Record) string {
+	line := "⤷ gate: " + r.Note
+	if !strings.HasPrefix(r.Note, "continue") {
+		return line
+	}
+	if bought, ok := gateBlock(r.Prompt); ok {
+		line += ", " + bought
+	}
+	return line
+}
+
+// gateBlock reads how much more a Continue bought from the question the record
+// kept: "Continue for 24 more" at the round boundary, and the same shape in
+// tokens at the cap. A question this gate no longer asks gives no size, and the
+// line still reads on its own.
+func gateBlock(question string) (string, bool) {
+	const marker = "Continue for "
+	i := strings.Index(question, marker)
+	if i < 0 {
+		return "", false
+	}
+	rest := question[i+len(marker):]
+	j := 0
+	for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+		j++
+	}
+	if j == 0 {
+		return "", false
+	}
+	// The two boundaries spend different things: a round is a turn, and a cap
+	// is a bill.
+	unit := "rounds"
+	if strings.Contains(question, "tokens") {
+		unit = "tokens"
+	}
+	return rest[:j] + " more " + unit, true
+}
+
 // buildRows renders one conversation at width. The caller hands in the snapshot
 // it read from the log, so the rows and the bill come from one read.
 func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
@@ -475,6 +516,10 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 		switch r.Kind {
 		case "compact":
 			line(fmt.Sprintf("⟲ folded %s messages into a summary (%s)", r.Note, sizeBytes(len(r.Body))), th.Palette.RailDim)
+		case "gate":
+			// The boundary is one dim line, so a replay shows why the turn ran
+			// on or stopped.
+			line(gateLine(r), th.Palette.RailDim)
 		case "think":
 			if !m.showThink {
 				continue

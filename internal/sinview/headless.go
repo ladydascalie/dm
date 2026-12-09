@@ -45,6 +45,11 @@ func runHeadless(ctx context.Context, o Options, id string) int {
 	if refuseConfig(o.ErrOut, cfgErr) {
 		return 1
 	}
+	// The flag sets this run's allowance, so the report names the number the
+	// loop would use, never the file's for a run that overrode it.
+	if o.Rounds > 0 {
+		cfg.Rounds = o.Rounds
+	}
 	if cfg.State == "" {
 		fmt.Fprintf(o.ErrOut, "sin: no session directory: %v\n", cfgErr)
 		return 1
@@ -106,7 +111,7 @@ func runOneShot(ctx context.Context, o Options, cfg sin.Config, cfgErr error, id
 	}
 	defer func() { _ = log.Close() }()
 
-	a := openOneShot(cfg, log, o.Out, o.ErrOut)
+	a := openOneShot(cfg, log, o)
 	// A one-shot has no pane to carry its status, so the box is the only way a
 	// fleet learns it finished. The status frame goes nowhere: the pipe holds
 	// the answer.
@@ -123,16 +128,14 @@ func runOneShot(ctx context.Context, o Options, cfg sin.Config, cfgErr error, id
 
 // openOneShot builds the loop the pipe reads: the same prompts and tools as the
 // view, with the answer written as it arrives and the steps on stderr.
-func openOneShot(cfg sin.Config, log *sin.Session, out, errOut io.Writer) *sin.Agent {
+func openOneShot(cfg sin.Config, log *sin.Session, o Options) *sin.Agent {
 	prompts := sin.LoadPrompts(sin.DefaultPromptPaths(cfg))
-	a := sin.NewAgent(cfg, log, sin.Options{
-		Runner:  newRunner(cfg, log),
-		Hooks:   newHooks(io.Discard, nil),
-		Asker:   newAsker(cfg),
-		Prompts: &prompts,
-	})
-	a.Stream = func(s string) { fmt.Fprint(out, s) }
-	a.Steps = stepPrinter(errOut)
+	opt := agentOptions(cfg, o, &prompts)
+	opt.Runner = newRunner(cfg, log)
+	opt.Hooks = newHooks(io.Discard, nil)
+	a := sin.NewAgent(cfg, log, opt)
+	a.Stream = func(s string) { fmt.Fprint(o.Out, s) }
+	a.Steps = stepPrinter(o.ErrOut)
 	return a
 }
 
