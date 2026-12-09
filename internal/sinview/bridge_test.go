@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -256,5 +257,215 @@ func TestShellQuoteAndWaitFile(t *testing.T) {
 	stop()
 	if err := waitFile(dead, filepath.Join(dir, "never")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a cancelled wait returned %v", err)
+	}
+}
+
+// gateScript is a fake dm that answers an ask and records every msg post, one
+// argv file per argument, so a test reads the exact line and body it was given.
+const gateScript = `
+case "$1 $2" in
+  "ask open")
+    cat > "$DM_TEST_DIR/open.json"
+    echo a12
+    ;;
+  "ask await")
+    echo '{"answer":{"items":[{"questionIndex":0,"optionIndexes":[0]}]}}'
+    ;;
+  "msg post")
+    n=0
+    if [ -f "$DM_TEST_DIR/posts" ]; then n=$(cat "$DM_TEST_DIR/posts"); fi
+    n=$((n+1))
+    echo "$n" > "$DM_TEST_DIR/posts"
+    i=0
+    for a in "$@"; do
+      printf '%s' "$a" > "$DM_TEST_DIR/post.$n.$i"
+      i=$((i+1))
+    done
+    ;;
+esac
+`
+
+// postsOf reads the argv of every msg post the fake dm saw, oldest first.
+func postsOf(t *testing.T, dir string) [][]string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "posts"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatalf("post count %q: %v", b, err)
+	}
+	out := make([][]string, 0, n)
+	for p := 1; p <= n; p++ {
+		var argv []string
+		for i := 0; ; i++ {
+			b, err := os.ReadFile(filepath.Join(dir, "post."+strconv.Itoa(p)+"."+strconv.Itoa(i)))
+			if errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			argv = append(argv, string(b))
+		}
+		if len(argv) == 0 {
+			t.Fatalf("post %d recorded no argv", p)
+		}
+		out = append(out, argv)
+	}
+	return out
+}
+
+// flagArg is the value beside a flag in one recorded argv.
+func flagArg(t *testing.T, argv []string, flag string) string {
+	t.Helper()
+	for i, a := range argv {
+		if a == flag && i+1 < len(argv) {
+			return argv[i+1]
+		}
+	}
+	t.Fatalf("argv %q carries no %s", argv, flag)
+	return ""
+}
+
+// gateRequest is one gate ask in the shape the loop sends it.
+func gateRequest() sin.AskRequest {
+	return sin.AskRequest{
+		Questions: []sin.Question{{
+			Header:   "turn gate",
+			Question: "The turn has run 96 rounds and spent $0.42. Continue for 96 more, or hand off?",
+			Options:  []string{"Continue", "Hand off"},
+		}},
+		Timeout:  time.Minute,
+		Gate:     true,
+		Boundary: sin.Boundary{Line: "continue after 96 rounds, $0.42 this turn", Rounds: 96, Allowance: 96, Cost: "$0.42"},
+	}
+}
+
+// TestGateAskPostsOneLineUnderTheLaneKey proves a gate ask posts exactly one
+// box line: under the lane's key when the pane carries the encounter and the
+// minion, naming the ask id and the numbers, with the pane and the numbers in
+// the body, one per line. The ask itself still opens and answers.
+func TestGateAskPostsOneLineUnderTheLaneKey(t *testing.T) {
+	dir := fakeDM(t, gateScript)
+	t.Setenv("DM_TEST_DIR", dir)
+	t.Setenv("DM_SESSION", "s1")
+	t.Setenv("DM_ENCOUNTER", "enc")
+	t.Setenv("DM_MINION", "w1")
+	t.Setenv("SIN_BOX", "")
+
+	a := dmAsker{session: "s1", pane: "p1"}
+	got, err := a.Ask(context.Background(), gateRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "Q: The turn has run 96 rounds and spent $0.42. Continue for 96 more, or hand off?\n  picked: Continue" {
+		t.Fatalf("the ask answered %q", got)
+	}
+
+	posts := postsOf(t, dir)
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want exactly one line for one gate", len(posts))
+	}
+	argv := posts[0]
+	if key := flagArg(t, argv, "--key"); key != "gate/enc/w1" {
+		t.Fatalf("key = %q, want the lane's gate key", key)
+	}
+	if state := flagArg(t, argv, "--state"); state != "blocked" {
+		t.Fatalf("state = %q, want blocked: the turn is waiting", state)
+	}
+	if msg := flagArg(t, argv, "--msg"); msg != "a12: continue after 96 rounds, $0.42 this turn" {
+		t.Fatalf("msg = %q", msg)
+	}
+	want := "pane: p1\nrounds: 96\nallowance: 96\ncost: $0.42"
+	if body := flagArg(t, argv, "--body"); body != want {
+		t.Fatalf("body = %q, want %q", body, want)
+	}
+}
+
+// TestGateAskFallsBackToTheSessionKey proves a gate outside a lane key posts
+// under the sin session's key, and that a gate with no known cost carries no
+// cost line.
+func TestGateAskFallsBackToTheSessionKey(t *testing.T) {
+	dir := fakeDM(t, gateScript)
+	t.Setenv("DM_TEST_DIR", dir)
+	t.Setenv("DM_SESSION", "s1")
+	t.Setenv("DM_ENCOUNTER", "")
+	t.Setenv("DM_MINION", "")
+	t.Setenv("SIN_BOX", "")
+
+	req := gateRequest()
+	req.Boundary = sin.Boundary{Line: "continue after 96 rounds", Rounds: 96, Allowance: 96}
+	if _, err := (dmAsker{session: "s1", pane: "p1"}).Ask(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+
+	posts := postsOf(t, dir)
+	if len(posts) != 1 {
+		t.Fatalf("posts = %d, want one", len(posts))
+	}
+	argv := posts[0]
+	if key := flagArg(t, argv, "--key"); key != "gate/s1" {
+		t.Fatalf("key = %q, want the session's gate key", key)
+	}
+	if msg := flagArg(t, argv, "--msg"); msg != "a12: continue after 96 rounds" {
+		t.Fatalf("msg = %q, want no cost", msg)
+	}
+	if body := flagArg(t, argv, "--body"); body != "pane: p1\nrounds: 96\nallowance: 96" {
+		t.Fatalf("body = %q, want no cost line", body)
+	}
+}
+
+// TestAskToolPostsNothingOnTheGateKey proves the model's door is untouched: a
+// request that is not a gate posts no gate line, whatever the pane carries.
+func TestAskToolPostsNothingOnTheGateKey(t *testing.T) {
+	dir := fakeDM(t, gateScript)
+	t.Setenv("DM_TEST_DIR", dir)
+	t.Setenv("DM_SESSION", "s1")
+	t.Setenv("DM_ENCOUNTER", "enc")
+	t.Setenv("DM_MINION", "w1")
+	t.Setenv("SIN_BOX", "")
+
+	req := gateRequest()
+	req.Gate, req.Boundary = false, sin.Boundary{}
+	if _, err := (dmAsker{session: "s1", pane: "p1"}).Ask(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if posts := postsOf(t, dir); len(posts) != 0 {
+		t.Fatalf("a model ask posted %d gate lines", len(posts))
+	}
+}
+
+// TestGatePostFailureLeavesTheAskOpen proves a box that is down changes
+// nothing: the ask is open, it still answers, and the failure is not the ask's.
+func TestGatePostFailureLeavesTheAskOpen(t *testing.T) {
+	dir := fakeDM(t, `
+case "$1 $2" in
+  "ask open")
+    echo a12
+    ;;
+  "ask await")
+    echo '{"answer":{"items":[{"questionIndex":0,"optionIndexes":[1]}]}}'
+    ;;
+  "msg post")
+    echo "box is down" >&2
+    exit 1
+    ;;
+esac
+`)
+	t.Setenv("DM_TEST_DIR", dir)
+	t.Setenv("DM_SESSION", "s1")
+	t.Setenv("SIN_BOX", "")
+
+	got, err := (dmAsker{session: "s1", pane: "p1"}).Ask(context.Background(), gateRequest())
+	if err != nil {
+		t.Fatalf("a dead box failed the ask: %v", err)
+	}
+	if !strings.Contains(got, "picked: Hand off") {
+		t.Fatalf("the ask answered %q", got)
 	}
 }
