@@ -148,7 +148,7 @@ func testAgent(t *testing.T, url string) *Agent {
 	// The prompt set and the environment are pinned, so the turn reads nothing
 	// from the machine it runs on.
 	prompts := Prompts{System: "test system prompt", Fold: "test fold prompt"}
-	cfg := Config{Key: "k", Model: "test/model", Workspace: root, TurnLimit: DefaultTurnLimit}
+	cfg := Config{Key: "k", Model: "test/model", Workspace: root}
 	a := NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }})
 	a.client.URL = url
 	return a
@@ -311,35 +311,50 @@ func TestLoadConfigReadsTurnLimit(t *testing.T) {
 	}
 }
 
-func TestLoadConfigDerivesTurnLimitFromBudget(t *testing.T) {
-	t.Setenv("OPENROUTER_API_KEY", "test-key")
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+// TestLoadConfigTurnLimitIsOptIn proves the cap derives from nothing: the
+// default budget, a set budget and a set allowance all leave it off, and only
+// the file or SIN_TURN_LIMIT turns it on.
+func TestLoadConfigTurnLimitIsOptIn(t *testing.T) {
+	seamHome(t, "")
 	cfg, err := LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := cfg.Rounds * cfg.Budget; cfg.TurnLimit != want {
-		t.Fatalf("TurnLimit = %d, want %d: Rounds * Budget", cfg.TurnLimit, want)
+	if cfg.TurnLimit != 0 {
+		t.Fatalf("TurnLimit = %d, want 0: the defaults derive no cap", cfg.TurnLimit)
 	}
 
-	// The cap follows the budget, because a round re-sends the folded prompt.
-	t.Setenv("SIN_BUDGET", "1000")
-	if cfg, err = LoadConfig(); err != nil {
+	// A budget and an allowance move, and neither derives a cap.
+	seamHome(t, "budget 1000\nrounds 40\n")
+	cfg, err = LoadConfig()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if want := cfg.Rounds * 1000; cfg.TurnLimit != want {
-		t.Fatalf("TurnLimit = %d, want %d after SIN_BUDGET", cfg.TurnLimit, want)
+	if cfg.Budget != 1000 || cfg.Rounds != 40 {
+		t.Fatalf("Budget, Rounds = %d, %d, want the file's 1000 and 40", cfg.Budget, cfg.Rounds)
+	}
+	if cfg.TurnLimit != 0 {
+		t.Fatalf("TurnLimit = %d, want 0 with a budget and an allowance set", cfg.TurnLimit)
 	}
 
-	// A budget of zero switches the fold off, so there is no size to derive
-	// from and the fallback guards the turn.
-	t.Setenv("SIN_BUDGET", "0")
-	if cfg, err = LoadConfig(); err != nil {
+	t.Setenv("SIN_BUDGET", "2000")
+	t.Setenv("SIN_ROUNDS", "6")
+	cfg, err = LoadConfig()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.TurnLimit != DefaultTurnLimit {
-		t.Fatalf("TurnLimit = %d, want %d with no fold", cfg.TurnLimit, DefaultTurnLimit)
+	if cfg.TurnLimit != 0 {
+		t.Fatalf("TurnLimit = %d, want 0 after SIN_BUDGET and SIN_ROUNDS", cfg.TurnLimit)
+	}
+
+	// SIN_TURN_LIMIT is the switch.
+	t.Setenv("SIN_TURN_LIMIT", "4000")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TurnLimit != 4000 {
+		t.Fatalf("TurnLimit = %d, want the environment's 4000", cfg.TurnLimit)
 	}
 }
 

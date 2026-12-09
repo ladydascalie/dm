@@ -101,9 +101,6 @@ func gateAgent(t *testing.T, url string, cfg Config, o Options) *Agent {
 	if cfg.Workspace == "" {
 		cfg.Workspace = t.TempDir()
 	}
-	if cfg.TurnLimit == 0 {
-		cfg.TurnLimit = DefaultTurnLimit
-	}
 	prompts := Prompts{System: "test system prompt", Fold: "test fold prompt"}
 	o.Prompts = &prompts
 	if o.Env == nil {
@@ -364,45 +361,66 @@ func TestGateWithoutAnAskerTruncatesTheTurn(t *testing.T) {
 	}
 }
 
-// TestGateAtTheTokenCap proves the cap asks the same question and that a
-// Continue doubles it for the rest of the turn.
+// TestGateAtTheTokenCap proves the cap is opt-in and asks once: a turn with no
+// cap never asks a token question however much it spends, and a turn with a
+// small explicit cap asks exactly one, whose Continue doubles it for the rest
+// of the turn.
 func TestGateAtTheTokenCap(t *testing.T) {
-	srv := newAnswerServer(t,
-		streamCall("bogus", 600, 500), // 1100 tokens, past a 1000 cap
-		streamText("all done", 400, 300),
-	)
-	ask := &stubAsker{answers: []string{answerContinue}}
-	a := gateAgent(t, srv.URL, Config{}, Options{Rounds: 24, Asker: ask})
-	a.limit = 1000
-	var steps []Turn
-	a.Steps = func(s Turn) { steps = append(steps, s) }
+	tests := []struct {
+		name    string
+		limit   int
+		wantAsk int
+	}{
+		// 1100 tokens, past nothing: no cap is set, so no question.
+		{"no cap", 0, 0},
+		// 1100 tokens, past a 1000 cap: one question, then 1100 + 700 of 2000.
+		{"small cap", 1000, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newAnswerServer(t,
+				streamCall("bogus", 600, 500),
+				streamText("all done", 400, 300),
+			)
+			ask := &stubAsker{answers: []string{answerContinue}}
+			a := gateAgent(t, srv.URL, Config{TurnLimit: tc.limit}, Options{Rounds: 24, Asker: ask})
+			var steps []Turn
+			a.Steps = func(s Turn) { steps = append(steps, s) }
 
-	if err := a.Turn(context.Background(), "go"); err != nil {
-		t.Fatal(err)
-	}
-	if ask.calls != 1 {
-		t.Fatalf("asks = %d, want one at the cap", ask.calls)
-	}
-	first := ask.requests[0].Questions[0]
-	if first.Header != "turn gate" || len(first.Options) != 2 || first.Options[0] != "Continue" {
-		t.Fatalf("cap question = %+v", first)
-	}
-	if !strings.Contains(first.Question, "1000") || !strings.Contains(first.Question, "1100") {
-		t.Fatalf("question = %q, want the spend and the cap", first.Question)
-	}
-	if !strings.Contains(first.OptionDescriptions[0], "2000") {
-		t.Fatalf("description = %q, want the doubled cap", first.OptionDescriptions[0])
-	}
+			if err := a.Turn(context.Background(), "go"); err != nil {
+				t.Fatal(err)
+			}
+			if ask.calls != tc.wantAsk {
+				t.Fatalf("asks = %d, want %d", ask.calls, tc.wantAsk)
+			}
+			if srv.count() != 2 {
+				t.Fatalf("requests = %d, want the tool call and the answer", srv.count())
+			}
+			recs := gates(a.log)
+			if tc.wantAsk == 0 {
+				if len(recs) != 0 {
+					t.Fatalf("gate records = %+v, want none: no cap, no question", recs)
+				}
+				return
+			}
 
-	// The doubled cap lets the rest of the turn through: 1100 + 700 of 2000.
-	if srv.count() != 2 {
-		t.Fatalf("requests = %d, want the second call under the doubled cap", srv.count())
-	}
-	if recs := gates(a.log); len(recs) != 1 || recs[0].Note != "continue" {
-		t.Fatalf("gate records = %+v", recs)
-	}
-	if !hasStep(steps, "continue") {
-		t.Fatalf("steps = %+v, want the gate step", steps)
+			first := ask.requests[0].Questions[0]
+			if first.Header != "turn gate" || len(first.Options) != 2 || first.Options[0] != "Continue" {
+				t.Fatalf("cap question = %+v", first)
+			}
+			if !strings.Contains(first.Question, "1000") || !strings.Contains(first.Question, "1100") {
+				t.Fatalf("question = %q, want the spend and the cap", first.Question)
+			}
+			if !strings.Contains(first.OptionDescriptions[0], "2000") {
+				t.Fatalf("description = %q, want the doubled cap", first.OptionDescriptions[0])
+			}
+			if len(recs) != 1 || recs[0].Note != "continue" {
+				t.Fatalf("gate records = %+v", recs)
+			}
+			if !hasStep(steps, "continue") {
+				t.Fatalf("steps = %+v, want the gate step", steps)
+			}
+		})
 	}
 }
 
