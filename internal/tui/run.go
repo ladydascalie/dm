@@ -95,8 +95,16 @@ func Run(ctx context.Context, in *os.File, out, errOut io.Writer, interval time.
 		defer func() { _ = LeaveMouse(out) }()
 	}
 
-	keys := make(chan []byte, 64)
-	go readKeys(in, keys)
+	reader := newKeyReader(in)
+	if err := reader.start(); err != nil {
+		fmt.Fprintf(errOut, "dm: %v\n", err)
+		return 2
+	}
+	r.reader = reader
+	// The reader is stopped before the terminal goes to a program, because a
+	// read left parked on the tty would steal the program's keys. It is started
+	// again, on the same open fd, when the program gives the terminal back.
+	defer reader.stop()
 	// SIGWINCH re-reads the size; a stop signal ends the loop with the terminal
 	// restored, which an unhandled signal would not.
 	stop := make(chan os.Signal, 1)
@@ -115,7 +123,7 @@ func Run(ctx context.Context, in *os.File, out, errOut io.Writer, interval time.
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	return r.loop(keys, stop, ticker)
+	return r.loop(stop, ticker)
 }
 
 // liveRun is the state one live loop carries between frames: the terminal it
@@ -128,6 +136,7 @@ type liveRun struct {
 	view    Live
 	answers chan any
 	term    *Terminal
+	reader  *keyReader
 	// mouse says the view asked for the terminal's button reports, so the loop
 	// must stop them before a program takes the screen and start them again
 	// after it gives the screen back.
@@ -141,7 +150,7 @@ type liveRun struct {
 func (r *liveRun) paint() bool { return r.view.Paint(r.out) == nil }
 
 // loop reads keys, answers and ticks until the view quits or the terminal goes.
-func (r *liveRun) loop(keys <-chan []byte, stop <-chan os.Signal, ticker *time.Ticker) int {
+func (r *liveRun) loop(stop <-chan os.Signal, ticker *time.Ticker) int {
 	var pending []byte
 	for {
 		select {
@@ -151,7 +160,7 @@ func (r *liveRun) loop(keys <-chan []byte, stop <-chan os.Signal, ticker *time.T
 		case <-stop:
 			return 0
 
-		case chunk, ok := <-keys:
+		case chunk, ok := <-r.reader.keys:
 			if !ok {
 				return 0
 			}
@@ -175,6 +184,11 @@ func (r *liveRun) loop(keys <-chan []byte, stop <-chan os.Signal, ticker *time.T
 			if !r.paint() {
 				return 0
 			}
+
+		case <-r.reader.ended:
+			// The terminal went away under the reader, which ends the loop the
+			// way a closed stdin ended the program this loop replaced.
+			return 0
 
 		case msg := <-r.answers:
 			r.view.Apply(msg)
@@ -229,6 +243,10 @@ func (r *liveRun) exec(cmds []Cmd) {
 				_ = LeaveMouse(r.out)
 			}
 			_ = Leave(r.out)
+			// Stop the reader before the program runs: a read parked on the tty
+			// would take the keys the program is waiting for. The fd stays open
+			// and blocking, so the program's stdin is the terminal.
+			r.reader.stop()
 			_ = r.term.Close()
 			msg := runProcess(cmd.Exec, r.in, r.out, r.errOut)
 			term, err := OpenTerminal(r.in)
@@ -246,6 +264,12 @@ func (r *liveRun) exec(cmds []Cmd) {
 				return
 			}
 			r.resize()
+			// A fresh reader on the same fd: the stopped one closed its channel.
+			if err := r.reader.start(); err != nil {
+				r.failed = err
+				r.quit = true
+				return
+			}
 			r.view.Apply(msg)
 		}
 		if r.quit {
@@ -261,22 +285,6 @@ func liveExit(failed error, errOut io.Writer) int {
 	}
 	fmt.Fprintf(errOut, "dm: %v\n", failed)
 	return 2
-}
-
-// readKeys pumps stdin into keys. A read that fails closes the channel: a
-// closed stdin ends the view, as it ended the program this loop replaced.
-func readKeys(in *os.File, keys chan<- []byte) {
-	buf := make([]byte, 4096)
-	for {
-		n, err := in.Read(buf)
-		if n > 0 {
-			keys <- append([]byte(nil), buf[:n]...)
-		}
-		if err != nil {
-			close(keys)
-			return
-		}
-	}
 }
 
 // runProcess runs one program with the terminal in its hands: cooked, on the
