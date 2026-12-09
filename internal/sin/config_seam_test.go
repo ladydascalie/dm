@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// seamHome points the config at an empty temp home with a given config.json
+// seamHome points the config at an empty temp home with a given config.kdl
 // body. Every setting the two seams share is cleared, so each test sets only
 // what it means to prove.
 func seamHome(t *testing.T, file string) {
@@ -27,7 +27,7 @@ func seamHome(t *testing.T, file string) {
 		t.Fatal(err)
 	}
 	if file != "" {
-		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(file), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, configName), []byte(file), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -74,7 +74,7 @@ func TestLoadConfigSeamDefaults(t *testing.T) {
 // runtime and an explicit cap both survive, from the file and from the
 // environment.
 func TestLoadConfigSeamExplicitHonoursBoth(t *testing.T) {
-	seamHome(t, `{"runtime":"lua","turn_limit":5000,"budget":1000}`)
+	seamHome(t, "runtime \"lua\"\nturn-limit 5000\nbudget 1000\n")
 
 	cfg, err := LoadConfig()
 	if err != nil {
@@ -114,7 +114,7 @@ func TestLoadConfigSeamUnknownRuntimeRefuses(t *testing.T) {
 		t.Fatalf("err = %v, want the accepted set named", err)
 	}
 
-	seamHome(t, `{"runtime":"ruby","turn_limit":4000}`)
+	seamHome(t, "runtime \"ruby\"\nturn-limit 4000\n")
 	_, err = LoadConfig()
 	if err == nil || !strings.Contains(err.Error(), "python3, python, lua, node, deno, auto") {
 		t.Fatalf("err = %v, want the accepted set named", err)

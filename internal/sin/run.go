@@ -43,7 +43,7 @@ var interpreterArgs = map[string][]string{
 	"deno": {"run"},
 }
 
-// runtimeSet names everything config.json and SIN_RUNTIME accept.
+// runtimeSet names everything config.kdl and SIN_RUNTIME accept.
 const runtimeSet = "python3, python, lua, node, deno, auto"
 
 // addRun registers the batch door. Its description is the whole contract: the

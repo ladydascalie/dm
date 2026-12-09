@@ -29,7 +29,7 @@ func ReportConfig(w io.Writer, cfg Config) {
 	// the one the run tool calls, so this row cannot disagree with the door.
 	runtimeRow(w, cfg.Runtime)
 	fmt.Fprintf(w, "dir      %s\n", cfg.Dir)
-	presence(w, "config", filepath.Join(cfg.Dir, "config.json"))
+	presence(w, "config", filepath.Join(cfg.Dir, configName))
 	presence(w, "prompt", filepath.Join(cfg.Dir, "system.md"))
 	// The embedded and fold prompts are compiled in, so they are present in
 	// every build and have no path of their own to stat.

@@ -144,13 +144,13 @@ func TestLoadConfigRuntime(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(dir, "config.json")
+	file := filepath.Join(dir, configName)
 
 	if cfg, err := LoadConfig(); err != nil || cfg.Runtime != RuntimeAuto {
 		t.Fatalf("Runtime = %q, %v, want auto", cfg.Runtime, err)
 	}
 
-	if err := os.WriteFile(file, []byte(`{"runtime":"lua"}`), 0o644); err != nil {
+	if err := os.WriteFile(file, []byte("runtime \"lua\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if cfg, err := LoadConfig(); err != nil || cfg.Runtime != "lua" {
@@ -170,7 +170,7 @@ func TestLoadConfigRuntime(t *testing.T) {
 	}
 
 	t.Setenv("SIN_RUNTIME", "")
-	if err := os.WriteFile(file, []byte(`{"runtime":"ruby"}`), 0o644); err != nil {
+	if err := os.WriteFile(file, []byte("runtime \"ruby\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadConfig(); err == nil || !strings.Contains(err.Error(), "python3, python, lua, node, deno, auto") {
