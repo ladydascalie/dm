@@ -95,6 +95,76 @@ func TestStatsRender(t *testing.T) {
 	}
 }
 
+// failFixture is one session that hit the provider once and its own fold once.
+func failFixture(bodies ...string) []Record {
+	at := func(ms int) string {
+		return time.Date(2026, 12, 8, 22, 0, 0, ms*1000*1000, time.UTC).Format(time.RFC3339Nano)
+	}
+	recs := []Record{{Kind: "msg", TS: at(0), Msg: &Message{Role: "user", Content: "go"}}}
+	for i, body := range bodies {
+		source := "provider"
+		if strings.HasPrefix(body, "fold") {
+			source = "fold"
+		}
+		recs = append(recs, Record{Kind: "fail", TS: at(500 + i), Note: source, Body: body})
+	}
+	return recs
+}
+
+// TestStatsNamesFailures proves --stats names a failure without jq: the count,
+// the source and the text, on one line each.
+func TestStatsNamesFailures(t *testing.T) {
+	recs := failFixture(
+		"openrouter 500: upstream is busy\nafter a retry",
+		"fold: the model returned no summary",
+	)
+	st := BuildStats(recs)
+	if len(st.fails) != 2 {
+		t.Fatalf("fails = %+v, want the two records", st.fails)
+	}
+
+	var b bytes.Buffer
+	st.Render(&b, "t")
+	out := b.String()
+	for _, want := range []string{
+		"2 failures",
+		"provider",
+		"openrouter 500: upstream is busy after a retry",
+		"fold",
+		"fold: the model returned no summary",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("render misses %q:\n%s", want, out)
+		}
+	}
+	// The failure block is above the timetable, where the totals are.
+	if i, j := strings.Index(out, "2 failures"), strings.Index(out, "\ntimetable"); i < 0 || j < 0 || i > j {
+		t.Fatalf("the failure block is not above the timetable:\n%s", out)
+	}
+}
+
+// TestStatsKeepsTheLastThreeFailures bounds the block: a long session names the
+// count and the three most recent failures, never the whole history.
+func TestStatsKeepsTheLastThreeFailures(t *testing.T) {
+	var b bytes.Buffer
+	BuildStats(failFixture("boom 0", "boom 1", "boom 2", "boom 3", "boom 4")).Render(&b, "t")
+	out := b.String()
+
+	if !strings.Contains(out, "5 failures") {
+		t.Fatalf("render misses the count:\n%s", out)
+	}
+	for _, want := range []string{"boom 2", "boom 3", "boom 4"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("render misses the recent %q:\n%s", want, out)
+		}
+	}
+	for _, not := range []string{"boom 0", "boom 1"} {
+		if strings.Contains(out, not) {
+			t.Fatalf("render kept the old %q:\n%s", not, out)
+		}
+	}
+}
+
 func TestStatsHandlesAnEmptyLog(t *testing.T) {
 	st := BuildStats(nil)
 	var b bytes.Buffer

@@ -184,6 +184,13 @@ func (s *Session) cmd(cmdline, out string, took time.Duration) error {
 	return s.write(Record{Kind: "cmd", Note: cmdline, Body: out, Ms: took.Milliseconds()})
 }
 
+// Fail records one failure: the source that produced it and the full error
+// text. It is the one place a failure reaches the log, so a replay and the
+// timetable both name it without reading a console.
+func (s *Session) Fail(source, text string) error {
+	return s.write(Record{Kind: "fail", Note: source, Body: text})
+}
+
 func (s *Session) write(r Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
