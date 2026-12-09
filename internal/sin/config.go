@@ -32,6 +32,9 @@ type Config struct {
 	Budget int
 	// TurnLimit is the tokens one turn may spend. Zero disables the cap.
 	TurnLimit int
+	// Runtime names the interpreter the run tool drives. "auto" probes the
+	// PATH at call time; any other value must resolve at call time.
+	Runtime string
 }
 
 // fileSettings is what ~/.config/sin/config.json may set. Env wins over it, so
@@ -40,6 +43,7 @@ type fileSettings struct {
 	Model     string `json:"model"`
 	Budget    *int   `json:"budget"`
 	TurnLimit *int   `json:"turn_limit"`
+	Runtime   string `json:"runtime"`
 }
 
 // LoadConfig resolves the config: the file, then the environment, then the
@@ -52,6 +56,7 @@ func LoadConfig() (Config, error) {
 		State:     filepath.Join(stateHome(), "sin"),
 		Budget:    32000,
 		TurnLimit: DefaultTurnLimit,
+		Runtime:   RuntimeAuto,
 	}
 
 	fs, err := readSettings(dir)
@@ -67,6 +72,11 @@ func LoadConfig() (Config, error) {
 	if fs.TurnLimit != nil && *fs.TurnLimit >= 0 {
 		c.TurnLimit = *fs.TurnLimit
 	}
+	runtime, err := runtimeSetting(fs.Runtime, os.Getenv("SIN_RUNTIME"))
+	if err != nil {
+		return c, err
+	}
+	c.Runtime = runtime
 
 	if c.Model == "" {
 		c.Model = DefaultModel
