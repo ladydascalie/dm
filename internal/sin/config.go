@@ -19,7 +19,12 @@ const DefaultModel = "deepseek/deepseek-v4.1-flash-1017"
 // DefaultRounds is how many model rounds a turn may run before the gate asks
 // the operator whether to carry on. It is the fallback for a config that sets
 // no allowance.
-const DefaultRounds = 24
+//
+// The number is the point where the gate asks, not where a turn stops, so it
+// can afford to be generous: one long turn is often a whole task, and a
+// question at 24 rounds turns routine work into an interruption. Four times
+// that is the floor.
+const DefaultRounds = 96
 
 // Config is everything the core needs. Nothing here is a plugin point.
 type Config struct {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"dm/internal/sin"
 	"dm/internal/testutil"
 )
 
@@ -218,7 +219,8 @@ func TestSinConfigNamesTheAllowance(t *testing.T) {
 			t.Fatalf("dm sin --config: %v", err)
 		}
 	})
-	if want := "rounds   24"; !strings.Contains(out, want) {
+	// The default is the const's number, so the row cannot drift from it.
+	if want := fmt.Sprintf("rounds   %d", sin.DefaultRounds); !strings.Contains(out, want) {
 		t.Errorf("missing %q:\n%s", want, out)
 	}
 	capAt, roundsAt := strings.Index(out, "turn cap "), strings.Index(out, "rounds   ")
