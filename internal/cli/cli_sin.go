@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"dm/internal/sinview"
 )
@@ -22,8 +23,11 @@ func runSinVerb(root string, args []string) error {
 	code := sinview.Run(context.Background(), sinview.Options{
 		Once:    c.once,
 		Session: c.session,
-		Out:     os.Stdout,
-		ErrOut:  os.Stderr,
+		// The frame is static: no state behind it changes on a tick, so a short
+		// interval repaints for nothing.
+		Interval: time.Hour,
+		Out:      os.Stdout,
+		ErrOut:   os.Stderr,
 	})
 	if code != 0 {
 		return fmt.Errorf("sin: exited %d", code)

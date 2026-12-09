@@ -124,22 +124,33 @@ func (m model) body(l layout) [][]segment.Seg {
 	return out
 }
 
-// band draws the human turn as a filled band: a blank band row, the text on the
-// band, and a closing band row. All three are the content width, so the band is
-// one block of ground with the text inset two cells.
+// band draws the human turn as a filled band: a blank band row, the turn
+// wrapped to the inset width, and a closing band row. All of them are the
+// content width, so the band is one block of ground with the text inset two
+// cells. A body too short for the whole band keeps the text and drops the blank
+// rows, because the turn is the part that says anything.
 func (m model) band(l layout) [][]segment.Seg {
 	if l.bodyRows <= 0 {
 		return nil
 	}
-	height := min(3, l.bodyRows)
-	out := make([][]segment.Seg, height)
-	textRow := height / 2
-	for i := range out {
-		text := ""
-		if i == textRow {
-			text = "  " + humanTurn
-		}
-		out[i] = m.bandRow(text, l)
+	lines := wrapLine(humanTurn, max(l.width-4, 1))
+	height := min(len(lines)+2, l.bodyRows)
+	texts := min(len(lines), height)
+	blank := height - texts
+	top, bottom := 0, 0
+	if blank > 0 {
+		top = 1
+		bottom = blank - top
+	}
+	out := make([][]segment.Seg, 0, height)
+	for i := 0; i < top; i++ {
+		out = append(out, m.bandRow("", l))
+	}
+	for _, line := range lines[:texts] {
+		out = append(out, m.bandRow("  "+line, l))
+	}
+	for i := 0; i < bottom; i++ {
+		out = append(out, m.bandRow("", l))
 	}
 	return out
 }
@@ -258,32 +269,17 @@ func (m model) ruleRow(l layout) []segment.Seg {
 
 // promptRow is the prompt line: the rail glyph, one space, the line, and the
 // caret cell. The caret is a reverse-video cell, painted by fill because the
-// segment vocabulary has no reverse attribute.
+// segment vocabulary has no reverse attribute. The window and the caret column
+// are measured in cells, so a wide rune before the caret moves it two columns.
 func (m model) promptRow(l layout) rowRun {
 	room := max(l.width-2, 0)
-	start, end := 0, 0
-	if room > 0 {
-		if m.caret >= room {
-			start = m.caret - room + 1
-		}
-		if start > m.caret {
-			start = m.caret
-		}
-		end = min(len(m.prompt), start+room)
+	if room == 0 {
+		// Two cells hold the rail and its space and nothing else, and one cell
+		// holds neither: the row is ground alone.
+		return rowRun{segs: m.row(l, []segment.Seg{ground(l.width)}), caret: -1}
 	}
-	before := ""
-	if room > 0 && m.caret > start {
-		before = string(m.prompt[start:min(m.caret, end)])
-	}
-	caretCh := " "
-	if room > 0 && m.caret < end {
-		caretCh = string(m.prompt[m.caret])
-	}
-	after := ""
-	if room > 0 && m.caret+1 < end {
-		after = string(m.prompt[m.caret+1 : end])
-	}
-	shown := cells.Cells(before) + cells.Cells(caretCh) + cells.Cells(after)
+	before, caretCh, after, caretOffset := promptWindow(m.prompt, m.caret, room)
+	shown := caretOffset + cells.Cells(caretCh) + cells.Cells(after)
 	pad := strings.Repeat(" ", max(room-shown, 0))
 
 	plain := segment.Seg{FG: th.Palette.RailText, BG: th.Palette.RailBG}
@@ -304,11 +300,9 @@ func (m model) promptRow(l layout) rowRun {
 		pre.Text = before
 		runs = append(runs, pre)
 	}
-	if room > 0 {
-		caretSeg := plain
-		caretSeg.Text = caretCh
-		runs = append(runs, caretSeg)
-	}
+	caretSeg := plain
+	caretSeg.Text = caretCh
+	runs = append(runs, caretSeg)
 	if after != "" {
 		post := plain
 		post.Text = after
@@ -322,8 +316,37 @@ func (m model) promptRow(l layout) rowRun {
 	if l.margin > 0 {
 		runs = append(runs, m.marginSeg())
 	}
-	caretCol := l.margin + 2 + (m.caret - start)
+	caretCol := l.margin + 2 + caretOffset
 	return rowRun{segs: runs, caret: caretCol}
+}
+
+// promptWindow is the line as the room sees it: the text before the caret that
+// fits, the cluster under the caret, the text after it, and the caret's column
+// inside the room. The caret is always inside the window, so a wide rune before
+// it never pushes the caret off the row.
+func promptWindow(prompt []rune, caret, room int) (before, caretCh, after string, caretOffset int) {
+	caret = min(max(caret, 0), len(prompt))
+	caretCh = " "
+	if caret < len(prompt) {
+		caretCh = string(prompt[caret])
+	}
+	if cells.Cells(caretCh) > room {
+		// A cluster wider than the room cannot sit in it; the caret still marks
+		// the spot.
+		caretCh = " "
+	}
+	head := string(prompt[:caret])
+	tail := ""
+	if caret < len(prompt) {
+		tail = string(prompt[caret+1:])
+	}
+	caretCells := cells.Cells(caretCh)
+	headCells := cells.Cells(head)
+	start := max(headCells+caretCells-room, 0)
+	before = cells.ClipTail(head, headCells-start)
+	caretOffset = cells.Cells(before)
+	after = cells.Clip(tail, max(room-caretOffset-caretCells, 0))
+	return before, caretCh, after, caretOffset
 }
 
 // footerRow is the key hint bar with the bill pinned right.
@@ -349,11 +372,16 @@ func (m model) footerRow(l layout) []segment.Seg {
 
 // groundRow is an empty row on the rail ground.
 func (m model) groundRow() []segment.Seg {
-	return []segment.Seg{{
-		Text: strings.Repeat(" ", max(m.cols, 0)),
+	return []segment.Seg{ground(m.cols)}
+}
+
+// ground is n cells of the rail ground.
+func ground(n int) segment.Seg {
+	return segment.Seg{
+		Text: strings.Repeat(" ", max(n, 0)),
 		FG:   th.Palette.RailBG,
 		BG:   th.Palette.RailBG,
-	}}
+	}
 }
 
 // marginSeg is the one-cell ground margin beside the content.
@@ -394,6 +422,39 @@ func spread(left, right []segment.Seg, width int) []segment.Seg {
 		})
 	}
 	return append(out, right...)
+}
+
+// wrapLine breaks text into rows of at most width cells, at its spaces. A word
+// wider than the row hard-breaks at the width, because the band has no room to
+// elide and a long address must still be readable. Cutting walks grapheme
+// clusters, so a wide rune counts its cells and is never split.
+func wrapLine(text string, width int) []string {
+	if width < 1 || cells.Cells(text) <= width {
+		return []string{text}
+	}
+	var rows []string
+	for cells.Cells(text) > width {
+		cut := len(cells.Clip(text, width))
+		if j := strings.LastIndex(text[:cut], " "); j > 0 {
+			rows = append(rows, text[:j])
+			text = strings.TrimLeft(text[j:], " ")
+			continue
+		}
+		if cut == 0 { // one cluster wider than the whole row
+			first, _ := cells.FirstCluster(text)
+			cut = len(first)
+		}
+		rows = append(rows, text[:cut])
+		text = text[cut:]
+	}
+	if text != "" {
+		rows = append(rows, text)
+	}
+	// A wrapped row never ends in spaces: the break consumed them.
+	for i := range rows {
+		rows[i] = strings.TrimRight(rows[i], " ")
+	}
+	return rows
 }
 
 // padTo clips text to width cells and pads it with spaces to exactly width.

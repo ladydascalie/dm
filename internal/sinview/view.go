@@ -4,7 +4,10 @@ package sinview
 // hardcoded turn it draws. Nothing here touches a terminal, so a test can build
 // a model at any size and read its rows.
 
-import "dm/internal/tui"
+import (
+	"dm/internal/cells"
+	"dm/internal/tui"
+)
 
 // The frame's content is hardcoded: this view proves the shape, not a session
 // read. The bill and the tool name follow sin's own vocabulary.
@@ -83,7 +86,7 @@ func (m model) key(k tui.Key) (model, action) {
 		}
 	default:
 		r, ok := printable(k.Name)
-		if !ok || len(m.prompt) >= m.promptLimit() {
+		if !ok || cells.Cells(string(m.prompt))+cells.Cells(string(r)) > m.promptLimit() {
 			return m, actionNone
 		}
 		m.prompt = append(m.prompt, 0)
@@ -105,8 +108,9 @@ func printable(name string) (rune, bool) {
 	return r[0], true
 }
 
-// promptLimit caps the line at the cells the prompt row can show. A longer line
-// would scroll, and this shell has no scroll.
+// promptLimit caps the line at the cells the prompt row can show, so the caret
+// never scrolls off a line the operator typed. It counts cells: a wide rune
+// takes two of them.
 func (m model) promptLimit() int {
 	return max(m.cols-4, 1)
 }
