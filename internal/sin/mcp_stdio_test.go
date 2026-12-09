@@ -46,10 +46,15 @@ func mcpHelperMain() int {
 		fmt.Fprintln(os.Stderr, "helper: starting")
 		fmt.Fprintln(os.Stderr, "helper: ready")
 	case "env":
-		// The parent proves env and cwd reach the child through the dial.
+		// The parent proves env, an interpolated value and cwd reach the child
+		// through the dial.
 		wd, err := os.Getwd()
 		if err != nil || wd != os.Getenv("SIN_MCP_HELPER_CWD") {
 			fmt.Fprintf(os.Stderr, "cwd is %q, want %q\n", wd, os.Getenv("SIN_MCP_HELPER_CWD"))
+			return 1
+		}
+		if os.Getenv("SIN_MCP_HELPER_SECRET") != "from-env" {
+			fmt.Fprintf(os.Stderr, "secret is %q, want the interpolated value\n", os.Getenv("SIN_MCP_HELPER_SECRET"))
 			return 1
 		}
 	}
@@ -479,9 +484,12 @@ func TestMCPStdioEnvAndCwd(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	t.Setenv("SIN_MCP_TEST_SECRET", "from-env")
 	s := mcpHelperServer(t, "env")
 	s.Cwd = dir
 	s.Env["SIN_MCP_HELPER_CWD"] = dir
+	// A ${VAR} value is interpolated by the dial, not by the test.
+	s.Env["SIN_MCP_HELPER_SECRET"] = "${SIN_MCP_TEST_SECRET}"
 	client, err := DialMCPStdio(ctx, s)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -527,14 +535,10 @@ func TestMCPStdioLive(t *testing.T) {
 	if !ok {
 		t.Fatal("pi defines no grafana server")
 	}
-	resolved, err := resolveMCPValues(context.Background(), s, nil)
-	if err != nil {
-		t.Fatalf("interpolate: %v", err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	start := time.Now()
-	client, err := DialMCPStdio(ctx, resolved)
+	client, err := DialMCPStdio(ctx, s)
 	if err != nil {
 		t.Fatal(err)
 	}

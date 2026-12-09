@@ -33,6 +33,45 @@ type MCPResult struct {
 	IsError bool
 }
 
+// mcpToolsPage is the wire shape of one tools/list reply. Both transports
+// decode into it, so a tool fact is read in one place.
+type mcpToolsPage struct {
+	Tools []struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		InputSchema json.RawMessage `json:"inputSchema"`
+	} `json:"tools"`
+	NextCursor string `json:"nextCursor"`
+}
+
+// tools maps one page onto the client's tool type.
+func (p mcpToolsPage) tools() []MCPTool {
+	out := make([]MCPTool, 0, len(p.Tools))
+	for _, t := range p.Tools {
+		out = append(out, MCPTool{Name: t.Name, Description: t.Description, Schema: t.InputSchema})
+	}
+	return out
+}
+
+// mcpCallShape is the wire shape of one tools/call reply.
+type mcpCallShape struct {
+	Content []struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		MIMEType string `json:"mimeType"`
+	} `json:"content"`
+	IsError bool `json:"isError"`
+}
+
+// result maps one call reply onto the client's result type.
+func (r mcpCallShape) result() MCPResult {
+	out := MCPResult{IsError: r.IsError}
+	for _, item := range r.Content {
+		out.Content = append(out.Content, MCPContent{Type: item.Type, Text: item.Text, MIME: item.MIMEType})
+	}
+	return out
+}
+
 // MCPClient is one connection to one server. ListTools returns every tool the
 // server lists and follows paging itself. CallTool passes the arguments object
 // as given. Close releases the connection and every resource it started, so a

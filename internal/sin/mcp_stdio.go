@@ -112,6 +112,11 @@ func DialMCPStdio(ctx context.Context, s MCPServer) (MCPClient, error) {
 	if s.Command == "" {
 		return nil, fmt.Errorf("mcp: server %q has no command", s.Name)
 	}
+	resolved, err := resolveMCPValues(ctx, s, nil)
+	if err != nil {
+		return nil, err
+	}
+	s = resolved
 	timeout := s.Timeout
 	if timeout <= 0 {
 		timeout = mcpTimeout
@@ -179,14 +184,7 @@ func (c *mcpStdio) ListTools(ctx context.Context) ([]MCPTool, error) {
 	var out []MCPTool
 	cursor := ""
 	for {
-		var page struct {
-			Tools []struct {
-				Name        string          `json:"name"`
-				Description string          `json:"description"`
-				InputSchema json.RawMessage `json:"inputSchema"`
-			} `json:"tools"`
-			NextCursor string `json:"nextCursor"`
-		}
+		var page mcpToolsPage
 		params := map[string]any{}
 		if cursor != "" {
 			params["cursor"] = cursor
@@ -194,9 +192,7 @@ func (c *mcpStdio) ListTools(ctx context.Context) ([]MCPTool, error) {
 		if err := c.call(ctx, "tools/list", params, &page); err != nil {
 			return nil, err
 		}
-		for _, t := range page.Tools {
-			out = append(out, MCPTool{Name: t.Name, Description: t.Description, Schema: t.InputSchema})
-		}
+		out = append(out, page.tools()...)
 		if page.NextCursor == "" {
 			return out, nil
 		}
@@ -210,23 +206,12 @@ func (c *mcpStdio) CallTool(ctx context.Context, name string, args json.RawMessa
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
-	var res struct {
-		Content []struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			MIMEType string `json:"mimeType"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
-	}
+	var res mcpCallShape
 	params := map[string]any{"name": name, "arguments": args}
 	if err := c.call(ctx, "tools/call", params, &res); err != nil {
 		return MCPResult{}, err
 	}
-	out := MCPResult{IsError: res.IsError}
-	for _, item := range res.Content {
-		out.Content = append(out.Content, MCPContent{Type: item.Type, Text: item.Text, MIME: item.MIMEType})
-	}
-	return out, nil
+	return res.result(), nil
 }
 
 // Close closes stdin, then the process group. The first two steps are a
