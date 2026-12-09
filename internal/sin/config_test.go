@@ -1,6 +1,7 @@
 package sin
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -38,6 +39,7 @@ model "someone/else"
 
 budget 1500 // the fold size
 turn-limit "9000"
+rounds 6
 runtime "lua"
 `
 	fs, err := parseSettings(src)
@@ -53,6 +55,9 @@ runtime "lua"
 	if fs.TurnLimit == nil || *fs.TurnLimit != 9000 {
 		t.Fatalf("TurnLimit = %v", fs.TurnLimit)
 	}
+	if fs.Rounds == nil || *fs.Rounds != 6 {
+		t.Fatalf("Rounds = %v", fs.Rounds)
+	}
 	if fs.Runtime != "lua" {
 		t.Fatalf("Runtime = %q", fs.Runtime)
 	}
@@ -64,7 +69,7 @@ func TestParseSettingsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fs.Model != "" || fs.Budget != nil || fs.TurnLimit != nil || fs.Runtime != "" {
+	if fs.Model != "" || fs.Budget != nil || fs.TurnLimit != nil || fs.Rounds != nil || fs.Runtime != "" {
 		t.Fatalf("settings = %+v, want zero", fs)
 	}
 }
@@ -82,6 +87,9 @@ func TestParseSettingsRefuses(t *testing.T) {
 		{"fractional budget", "budget 1.5\n", `line 1: budget wants a non-negative integer, got "1.5"`},
 		{"negative budget", "budget -1\n", `line 1: budget wants a non-negative integer, got "-1"`},
 		{"negative turn limit", "turn-limit -5\n", `line 1: turn-limit wants a non-negative integer, got "-5"`},
+		{"zero rounds", "rounds 0\n", `line 1: rounds wants a whole number of rounds, at least 1, got "0"`},
+		{"negative rounds", "rounds -3\n", `line 1: rounds wants a whole number of rounds, at least 1, got "-3"`},
+		{"non-integer rounds", "rounds lots\n", `line 1: rounds wants a whole number of rounds, at least 1, got "lots"`},
 		{"stringless model", "model deepseek/x\n", `line 1: model wants a string, got "deepseek/x"`},
 		{"stringless runtime", "runtime lua\n", `line 1: runtime wants a string, got "lua"`},
 		{"two values", "budget 1000 2000\n", "line 1: budget takes one value"},
@@ -230,7 +238,7 @@ func TestLoadConfigEnvWins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := defaultTurnLimit(2000); cfg.TurnLimit != want {
+	if want := defaultTurnLimit(DefaultRounds, 2000); cfg.TurnLimit != want {
 		t.Fatalf("TurnLimit = %d, want %d: the cap follows the final budget", cfg.TurnLimit, want)
 	}
 }
@@ -247,5 +255,75 @@ func TestLoadConfigMalformedNamesThePath(t *testing.T) {
 	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sin", configName)
 	if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "line 2") {
 		t.Fatalf("err = %v, want %s and line 2", err, path)
+	}
+}
+
+// TestLoadConfigRounds pins the allowance's three seams: the default, the file,
+// and the environment over it. A count below one is refused at its own line,
+// because a turn that may not run cannot answer.
+func TestLoadConfigRounds(t *testing.T) {
+	seamHome(t, "")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Rounds != DefaultRounds {
+		t.Fatalf("Rounds = %d, want the default %d", cfg.Rounds, DefaultRounds)
+	}
+
+	seamHome(t, "rounds 3\n")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Rounds != 3 {
+		t.Fatalf("Rounds = %d, want the file's 3", cfg.Rounds)
+	}
+	// The derived cap follows the allowance: three rounds, three prompts of
+	// budget size.
+	if want := defaultTurnLimit(3, cfg.Budget); cfg.TurnLimit != want {
+		t.Fatalf("TurnLimit = %d, want %d: the cap follows the allowance", cfg.TurnLimit, want)
+	}
+
+	t.Setenv("SIN_ROUNDS", "6")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Rounds != 6 {
+		t.Fatalf("Rounds = %d, want the environment's 6", cfg.Rounds)
+	}
+}
+
+// TestLoadConfigRefusesZeroRounds proves a refused allowance names the file and
+// the line, and that the environment gets the same refusal with no file to
+// name.
+func TestLoadConfigRefusesZeroRounds(t *testing.T) {
+	seamHome(t, "budget 1000\nrounds 0\n")
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sin", configName)
+
+	cfg, err := LoadConfig()
+	if err == nil {
+		t.Fatal("a turn of no rounds was accepted")
+	}
+	var ce *ConfigError
+	if !errors.As(err, &ce) {
+		t.Fatalf("err = %v (%T), want a *ConfigError", err, err)
+	}
+	if ce.Path != path || ce.Line != 2 {
+		t.Fatalf("ConfigError = %+v, want %s line 2", ce, path)
+	}
+	if cfg != (Config{}) {
+		t.Fatalf("cfg = %+v, want the zero value", cfg)
+	}
+
+	seamHome(t, "")
+	t.Setenv("SIN_ROUNDS", "0")
+	_, err = LoadConfig()
+	if err == nil || !strings.Contains(err.Error(), "SIN_ROUNDS") || !strings.Contains(err.Error(), "at least 1") {
+		t.Fatalf("err = %v, want SIN_ROUNDS refused", err)
+	}
+	if errors.As(err, &ce) && (ce.Path != "" || ce.Line != 0) {
+		t.Fatalf("ConfigError = %+v, want no file and no line for the environment", ce)
 	}
 }

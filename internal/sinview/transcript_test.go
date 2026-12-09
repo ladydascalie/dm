@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"dm/internal/cells"
 	"dm/internal/segment"
 	"dm/internal/sin"
 	"dm/internal/tui"
@@ -291,5 +292,82 @@ func TestSettledTurnDropsTheStaleTail(t *testing.T) {
 	}
 	if view := m.view(); strings.Count(view, "already written to the log") > 0 {
 		t.Fatalf("the stale tail is still painted:\n%s", view)
+	}
+}
+
+// TestGatePaintsAsOneDimLine pins the gate record's row: one line in the rail
+// dim, naming the answer and the block a Continue bought, and inside the
+// content width like every other row.
+func TestGatePaintsAsOneDimLine(t *testing.T) {
+	const question = "The turn has run 24 rounds. Continue for 24 more, or hand off?"
+	m := modelFor(t, fakeLog(t, "main",
+		userRecord("go"),
+		assistantRecord("", call("c1", "Read", `{}`)),
+		toolResult("c1", "Read", "ok"),
+		sin.Record{Kind: "gate", Note: "continue", Prompt: question, Body: "picked: Continue"},
+		sin.Record{Kind: "gate", Note: "hand off", Prompt: "The turn has run 48 rounds. Continue for 48 more, or hand off?", Body: "picked: Hand off"},
+	), 72, 30)
+
+	view := m.view()
+	for _, want := range []string{"⤷ gate: continue, 24 more rounds", "⤷ gate: hand off"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("the transcript is missing %q:\n%s", want, view)
+		}
+	}
+
+	grid := testutilGrid(t, m)
+	if c := cellOfText(t, grid, "⤷"); !sameRGB(c.Style.Fg, th.Palette.RailDim) {
+		t.Fatalf("the gate line = %+v, want the rail dim", c)
+	}
+	// The line is one row, and its ink ends inside the content columns.
+	l := m.layoutOf()
+	y := rowFor(t, grid, "⤷ gate: continue")
+	if col := len([]rune(grid.Text(y)[:strings.Index(grid.Text(y), "⤷")])); col != l.margin {
+		t.Fatalf("the glyph starts at %d, want the margin %d", col, l.margin)
+	}
+	if ink := cells.Cells(strings.TrimRight(grid.Text(y), " ")); ink > l.margin+l.width {
+		t.Fatalf("the row inks %d cells, past the content width (%d + %d)", ink, l.margin, l.width)
+	}
+}
+
+// TestGateLineWrapsInsideTheContentWidth proves a narrow frame wraps the gate
+// line rather than overflowing: every row it renders is the content width.
+func TestGateLineWrapsInsideTheContentWidth(t *testing.T) {
+	const question = "The turn has run 24 rounds. Continue for 24 more, or hand off?"
+	line := gateLine(sin.Record{Kind: "gate", Note: "continue", Prompt: question})
+	if line != "⤷ gate: continue, 24 more rounds" {
+		t.Fatalf("gateLine = %q", line)
+	}
+
+	m := modelFor(t, fakeLog(t, "main", userRecord("go"),
+		sin.Record{Kind: "gate", Note: "continue", Prompt: question, Body: "picked: Continue"},
+	), 72, 30)
+	rows := m.textRows(line, 24, th.Palette.RailDim)
+	if len(rows) < 2 {
+		t.Fatalf("the line took %d rows at 24 columns, want a wrap", len(rows))
+	}
+	for i, row := range rows {
+		if got := cells.Cells(plainRow(row)); got != 24 {
+			t.Fatalf("row %d = %d cells, want the content width", i, got)
+		}
+	}
+}
+
+// TestGateBlockReadsTheBlockFromTheQuestion pins the two units a Continue buys:
+// rounds at the boundary, and tokens at the cap.
+func TestGateBlockReadsTheBlockFromTheQuestion(t *testing.T) {
+	cases := []struct {
+		question, want string
+		ok             bool
+	}{
+		{"The turn has run 24 rounds. Continue for 24 more, or hand off?", "24 more rounds", true},
+		{"The turn has spent 1100 tokens of its 1000. Continue for 1000 more, or hand off?", "1000 more tokens", true},
+		{"hand off?", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := gateBlock(tc.question)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("gateBlock(%q) = %q, %v, want %q, %v", tc.question, got, ok, tc.want, tc.ok)
+		}
 	}
 }

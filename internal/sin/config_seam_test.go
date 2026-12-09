@@ -21,6 +21,7 @@ func seamHome(t *testing.T, file string) {
 	t.Setenv("SIN_TURN_LIMIT", "")
 	t.Setenv("SIN_BUDGET", "")
 	t.Setenv("SIN_MODEL", "")
+	t.Setenv("SIN_ROUNDS", "")
 
 	dir := filepath.Join(cfgHome, "sin")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -46,8 +47,8 @@ func TestLoadConfigSeamDefaults(t *testing.T) {
 	if cfg.Runtime != RuntimeAuto {
 		t.Fatalf("Runtime = %q, want auto", cfg.Runtime)
 	}
-	if want := maxRounds * cfg.Budget; cfg.TurnLimit != want {
-		t.Fatalf("TurnLimit = %d, want %d: maxRounds * Budget", cfg.TurnLimit, want)
+	if want := cfg.Rounds * cfg.Budget; cfg.TurnLimit != want {
+		t.Fatalf("TurnLimit = %d, want %d: Rounds * Budget", cfg.TurnLimit, want)
 	}
 
 	// The probed runtime is the one auto resolves, not the host's first install.
@@ -62,7 +63,7 @@ func TestLoadConfigSeamDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := maxRounds * 1000; cfg.TurnLimit != want {
+	if want := cfg.Rounds * 1000; cfg.TurnLimit != want {
 		t.Fatalf("TurnLimit = %d, want %d after SIN_BUDGET", cfg.TurnLimit, want)
 	}
 	if cfg.Runtime != RuntimeAuto {

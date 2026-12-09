@@ -24,6 +24,14 @@ func ReportConfig(w io.Writer, cfg Config) {
 	} else {
 		fmt.Fprintf(w, "turn cap off\n")
 	}
+	// The allowance is the other half of a turn's limit: the gate asks when the
+	// cap or the round count is reached. A config built by hand may leave it
+	// zero, so the row names the allowance a turn would really get.
+	rounds := cfg.Rounds
+	if rounds < 1 {
+		rounds = DefaultRounds
+	}
+	fmt.Fprintf(w, "%-8s %d rounds\n", "rounds", rounds)
 	// The runtime sits beside the settings it changes, and it is named after
 	// the turn cap because the cap is the other derived value. The resolver is
 	// the one the run tool calls, so this row cannot disagree with the door.

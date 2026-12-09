@@ -29,6 +29,7 @@ func sinWork(t *testing.T) (work, state string) {
 	// No key anywhere: the fallback to pi's auth store would read the real one.
 	t.Setenv("OPENROUTER_API_KEY", "")
 	t.Setenv("SIN_PROMPT", "")
+	t.Setenv("SIN_ROUNDS", "")
 	t.Setenv("SIN_BOX", "0")
 	// A pane exports its session; a headless report must not be retargeted by
 	// whatever ran the test.
@@ -180,5 +181,57 @@ func TestSinConfigAfterInstall(t *testing.T) {
 	})
 	if want := shippedRow; !strings.Contains(out, want) {
 		t.Errorf("missing %q:\n%s", want, out)
+	}
+}
+
+// TestSinRoundsFlag proves the flag parses into the field the view reads, and
+// that a count below one is refused at parse time: zero cannot mean "the config
+// decides", so the absent flag says that.
+func TestSinRoundsFlag(t *testing.T) {
+	c := newFlagsAt(t.TempDir(), "sin")
+	if err := c.parse([]string{"--rounds", "3"}); err != nil {
+		t.Fatalf("parse = %v", err)
+	}
+	if c.rounds != 3 {
+		t.Fatalf("rounds = %d, want 3", c.rounds)
+	}
+
+	for _, bad := range []string{"0", "-2", "lots"} {
+		var n int
+		err := (roundsValue{&n}).Set(bad)
+		if err == nil {
+			t.Fatalf("--rounds %s was accepted", bad)
+		}
+		if n != 0 {
+			t.Fatalf("--rounds %s set %d, want the flag left absent", bad, n)
+		}
+	}
+}
+
+// TestSinConfigNamesTheAllowance proves --config carries the rounds row after
+// the turn cap, and that the flag makes the row this run's number. The row is
+// the run's allowance, so the report and the loop cannot disagree.
+func TestSinConfigNamesTheAllowance(t *testing.T) {
+	sinWork(t)
+	out := testutil.CaptureStdout(t, func() {
+		if err := Run([]string{"sin", "--config"}); err != nil {
+			t.Fatalf("dm sin --config: %v", err)
+		}
+	})
+	if want := "rounds   24"; !strings.Contains(out, want) {
+		t.Errorf("missing %q:\n%s", want, out)
+	}
+	capAt, roundsAt := strings.Index(out, "turn cap "), strings.Index(out, "rounds   ")
+	if capAt < 0 || roundsAt < 0 || roundsAt < capAt {
+		t.Errorf("the rounds row is not after the turn cap:\n%s", out)
+	}
+
+	out = testutil.CaptureStdout(t, func() {
+		if err := Run([]string{"sin", "--config", "--rounds", "5"}); err != nil {
+			t.Fatalf("dm sin --config --rounds 5: %v", err)
+		}
+	})
+	if want := "rounds   5"; !strings.Contains(out, want) {
+		t.Errorf("--rounds 5 printed no such row, missing %q:\n%s", want, out)
 	}
 }

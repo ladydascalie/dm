@@ -278,7 +278,8 @@ type dmQuestion struct {
 }
 
 type dmOption struct {
-	Label string `json:"label"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
 }
 
 type dmAnswer struct {
@@ -303,8 +304,15 @@ func askPayload(questions []sin.Question) ([]byte, error) {
 	out := make([]dmQuestion, 0, len(questions))
 	for _, q := range questions {
 		dm := dmQuestion{Question: q.Question, Header: q.Header, MultiSelect: q.MultiSelect}
-		for _, label := range q.Options {
-			dm.Options = append(dm.Options, dmOption{Label: label})
+		for i, label := range q.Options {
+			opt := dmOption{Label: label}
+			// A description sits beside its label at the same index, so a
+			// choice can say what it buys without the label carrying the
+			// explanation.
+			if i < len(q.OptionDescriptions) {
+				opt.Description = q.OptionDescriptions[i]
+			}
+			dm.Options = append(dm.Options, opt)
 		}
 		out = append(out, dm)
 	}

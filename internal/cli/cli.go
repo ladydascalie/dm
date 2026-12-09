@@ -65,8 +65,9 @@ type cmdFlags struct {
 	stale        bool
 	once         bool
 	noWait       bool
-	// The sin headless switches: one turn, or one report.
+	// The sin switches: one turn, one report, or this run's allowance.
 	oneShot      string
+	rounds       int
 	promptReport bool
 	statsPrint   bool
 	configPrint  bool
@@ -440,12 +441,15 @@ func (c *cmdFlags) registerDev(name, desc string) bool {
 	return true
 }
 
-// registerSin binds the flags the sin verb carries: the one-shot turn and the
-// five reports, so a pipe or a script gets sin's doors without the screen.
+// registerSin binds the flags the sin verb carries: the one-shot turn, this
+// run's allowance and the five reports, so a pipe or a script gets sin's doors
+// without the screen.
 func (c *cmdFlags) registerSin(name, desc string) bool {
 	switch name {
 	case "p":
 		c.fs.StringVar(&c.oneShot, "p", "", desc)
+	case "rounds":
+		c.fs.Var(roundsValue{&c.rounds}, "rounds", desc)
 	case "prompt":
 		c.fs.BoolVar(&c.promptReport, "prompt", false, desc)
 	case "stats":
@@ -492,6 +496,30 @@ func (v countValue) Set(s string) error {
 	}
 	if n < 0 {
 		return errors.New("must not be negative")
+	}
+	*v.p = n
+	return nil
+}
+
+// roundsValue is the sin turn's allowance: a whole number of at least one. Zero
+// is refused at parse time, because a turn of no rounds cannot answer, and the
+// absent flag is how the config decides.
+type roundsValue struct{ p *int }
+
+func (v roundsValue) String() string {
+	if v.p == nil || *v.p == 0 {
+		return ""
+	}
+	return strconv.Itoa(*v.p)
+}
+
+func (v roundsValue) Set(s string) error {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return errors.New("must be a whole number")
+	}
+	if n < 1 {
+		return errors.New("must be at least 1")
 	}
 	*v.p = n
 	return nil
@@ -554,6 +582,7 @@ var withValue = map[string]bool{
 	"-addr": true, "--addr": true, "-token": true, "--token": true,
 	"-L": true, "--L": true, "-layout": true, "--layout": true,
 	"-p": true, "--p": true,
+	"-rounds": true, "--rounds": true,
 }
 
 // Run parses argv and runs one verb. The state root comes from

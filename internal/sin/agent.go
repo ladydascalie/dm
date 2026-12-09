@@ -28,9 +28,11 @@ type Agent struct {
 	tools   *registry
 	prompts Prompts
 	hooks   Hooks
+	asker   Asker
 	notes   []string
 	budget  int
 	limit   int
+	rounds  int
 }
 
 // Tool is one registered tool: its name, and whether it is a builtin or the
@@ -40,15 +42,13 @@ type Tool struct {
 	Origin string
 }
 
-// Turn is one thing the loop did: the line the operator sent, a tool call, or a
-// tool result.
+// Turn is one thing the loop did: the line the operator sent, a tool call, a
+// tool result, or the gate asking whether to carry on.
 type Turn struct {
-	Kind string // "user", "tool" or "result"
+	Kind string // "user", "tool", "result" or "gate"
 	Name string
 	Text string
 }
-
-const maxRounds = 24
 
 // The tool call id travels in the context, because a host keys an ask by the
 // call that produced it and a tool handler only sees its arguments.
@@ -74,6 +74,9 @@ type Options struct {
 	Runner Runner
 	Hooks  Hooks
 	Asker  Asker
+	// Rounds is the turn's allowance, for a caller that dispatches its own
+	// agents instead of inheriting the file's. Zero inherits the config.
+	Rounds int
 	// Prompts replaces the resolved prompt set, so a caller that already loaded
 	// it need not walk the filesystem twice.
 	Prompts *Prompts
@@ -105,13 +108,19 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		toolsDir = filepath.Join(cfg.State, "tools")
 	}
 
+	rounds := cfg.Rounds
+	if o.Rounds > 0 {
+		rounds = o.Rounds
+	}
 	a := &Agent{
 		client:  NewClient(cfg),
 		log:     log,
 		prompts: prompts,
 		hooks:   hooks,
+		asker:   o.Asker,
 		budget:  cfg.Budget,
 		limit:   cfg.TurnLimit,
+		rounds:  rounds,
 	}
 	a.tools = newRegistry(toolsConfig{
 		root:     cfg.Workspace,
@@ -190,13 +199,28 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 	// included: the sum is measured, never estimated.
 	start := len(a.log.Transcript())
 
-	for range maxRounds {
-		if spent := turnTokens(a.log.Transcript()[start:]); a.limit > 0 && spent > a.limit {
-			err := fmt.Errorf("turn ended at its cap: %d tokens spent, SIN_TURN_LIMIT is %d", spent, a.limit)
-			a.report(Turn{Kind: "result", Name: "limit", Text: err.Error()})
-			a.hooks.Status(StateError, err.Error())
-			a.hooks.Post(StateError, err.Error(), a.log.ID())
-			return err
+	// The allowance is a block, and a Continue extends it by the same block, so
+	// the operator's answer is about how much longer, never a fraction of it.
+	allowance := a.rounds
+	if allowance < 1 {
+		allowance = DefaultRounds
+	}
+	limit := a.limit
+	round := 0
+
+	for {
+		// The cap is asked, not obeyed: past the limit the operator decides
+		// whether the turn runs on, and a Continue doubles the cap.
+		if spent := turnTokens(a.log.Transcript()[start:]); limit > 0 && spent > limit {
+			end, err := a.askGate(ctx, capQuestion(spent, limit))
+			if err != nil {
+				return err
+			}
+			if end != gateCarry {
+				return a.closeTurn(ctx, round, end, fmt.Sprintf("the %d token cap was passed", limit))
+			}
+			limit *= 2
+			continue
 		}
 
 		msgs := a.prompts.Messages(a.log.contextMessages())
@@ -252,11 +276,162 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 			}
 			a.report(Turn{Kind: "result", Name: call.Function.Name, Text: result})
 		}
+
+		round++
+		if round < allowance {
+			continue
+		}
+		// The boundary: the allowance is spent and the model still wants tools.
+		// The turn asks before it gives up, and a Continue buys another block.
+		end, err := a.askGate(ctx, roundQuestion(round, allowance))
+		if err != nil {
+			return err
+		}
+		if end != gateCarry {
+			return a.closeTurn(ctx, round, end, "the round allowance was spent")
+		}
+		allowance += allowance
 	}
-	err := fmt.Errorf("stopped after %d rounds without an answer", maxRounds)
-	a.hooks.Status(StateError, err.Error())
-	a.hooks.Post(StateError, err.Error(), a.log.ID())
-	return err
+}
+
+// gateEnd is how the loop left a boundary. Only gateCarry runs on.
+type gateEnd int
+
+const (
+	// gateCarry is a Continue answer: the allowance grew, so the loop carries
+	// on.
+	gateCarry gateEnd = iota
+	// gateClose is a Hand off, an ask error or an ask timeout: the turn ends
+	// as done, after the handoff call.
+	gateClose
+	// gateTruncated is no asker at all: the handoff is the answer, and the
+	// turn must say it is not finished.
+	gateTruncated
+)
+
+// gateTimeout is how long the gate waits for the operator. A boundary is a
+// decision, not a prompt in a pipeline, so it waits minutes.
+const gateTimeout = 5 * time.Minute
+
+// roundQuestion is the gate at the round boundary: the allowance is spent.
+func roundQuestion(round, block int) Question {
+	return Question{
+		Header:   "turn gate",
+		Question: fmt.Sprintf("The turn has run %d rounds. Continue for %d more, or hand off?", round, block),
+		Options:  []string{"Continue", "Hand off"},
+		OptionDescriptions: []string{
+			fmt.Sprintf("run %d more rounds and carry on", block),
+			"stop here: the model says what is done, what is left and the next step",
+		},
+	}
+}
+
+// capQuestion is the gate at the token cap. It is the same two answers as the
+// round boundary, because the cap is the same decision about how much longer.
+func capQuestion(spent, limit int) Question {
+	return Question{
+		Header:   "turn gate",
+		Question: fmt.Sprintf("The turn has spent %d tokens of its %d. Continue for %d more, or hand off?", spent, limit, limit),
+		Options:  []string{"Continue", "Hand off"},
+		OptionDescriptions: []string{
+			fmt.Sprintf("double the cap to %d tokens for this turn", limit*2),
+			"stop here: the model says what is done, what is left and the next step",
+		},
+	}
+}
+
+// askGate puts one boundary to the operator and records the answer. It is the
+// only place the Asker is asked outside the ask tool. The question never enters
+// the model's messages: the turn asks the operator, not the conversation.
+func (a *Agent) askGate(ctx context.Context, q Question) (gateEnd, error) {
+	if a.asker == nil {
+		// No asker has no answer to log, but the boundary still happened.
+		if err := a.log.gate(q.Question, "no asker", ""); err != nil {
+			return gateClose, err
+		}
+		a.report(Turn{Kind: "gate", Name: "gate", Text: "no asker: the turn hands off"})
+		return gateTruncated, nil
+	}
+
+	// The operator's attention is the point, so say so on the status channel
+	// while the ask is open.
+	a.hooks.Status(StateBlocked, q.Question)
+	answer, err := a.asker.Ask(ctx, AskRequest{Questions: []Question{q}, Timeout: gateTimeout})
+	a.hooks.Status(StateWorking, "")
+
+	// Anything but an explicit Continue hands off. The safe direction when the
+	// answer is unreadable, late or absent is to stop, not to run unattended.
+	end, note := gateClose, "hand off"
+	if err != nil {
+		note = "hand off: " + err.Error()
+	} else if gateContinue(answer) {
+		end, note = gateCarry, "continue"
+	}
+	if werr := a.log.gate(q.Question, note, answer); werr != nil {
+		return end, werr
+	}
+	a.report(Turn{Kind: "gate", Name: "gate", Text: note})
+	return end, nil
+}
+
+// gateContinue is the only answer that extends the turn.
+func gateContinue(answer string) bool {
+	return strings.Contains(answer, "picked: Continue")
+}
+
+// handoffPrompt is the request-only instruction the last call sends. It is
+// never appended to the log, so the next turn does not read it as something the
+// operator said.
+const handoffPrompt = "The turn is being handed off. Say what is done, what is left, and the next concrete step. Answer in prose: this call has no tools."
+
+// handoff makes the last call of a gated turn: no tool declarations, one
+// instruction, and the answer in the log so the operator reads it.
+func (a *Agent) handoff(ctx context.Context) error {
+	msgs := append(a.prompts.Messages(a.log.contextMessages()),
+		Message{Role: "user", Content: handoffPrompt})
+	chars := requestChars(msgs, nil, len(a.prompts.System))
+	answer, usage, err := a.client.Chat(ctx, msgs, nil, StreamSink{Text: a.Stream, Think: a.Think})
+	if err != nil {
+		return fmt.Errorf("handoff: %w", err)
+	}
+	if answer.Reasoning != "" {
+		if err := a.log.think(answer.Reasoning); err != nil {
+			return err
+		}
+	}
+	if err := a.log.append(*answer); err != nil {
+		return err
+	}
+	if usage != nil {
+		// The handoff is a model call like any other, so the bill names it.
+		_ = a.log.noteUsage(usage, a.client.Model, chars)
+	}
+	a.report(Turn{Kind: "result", Name: "handoff", Text: answer.Content})
+	return nil
+}
+
+// closeTurn is how a gated turn ends: one last tool-less call writing the
+// handoff, then the operator's notice. A turn with no asker closes as
+// truncated, because its answer is a handoff and a script must be able to tell
+// that from a finished turn.
+func (a *Agent) closeTurn(ctx context.Context, round int, end gateEnd, why string) error {
+	if err := a.handoff(ctx); err != nil {
+		a.report(Turn{Kind: "result", Name: "handoff", Text: err.Error()})
+		a.hooks.Status(StateError, err.Error())
+		a.hooks.Post(StateError, err.Error(), a.log.ID())
+		return err
+	}
+	if end == gateTruncated {
+		err := fmt.Errorf("turn truncated at round %d after %s: no asker, so the answer is a handoff, not a finished turn", round, why)
+		a.report(Turn{Kind: "result", Name: "gate", Text: err.Error()})
+		a.hooks.Status(StateError, err.Error())
+		a.hooks.Post(StateError, err.Error(), a.log.ID())
+		return err
+	}
+	notice := fmt.Sprintf("turn closed at round %d", round)
+	a.report(Turn{Kind: "result", Name: "gate", Text: notice})
+	a.hooks.Status(StateDone, notice)
+	return nil
 }
 
 // Local runs a command the operator typed with the "!" prefix. It never reaches

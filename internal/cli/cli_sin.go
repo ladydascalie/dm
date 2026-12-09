@@ -24,6 +24,8 @@ func runSinVerb(root string, args []string) error {
 	code := sinview.Run(context.Background(), sinview.Options{
 		Once:    c.once,
 		Session: c.session,
+		// The flag sets this run's allowance; zero leaves the config to decide.
+		Rounds: c.rounds,
 		// An answer streams in between ticks, so the tick is short while a turn
 		// runs. An idle frame costs one repaint per tick with nothing changed.
 		Interval: 50 * time.Millisecond,
