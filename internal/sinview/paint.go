@@ -529,6 +529,10 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 			line("⋯ thinking", th.Palette.RailDim)
 			line(r.Body, th.Palette.RailDim)
 			space()
+		case "tool-load":
+			// A search declared this tool for the rest of the session, so a
+			// replay says why the surface grew.
+			line("⊕ loaded "+r.Note, th.Palette.RailDim)
 		case "cmd":
 			gap()
 			line("!"+r.Note, th.Palette.BarAccent)

@@ -28,7 +28,7 @@ type Headless struct {
 	Tools bool
 	// Skills is --skills: list discovery.
 	Skills bool
-	// MCP is --mcp: list pi's servers and sin's MCP selection.
+	// MCP is --mcp: list sin's MCP servers and declared tools.
 	MCP bool
 	// MCPCall is --mcp-call: one tool call through one server, no model.
 	MCPCall *MCPCall

@@ -99,7 +99,9 @@ func (r *registry) registerExternal(name, path string) (toolSpec, error) {
 	}
 
 	spec := toolSpec{
-		origin: filepath.Base(path),
+		origin:   filepath.Base(path),
+		exposure: ExposureDirect,
+		about:    desc.Description,
 		decl: ToolDecl{Type: "function", Function: FuncDecl{
 			Name:        name,
 			Description: desc.Description,

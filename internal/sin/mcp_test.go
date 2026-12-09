@@ -1,5 +1,9 @@
 package sin
 
+// sin's MCP file is one KDL document. These tests prove both transports, every
+// field, every refusal, the two interpolations, the redacted listing, and that
+// no definition is read out of pi's tree.
+
 import (
 	"bytes"
 	"context"
@@ -11,87 +15,89 @@ import (
 	"time"
 )
 
-// mcpHome points HOME and XDG_CONFIG_HOME at a temp dir and clears both MCP
-// overrides, so a test reads only the files it writes.
+// mcpHome points HOME and XDG_CONFIG_HOME at a temp dir and clears the MCP
+// override, so a test reads only the files it writes.
 func mcpHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	t.Setenv(MCPFileEnv, "")
 	t.Setenv(MCPConfigEnv, "")
 	return home
 }
 
-// writeMCPFileAt writes pi's server file under a temp home.
-func writeMCPFileAt(t *testing.T, home, body string) string {
+// mcpPath is sin's own MCP file under a temp home.
+func mcpPath(home string) string {
+	return filepath.Join(home, ".config", "sin", "mcp.kdl")
+}
+
+// writeMCPAt writes sin's MCP file under a temp home.
+func writeMCPAt(t *testing.T, home, body string) string {
 	t.Helper()
-	path := filepath.Join(home, ".pi", "agent", "mcp.json")
+	path := mcpPath(home)
+	writeMCPFileAt(t, path, body)
+	return path
+}
+
+// writeMCPFileAt writes one MCP document where a test names it.
+func writeMCPFileAt(t *testing.T, path, body string) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return path
 }
 
-// writeMCPSelectionAt writes sin's selection file under a temp home.
-func writeMCPSelectionAt(t *testing.T, home, body string) string {
-	t.Helper()
-	path := filepath.Join(home, ".config", "sin", "mcp.kdl")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
+// kdlQuote writes one value as a KDL string.
+func kdlQuote(v string) string {
+	return `"` + strings.ReplaceAll(strings.ReplaceAll(v, `\`, `\\`), `"`, `\"`) + `"`
 }
 
-// mcpFixture is a pi-shaped file: the fields sin uses, every field it does
-// not, and the two transports.
-const mcpFixture = `{
-  "mcpServers": {
-    "chrome-devtools": {
-      "command": "npx",
-      "args": ["-y", "chrome-devtools-mcp@1.10.1", "--isolated", "~/bin/chromium"],
-      "exposure": "codemode",
-      "protocol": "auto",
-      "description": "Drive a live browser."
-    },
-    "grafana": {
-      "command": "uvx",
-      "args": ["mcp-grafana", "--disable-write"],
-      "env": {
-        "GRAFANA_URL": "https://lootlocker.grafana.net",
-        "GRAFANA_SERVICE_ACCOUNT_TOKEN": "!cat ~/.pi/agent/secrets/grafana-token"
-      },
-      "timeout": 30,
-      "enabled": true
-    },
-    "github": {
-      "url": "https://api.githubcopilot.com/mcp/",
-      "headers": {
-        "Authorization": "!echo Bearer $(gh auth token)",
-        "X-MCP-Toolsets": "all"
-      },
-      "oauth": {"clientId": "ignored"},
-      "auth": "ignored"
-    },
-    "quiet": {"enabled": false, "command": "echo"}
-  }
-}`
+// mcpFixture is sin's file as an operator writes it: both transports, every
+// field, a repeated args and env and header, a declared tool and a disabled
+// server.
+const mcpFixture = `// sin's MCP servers.
+server "chrome-devtools" {
+    command "npx"
+    args "-y" "chrome-devtools-mcp@1.10.1"
+    args "--isolated" "~/bin/chromium"
+    description "Drive a live browser."
+}
+server "grafana" {
+    command "uvx"
+    args "mcp-grafana" "--disable-write"
+    env "GRAFANA_URL" "https://lootlocker.grafana.net"
+    env "GRAFANA_SERVICE_ACCOUNT_TOKEN" "!op read op://Private/grafana/credential"
+    timeout 30
+    exposure "direct"
+    tool-exposure "query_*" "codemode"
+    tool-exposure "list_datasources" "deferred"
+}
+server "github" {
+    url "https://api.githubcopilot.com/mcp/"
+    header "Authorization" "!echo Bearer $(gh auth token)"
+    header "X-MCP-Toolsets" "all"
+}
+server "quiet" {
+    command "echo"
+    enabled false
+}
+`
 
-// TestMCPJSONShape proves every field sin reads, pi's two defaults, and that
-// the fields sin does not use are ignored rather than refused.
-func TestMCPJSONShape(t *testing.T) {
+// TestMCPFileShape proves every field sin reads, both transports and the two
+// defaults: enabled unless stated, and a 60 second request timeout.
+func TestMCPFileShape(t *testing.T) {
 	home := mcpHome(t)
-	writeMCPFileAt(t, home, mcpFixture)
+	path := writeMCPAt(t, home, mcpFixture)
 
 	m, err := LoadMCP()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if m.File != path {
+		t.Errorf("file = %q, want %q", m.File, path)
 	}
 	if got := len(m.Servers); got != 4 {
 		t.Fatalf("servers = %d, want 4", got)
@@ -116,7 +122,10 @@ func TestMCPJSONShape(t *testing.T) {
 	if chrome.Transport() != "stdio" {
 		t.Errorf("transport = %q, want stdio", chrome.Transport())
 	}
-	// A leading ~ in an argument names the home directory.
+	// Two args nodes append, and a leading ~ in an argument names home.
+	if len(chrome.Args) != 4 {
+		t.Fatalf("args = %v, want the two nodes' four values", chrome.Args)
+	}
 	if want := filepath.Join(home, "bin", "chromium"); chrome.Args[3] != want {
 		t.Errorf("arg = %q, want %q", chrome.Args[3], want)
 	}
@@ -128,6 +137,24 @@ func TestMCPJSONShape(t *testing.T) {
 	if grafana.Env["GRAFANA_URL"] != "https://lootlocker.grafana.net" {
 		t.Errorf("env = %v", grafana.Env)
 	}
+	if grafana.Exposure != ExposureDirect {
+		t.Errorf("exposure = %q, want direct", grafana.Exposure)
+	}
+	if len(grafana.Overrides) != 2 {
+		t.Fatalf("tool-exposure = %v, want the two overrides", grafana.Overrides)
+	}
+	if grafana.Overrides[0] != (Override{Pattern: "query_*", Exposure: ExposureCodemode}) {
+		t.Errorf("first override = %+v", grafana.Overrides[0])
+	}
+	for tool, want := range map[string]Exposure{
+		"query_prometheus":  ExposureCodemode, // the pattern
+		"list_datasources":  ExposureDeferred, // the exact name
+		"search_dashboards": ExposureDirect,   // the server's own exposure
+	} {
+		if got := grafana.exposureFor(tool); got != want {
+			t.Errorf("%s = %q, want %q", tool, got, want)
+		}
+	}
 
 	github, _ := findMCPServer(m.Servers, "github")
 	if github.Transport() != "http" {
@@ -136,6 +163,13 @@ func TestMCPJSONShape(t *testing.T) {
 	if github.Headers["X-MCP-Toolsets"] != "all" {
 		t.Errorf("headers = %v", github.Headers)
 	}
+	// A server with no exposure is codemode, as pi's is.
+	if github.Exposure != defaultExposure {
+		t.Errorf("exposure = %q, want the codemode default", github.Exposure)
+	}
+	if got := github.exposureFor("get_me"); got != ExposureCodemode {
+		t.Errorf("get_me = %q, want codemode", got)
+	}
 
 	quiet, _ := findMCPServer(m.Servers, "quiet")
 	if quiet.Enabled {
@@ -143,37 +177,41 @@ func TestMCPJSONShape(t *testing.T) {
 	}
 }
 
-// TestMCPIllTypedEntryNamesTheServer proves an entry sin cannot read is
-// refused by its own name and the field, not by a JSON offset.
-func TestMCPIllTypedEntryNamesTheServer(t *testing.T) {
-	home := mcpHome(t)
-	writeMCPFileAt(t, home, `{"mcpServers": {"broken": {"command": "x", "timeout": "soon"}}}`)
-
-	_, err := LoadMCP()
-	if err == nil {
-		t.Fatal("LoadMCP = nil, want a refusal")
+// TestMCPSemicolonShape proves the one-line form, with a semicolon after each
+// node, parses to the same definition.
+func TestMCPSemicolonShape(t *testing.T) {
+	servers, err := parseMCPFile(`server "one" { command "x"; args "a" "b"; env "K" "v"; timeout 5; enabled false }`)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var r *MCPRefusal
-	if !errors.As(err, &r) {
-		t.Fatalf("err = %T (%v), want *MCPRefusal", err, err)
+	if len(servers) != 1 {
+		t.Fatalf("servers = %d, want 1", len(servers))
 	}
-	if r.Server != "broken" {
-		t.Errorf("server = %q, want broken", r.Server)
+	s := servers[0]
+	if s.Command != "x" || len(s.Args) != 2 || s.Env["K"] != "v" {
+		t.Errorf("server = %+v", s)
 	}
-	if !strings.Contains(err.Error(), "timeout") {
-		t.Errorf("refusal %q does not name the field", err)
+	if s.Timeout != 5*time.Second || s.Enabled {
+		t.Errorf("timeout = %v, enabled = %v", s.Timeout, s.Enabled)
 	}
 }
 
-// TestMCPRelativeCwdResolvesAgainstTheSessionDir proves pi's rule: a relative
-// cwd is the session's directory, and a leading ~ names home.
+// TestMCPRelativeCwdResolvesAgainstTheSessionDir proves a relative cwd is the
+// session's directory, and a leading ~ names home.
 func TestMCPRelativeCwdResolvesAgainstTheSessionDir(t *testing.T) {
 	home := mcpHome(t)
-	writeMCPFileAt(t, home, `{"mcpServers": {
-		"a": {"command": "x", "cwd": "sub/dir"},
-		"b": {"command": "x", "cwd": "~/work"},
-		"c": {"command": "x"}
-	}}`)
+	writeMCPAt(t, home, `server "a" {
+    command "x"
+    cwd "sub/dir"
+}
+server "b" {
+    command "x"
+    cwd "~/work"
+}
+server "c" {
+    command "x"
+}
+`)
 
 	m, err := LoadMCP()
 	if err != nil {
@@ -194,6 +232,75 @@ func TestMCPRelativeCwdResolvesAgainstTheSessionDir(t *testing.T) {
 	c, _ := findMCPServer(m.Servers, "c")
 	if c.Cwd != "" {
 		t.Errorf("cwd = %q, want empty", c.Cwd)
+	}
+}
+
+// TestMCPRefusals proves every refusal names the line it sits on: an unknown
+// node, a missing transport, two transports, a repeated key and an ill-typed
+// value.
+func TestMCPRefusals(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		line int
+		want string
+	}{
+		{"unknown top node", "nonsense \"b\"\n", 1, "unknown node"},
+		{"unknown child", "server \"a\" {\n    command \"x\"\n    resource \"r\"\n}\n", 3, "unknown node"},
+		{"two names", "server \"a\" \"b\" {\n    command \"x\"\n}\n", 1, "one name"},
+		{"server twice", "server \"a\" {\n    command \"x\"\n}\nserver \"a\" {\n    command \"y\"\n}\n", 4, "defined twice"},
+		{"no command or url", "server \"a\" {\n    cwd \"~\"\n}\n", 1, "neither a command nor a url"},
+		{"both transports", "server \"a\" {\n    command \"x\"\n    url \"https://e.test\"\n}\n", 3, "both a command and a url"},
+		{"command twice", "server \"a\" {\n    command \"x\"\n    command \"y\"\n}\n", 3, "command is set twice"},
+		{"env key twice", "server \"a\" {\n    command \"x\"\n    env \"K\" \"1\"\n    env \"K\" \"2\"\n}\n", 4, "env \"K\" is set twice"},
+		{"header key twice", "server \"a\" {\n    url \"u\"\n    header \"K\" \"1\"\n    header \"K\" \"2\"\n}\n", 4, "header \"K\" is set twice"},
+		{"unknown exposure", "server \"a\" {\n    command \"x\"\n    exposure \"public\"\n}\n", 3, "direct, deferred, codemode or hidden"},
+		{"unknown tool exposure", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t*\" \"public\"\n}\n", 3, "direct, deferred, codemode or hidden"},
+		{"override twice", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t*\" \"direct\"\n    tool-exposure \"t*\" \"hidden\"\n}\n", 4, "is set twice"},
+		{"override with a block", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t\" {\n        command \"y\"\n    }\n}\n", 3, "takes no block"},
+		{"override with one value", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t\"\n}\n", 3, "name and a value"},
+		{"env with one value", "server \"a\" {\n    command \"x\"\n    env \"K\"\n}\n", 3, "name and a value"},
+		{"args with no value", "server \"a\" {\n    command \"x\"\n    args\n}\n", 3, "wants a value"},
+		{"timeout not a number", "server \"a\" {\n    command \"x\"\n    timeout soon\n}\n", 3, "whole number of seconds"},
+		{"enabled not a switch", "server \"a\" {\n    command \"x\"\n    enabled maybe\n}\n", 3, "true or false"},
+		{"unclosed block", "server \"a\" {\n    command \"x\"\n", 1, "unclosed block"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseMCPFile(tc.src)
+			if err == nil {
+				t.Fatal("parse = nil, want a refusal")
+			}
+			var ce *ConfigError
+			if !errors.As(err, &ce) {
+				t.Fatalf("err = %T (%v), want *ConfigError", err, err)
+			}
+			if ce.Line != tc.line {
+				t.Errorf("line = %d, want %d (%v)", ce.Line, tc.line, err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("refusal %q does not name %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestMCPRefusalNamesThePath proves a refused document is a ConfigError that
+// carries the file it came from, not only the line.
+func TestMCPRefusalNamesThePath(t *testing.T) {
+	home := mcpHome(t)
+	path := writeMCPAt(t, home, "server \"a\" {\n    cwd \"~\"\n}\n")
+
+	_, err := LoadMCP()
+	if err == nil {
+		t.Fatal("LoadMCP = nil, want a refusal")
+	}
+	var ce *ConfigError
+	if !errors.As(err, &ce) {
+		t.Fatalf("err = %T (%v), want *ConfigError", err, err)
+	}
+	if ce.Path != path || ce.Line != 1 {
+		t.Errorf("refusal = %s: line %d, want %s: line 1", ce.Path, ce.Line, path)
 	}
 }
 
@@ -262,7 +369,7 @@ func TestMCPRefusalNamesTheServerAndKey(t *testing.T) {
 			}
 			var r *MCPRefusal
 			if !errors.As(err, &r) {
-				t.Fatalf("err = %T, want *MCPRefusal", err)
+				t.Fatalf("err = %T (%v), want *MCPRefusal", err, err)
 			}
 			if r.Server != "svc" {
 				t.Errorf("server = %q, want svc", r.Server)
@@ -272,106 +379,35 @@ func TestMCPRefusalNamesTheServerAndKey(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestMCPSelectionShape proves the selection file: tool children, a server
-// with none declaring all of its tools, and the file order.
-func TestMCPSelectionShape(t *testing.T) {
-	home := mcpHome(t)
-	writeMCPFileAt(t, home, mcpFixture)
-	writeMCPSelectionAt(t, home, `// sin connects to two of pi's servers.
-server "grafana" {
-    tool "list_datasources"
-    tool "query_prometheus"
-}
-server "github"
-`)
-	m, err := LoadMCP()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(m.Selected) != 2 {
-		t.Fatalf("selected = %d, want 2", len(m.Selected))
-	}
-	if m.Selected[0].Server != "grafana" || len(m.Selected[0].Tools) != 2 {
-		t.Errorf("first pick = %+v", m.Selected[0])
-	}
-	if m.Selected[1].Server != "github" || len(m.Selected[1].Tools) != 0 {
-		t.Errorf("second pick = %+v, want every tool", m.Selected[1])
-	}
-}
-
-// TestMCPSelectionRefusesAnUnknownServer proves a name pi does not define is
-// refused with the file and the line.
-func TestMCPSelectionRefusesAnUnknownServer(t *testing.T) {
-	home := mcpHome(t)
-	writeMCPFileAt(t, home, mcpFixture)
-	path := writeMCPSelectionAt(t, home, "server \"grafana\"\nserver \"ghost\"\n")
-
-	_, err := LoadMCP()
+	// A failed command reports its exit and nothing it printed: the output may
+	// be the secret itself.
+	t.Setenv("SIN_MCP_TEST_SECRET", "")
+	_, err := resolveMCPValues(context.Background(), MCPServer{
+		Name: "svc",
+		Env:  map[string]string{"TOKEN": "!echo leak; exit 3"},
+	}, nil)
 	if err == nil {
-		t.Fatal("LoadMCP = nil, want a refusal")
+		t.Fatal("resolve = nil, want a refusal")
 	}
-	var ce *ConfigError
-	if !errors.As(err, &ce) {
-		t.Fatalf("err = %T (%v), want *ConfigError", err, err)
+	if strings.Contains(err.Error(), "leak") {
+		t.Errorf("refusal carries the command's output: %q", err)
 	}
-	if ce.Path != path {
-		t.Errorf("path = %q, want %q", ce.Path, path)
-	}
-	if ce.Line != 2 {
-		t.Errorf("line = %d, want 2", ce.Line)
-	}
-	if !strings.Contains(err.Error(), "ghost") {
-		t.Errorf("refusal %q does not name the server", err)
+	if !strings.Contains(err.Error(), "exit status 3") {
+		t.Errorf("refusal %q does not name the exit", err)
 	}
 }
 
-// TestMCPSelectionRefusals proves a malformed file names its line, and an
-// unknown node inside a server names the server.
-func TestMCPSelectionRefusals(t *testing.T) {
-	servers := []MCPServer{{Name: "a", Command: "x", Enabled: true}}
-	cases := []struct {
-		name string
-		src  string
-		line int
-	}{
-		{"unknown top node", "server \"a\"\nnonsense \"b\"\n", 2},
-		{"unknown child", "server \"a\" {\n    tool \"t\"\n    resource \"r\"\n}\n", 3},
-		{"two names", "server \"a\" \"b\"\n", 1},
-		{"repeat", "server \"a\"\nserver \"a\"\n", 2},
-		{"repeat tool", "server \"a\" {\n    tool \"t\"\n    tool \"t\"\n}\n", 3},
-		{"malformed", "server \"a\n", 1},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := parseMCPSelection(tc.src, servers)
-			if err == nil {
-				t.Fatal("parse = nil, want a refusal")
-			}
-			var ce *ConfigError
-			if !errors.As(err, &ce) {
-				t.Fatalf("err = %T (%v), want *ConfigError", err, err)
-			}
-			if ce.Line != tc.line {
-				t.Errorf("line = %d, want %d", ce.Line, tc.line)
-			}
-		})
-	}
-}
-
-// TestMCPNoSelectionFile proves no mcp.kdl is no MCP, not an error, and the
-// listing says so.
-func TestMCPNoSelectionFile(t *testing.T) {
+// TestMCPNoFile proves no mcp.kdl is no MCP, not an error, and the listing says
+// so.
+func TestMCPNoFile(t *testing.T) {
 	home := mcpHome(t)
-	writeMCPFileAt(t, home, mcpFixture)
 
 	m, err := LoadMCP()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Selected) != 0 {
-		t.Fatalf("selected = %v, want none", m.Selected)
+	if len(m.Servers) != 0 {
+		t.Fatalf("servers = %v, want none", m.Servers)
 	}
 	var buf bytes.Buffer
 	if err := ReportMCP(&buf); err != nil {
@@ -380,14 +416,16 @@ func TestMCPNoSelectionFile(t *testing.T) {
 	if !strings.Contains(buf.String(), "absent: no MCP") {
 		t.Errorf("listing does not say MCP is off:\n%s", buf.String())
 	}
+	if !strings.Contains(buf.String(), mcpPath(home)) {
+		t.Errorf("listing does not name the file it read:\n%s", buf.String())
+	}
 }
 
 // TestMCPListRedactsSecrets proves the listing prints the source of a value,
 // never the value: a !command is a redaction marker, ${VAR} a variable name.
 func TestMCPListRedactsSecrets(t *testing.T) {
 	home := mcpHome(t)
-	writeMCPFileAt(t, home, mcpFixture)
-	writeMCPSelectionAt(t, home, "server \"grafana\" {\n    tool \"list_datasources\"\n}\n")
+	writeMCPAt(t, home, mcpFixture)
 	// A resolved secret is what a listing must never print. This run does not
 	// interpolate, so the value cannot reach it.
 	t.Setenv("SIN_MCP_TEST_SECRET", "supersecret")
@@ -398,20 +436,21 @@ func TestMCPListRedactsSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := buf.String()
-	for _, secret := range []string{"supersecret", "anothersecret", "gh auth token"} {
+	for _, secret := range []string{"supersecret", "anothersecret", "gh auth token", "op://Private"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("listing carries the secret %q:\n%s", secret, out)
 		}
 	}
 	for _, want := range []string{
 		"mcp      ",
-		"select   ",
-		"grafana          stdio selected",
+		"grafana          stdio enabled",
 		"command  uvx mcp-grafana --disable-write",
 		"env      GRAFANA_URL=https://lootlocker.grafana.net",
 		"env      GRAFANA_SERVICE_ACCOUNT_TOKEN=[GRAFANA_SERVICE_ACCOUNT_TOKEN redacted]",
-		"tools    list_datasources",
-		"github           http  not selected",
+		"exposure direct",
+		"override query_* codemode",
+		"override list_datasources deferred",
+		"github           http  enabled",
 		"header   Authorization: [Authorization redacted]",
 		"header   X-MCP-Toolsets: all",
 		"quiet            stdio disabled",
@@ -420,25 +459,29 @@ func TestMCPListRedactsSecrets(t *testing.T) {
 			t.Errorf("listing omits %q:\n%s", want, out)
 		}
 	}
+	for _, stale := range []string{".pi", "mcp.json", "pi's"} {
+		if strings.Contains(out, stale) {
+			t.Errorf("listing names pi (%q):\n%s", stale, out)
+		}
+	}
 }
 
-// TestMCPListShowsEveryTool proves a server node with no tool children prints
-// all, and a moved timeout is named while the default is silent.
+// TestMCPListShowsEveryTool proves a server with no tool child prints all, and
+// a moved timeout is named while the default is silent.
 func TestMCPListShowsEveryTool(t *testing.T) {
 	home := mcpHome(t)
-	writeMCPFileAt(t, home, mcpFixture)
-	writeMCPSelectionAt(t, home, "server \"github\"\n")
+	writeMCPAt(t, home, mcpFixture)
 
 	var buf bytes.Buffer
 	if err := ReportMCP(&buf); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "github           http  selected") {
+	if !strings.Contains(out, "github           http  enabled") {
 		t.Errorf("listing omits the github state:\n%s", out)
 	}
-	if !strings.Contains(out, "tools    all") {
-		t.Errorf("listing does not declare all tools:\n%s", out)
+	if !strings.Contains(out, "exposure codemode") {
+		t.Errorf("listing omits the default exposure:\n%s", out)
 	}
 	if !strings.Contains(out, "timeout  30s") {
 		t.Errorf("listing omits the moved timeout:\n%s", out)
@@ -448,62 +491,108 @@ func TestMCPListShowsEveryTool(t *testing.T) {
 	}
 }
 
-// TestMCPFileOverride proves SIN_MCP_FILE and SIN_MCP_CONFIG move the paths,
-// and that a config key does it when the environment is empty.
-func TestMCPFileOverride(t *testing.T) {
+// TestMCPConfigOverride proves SIN_MCP_CONFIG and the mcp-config key move the
+// file, and that the old mcp-file key is gone.
+func TestMCPConfigOverride(t *testing.T) {
 	home := mcpHome(t)
 	elsewhere := filepath.Join(home, "elsewhere")
-	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	serverPath := filepath.Join(elsewhere, "servers.json")
-	if err := os.WriteFile(serverPath, []byte(`{"mcpServers": {"one": {"command": "x"}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	selectPath := filepath.Join(elsewhere, "select.kdl")
-	if err := os.WriteFile(selectPath, []byte("server \"one\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(MCPFileEnv, "~"+strings.TrimPrefix(serverPath, home))
-	t.Setenv(MCPConfigEnv, selectPath)
+	path := filepath.Join(elsewhere, "servers.kdl")
+	writeMCPFileAt(t, path, "server \"one\" {\n    command \"x\"\n}\n")
+	t.Setenv(MCPConfigEnv, "~"+strings.TrimPrefix(path, home))
 
 	m, err := LoadMCP()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.File != serverPath {
-		t.Errorf("file = %q, want %q", m.File, serverPath)
+	if m.File != path {
+		t.Errorf("file = %q, want %q", m.File, path)
 	}
-	if len(m.Selected) != 1 || m.Selected[0].Server != "one" {
-		t.Errorf("selected = %v", m.Selected)
+	if len(m.Servers) != 1 || m.Servers[0].Name != "one" {
+		t.Errorf("servers = %v", m.Servers)
 	}
 
-	// The environment is cleared; the config keys carry the same paths.
-	t.Setenv(MCPFileEnv, "")
+	// The environment is cleared; the config key carries the same path.
 	t.Setenv(MCPConfigEnv, "")
 	dir := filepath.Join(home, ".config", "sin")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	settings := "mcp-file \"" + serverPath + "\"\nmcp-config \"" + selectPath + "\"\n"
-	if err := os.WriteFile(filepath.Join(dir, configName), []byte(settings), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeMCPFileAt(t, filepath.Join(dir, configName), "mcp-config \""+path+"\"\n")
 	m, err = LoadMCP()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.File != serverPath || m.Selection != selectPath {
-		t.Errorf("config keys did not move the paths: %q %q", m.File, m.Selection)
+	if m.File != path {
+		t.Errorf("the config key did not move the file: %q", m.File)
+	}
+
+	// mcp-file named pi's JSON document. It is no longer a setting.
+	writeMCPFileAt(t, filepath.Join(dir, configName), "mcp-file \"/tmp/mcp.json\"\n")
+	if _, err := LoadMCP(); err == nil {
+		t.Fatal("mcp-file = nil, want an unknown node refusal")
+	} else if !strings.Contains(err.Error(), "unknown node") {
+		t.Errorf("refusal = %v, want the unknown node named", err)
 	}
 }
 
-// TestMCPListEnvironment prints the listing of the files SIN_MCP_FILE and
-// SIN_MCP_CONFIG name. It is opt-in, so an operator or a lane can prove a live
-// config without a key.
+// TestMCPReadsNoPiFile proves no definition comes out of pi's tree: a server
+// named only under ~/.pi/agent is not sin's, and sin's own file is.
+func TestMCPReadsNoPiFile(t *testing.T) {
+	home := mcpHome(t)
+	piDir := filepath.Join(home, ".pi", "agent")
+	writeMCPFileAt(t, filepath.Join(piDir, "mcp.json"), `{"mcpServers":{"pionly":{"command":"x"}}}`)
+	writeMCPFileAt(t, filepath.Join(piDir, "mcp.kdl"), "server \"pionly\" {\n    command \"x\"\n}\n")
+	writeMCPAt(t, home, "server \"mine\" {\n    command \"x\"\n}\n")
+
+	m, err := LoadMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Servers) != 1 || m.Servers[0].Name != "mine" {
+		t.Fatalf("servers = %v, want only sin's own", m.Servers)
+	}
+}
+
+// TestMCPNoPiPath proves no code path under internal/sin reads a pi path for
+// its MCP definition: the package's sources may spell one only in the two files
+// that hold the pi facts sin shares on purpose, and each of those spells a leaf
+// this test names.
+func TestMCPNoPiPath(t *testing.T) {
+	// knownPiReaders are the pi files sin still reads by design: the key store
+	// it shares with pi, and the skills directory dm provisions into pi.
+	// Neither is an MCP definition, and taking them out is a change of its own.
+	knownPiReaders := map[string]string{
+		"config.go": "auth.json",
+		"skills.go": "skills",
+	}
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(b), "\n") {
+			if !strings.Contains(line, `".pi"`) && !strings.Contains(line, ".pi/agent") {
+				continue
+			}
+			leaf, ok := knownPiReaders[name]
+			if ok && strings.Contains(line, leaf) {
+				continue
+			}
+			t.Errorf("%s:%d reads pi's tree: %s", name, i+1, strings.TrimSpace(line))
+		}
+	}
+}
+
+// TestMCPListEnvironment prints the listing of the file SIN_MCP_CONFIG names.
+// It is opt-in, so an operator or a lane can prove a live config without a key.
 func TestMCPListEnvironment(t *testing.T) {
-	if os.Getenv(MCPFileEnv) == "" {
-		t.Skip("set " + MCPFileEnv + " to print a live listing")
+	if os.Getenv(MCPConfigEnv) == "" {
+		t.Skip("set " + MCPConfigEnv + " to print a live listing")
 	}
 	var buf bytes.Buffer
 	if err := ReportMCP(&buf); err != nil {

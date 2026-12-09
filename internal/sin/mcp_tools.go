@@ -1,6 +1,6 @@
 package sin
 
-// MCP tools on sin's tool surface. A registry build connects every selected
+// MCP tools on sin's tool surface. A registry build connects every enabled
 // server, in parallel and under one timeout each, so the declarations exist
 // before the model's first request. A server that will not start is a note; the
 // session still runs.
@@ -42,33 +42,24 @@ func mcpIdent(s string) string {
 	return b.String()
 }
 
-// connectMCP dials every selected server and registers its tools. A server that
+// connectMCP dials every enabled server and registers its tools. A server that
 // fails is dropped and noted; the others still arrive, because one broken
 // command must not take the tool surface with it.
 func (r *registry) connectMCP(m MCPConfig) {
 	// One context for every connection this build opens: closing it closes the
 	// stdio children, and the explicit close below reaps them.
 	r.mcpCtx, r.mcpCancel = context.WithCancel(context.Background())
-	type target struct {
-		server MCPServer
-		pick   MCPSelect
-	}
-	var targets []target
-	for _, pick := range m.Selected {
-		s, ok := findMCPServer(m.Servers, pick.Server)
-		if !ok {
-			r.notes = append(r.notes, mcpNotePrefix+fmt.Sprintf("%q: not in %s", pick.Server, m.File))
-			continue
-		}
+	var targets []MCPServer
+	for _, s := range m.Servers {
 		if !s.Enabled {
 			r.notes = append(r.notes, mcpNotePrefix+fmt.Sprintf("%q is disabled", s.Name))
 			continue
 		}
-		targets = append(targets, target{server: s, pick: pick})
+		targets = append(targets, s)
 	}
 
 	// One goroutine per server, so a slow handshake delays only its own tools.
-	// The results are collected by index, so the selection's order survives.
+	// The results are collected by index, so the file's order survives.
 	type result struct {
 		client MCPClient
 		tools  []MCPTool
@@ -76,16 +67,15 @@ func (r *registry) connectMCP(m MCPConfig) {
 	}
 	results := make([]result, len(targets))
 	var wg sync.WaitGroup
-	for i, t := range targets {
+	for i, s := range targets {
 		wg.Add(1)
-		go func(i int, t target) {
+		go func(i int, server MCPServer) {
 			defer wg.Done()
 			// The builder's context outlives the connect, because a stdio
 			// connection closes when its context does. The handshake and the
 			// listing share one 10s budget, so a slow server delays only its
 			// own tools.
 			start := time.Now()
-			server := t.server
 			server.ConnectTimeout = mcpConnectTimeout
 			client, err := dialMCPForTools(r.mcpCtx, server)
 			if err != nil {
@@ -107,18 +97,21 @@ func (r *registry) connectMCP(m MCPConfig) {
 				return
 			}
 			results[i] = result{client: client, tools: tools}
-		}(i, t)
+		}(i, s)
 	}
 	wg.Wait()
 
-	for i, t := range targets {
+	for i, s := range targets {
 		res := results[i]
 		if res.err != nil {
 			r.notes = append(r.notes, res.err.Error())
+			// Named once in a search answer: the catalog cannot offer a
+			// server that never started.
+			r.mcpFailed = append(r.mcpFailed, s.Name)
 			continue
 		}
-		r.mcpClients[t.server.Name] = res.client
-		r.addMCPTools(t.server, t.pick, res.tools)
+		r.mcpClients[s.Name] = res.client
+		r.addMCPTools(s, res.tools)
 	}
 }
 
@@ -133,24 +126,16 @@ func dialMCPForTools(ctx context.Context, s MCPServer) (MCPClient, error) {
 	return nil, fmt.Errorf("mcp: server %q has neither a command nor a url", s.Name)
 }
 
-// addMCPTools declares the selected tools of one server. The schema is the
-// server's own, copied whole; the description carries the server's sentence
-// when it has one.
-func (r *registry) addMCPTools(s MCPServer, pick MCPSelect, tools []MCPTool) {
-	wanted := map[string]bool{}
-	for _, name := range pick.Tools {
-		wanted[name] = true
-	}
-	seen := map[string]bool{}
+// addMCPTools registers every tool the server lists with the exposure its
+// definition gives it. The schema is the server's own, copied whole; the
+// description carries the server's sentence when it has one. Only a direct
+// tool is declared; decls reads that from the exposure.
+func (r *registry) addMCPTools(s MCPServer, tools []MCPTool) {
 	for _, t := range tools {
 		if t.Name == "" {
 			r.notes = append(r.notes, fmt.Sprintf("%s%q: a tool with no name", mcpNotePrefix, s.Name))
 			continue
 		}
-		if len(pick.Tools) > 0 && !wanted[t.Name] {
-			continue
-		}
-		seen[t.Name] = true
 		var schema map[string]any
 		if len(t.Schema) > 0 {
 			if err := json.Unmarshal(t.Schema, &schema); err != nil {
@@ -163,7 +148,9 @@ func (r *registry) addMCPTools(s MCPServer, pick MCPSelect, tools []MCPTool) {
 		}
 		name := mcpToolName(s.Name, t.Name)
 		r.fns[name] = toolSpec{
-			origin: "mcp:" + s.Name,
+			origin:   "mcp:" + s.Name,
+			exposure: s.exposureFor(t.Name),
+			about:    t.Description,
 			decl: ToolDecl{Type: "function", Function: FuncDecl{
 				Name:        name,
 				Description: mcpToolDescription(s, t),
@@ -172,11 +159,6 @@ func (r *registry) addMCPTools(s MCPServer, pick MCPSelect, tools []MCPTool) {
 			run: func(ctx context.Context, args json.RawMessage) string {
 				return r.callMCP(ctx, s.Name, t.Name, args)
 			},
-		}
-	}
-	for _, name := range pick.Tools {
-		if !seen[name] {
-			r.notes = append(r.notes, fmt.Sprintf("%s%q: no tool named %q", mcpNotePrefix, s.Name, name))
 		}
 	}
 }
@@ -259,7 +241,7 @@ func mcpForBuild(override *MCPConfig) (*MCPConfig, string) {
 	if err != nil {
 		return nil, "mcp: " + err.Error()
 	}
-	if len(m.Selected) == 0 {
+	if len(m.Servers) == 0 {
 		return nil, ""
 	}
 	return &m, ""

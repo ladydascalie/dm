@@ -110,10 +110,13 @@ func TestSinHeadlessFlags(t *testing.T) {
 			name: "tools prints the registry",
 			args: []string{"sin", "--tools"},
 			want: []string{
-				"bash       builtin", "read       builtin", "skill      builtin", "ask        builtin",
+				fmt.Sprintf("%-34s %-9s %s", "bash", "direct", "builtin"),
+				fmt.Sprintf("%-34s %-9s %s", "read", "direct", "builtin"),
+				fmt.Sprintf("%-34s %-9s %s", "skill", "direct", "builtin"),
+				fmt.Sprintf("%-34s %-9s %s", "ask", "direct", "builtin"),
 				// The five embedded wrappers were installed into state before
 				// discovery, so the report lists them by their shipped name.
-				"ved-edit   sin-tool-ved-edit",
+				fmt.Sprintf("%-34s %-9s %s", "ved-edit", "direct", "sin-tool-ved-edit"),
 			},
 		},
 		{

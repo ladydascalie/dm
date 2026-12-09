@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -24,6 +25,9 @@ type Session struct {
 	msgs  []Message
 	recs  []Record
 	notes map[string]string
+	// loaded is every tool a search declared early. A replay restores it, so a
+	// resumed session declares the same tools its first run did.
+	loaded map[string]bool
 
 	// compactAt is how many messages the current summary stands in for.
 	compactAt int
@@ -60,7 +64,7 @@ func OpenSession(dir, id string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{id: id, file: f, notes: map[string]string{}}
+	s := &Session{id: id, file: f, notes: map[string]string{}, loaded: map[string]bool{}}
 	if err := s.load(); err != nil {
 		_ = f.Close()
 		return nil, err
@@ -104,6 +108,9 @@ func (s *Session) load() error {
 			s.compactAt, _ = strconv.Atoi(r.Note)
 			s.summary = r.Body
 		}
+		if r.Kind == "tool-load" && r.Note != "" {
+			s.loaded[r.Note] = true
+		}
 		if r.Note != "" {
 			s.notes[r.Kind] = r.Note
 		}
@@ -130,6 +137,26 @@ func (s *Session) appendInput(msg Message, typed string) error {
 // allowance grew and why it closed.
 func (s *Session) gate(question, note, answer string) error {
 	return s.write(Record{Kind: "gate", Note: note, Body: answer, Prompt: question})
+}
+
+// loadTool records one tool a search declared early: its declared name and the
+// origin it came from. The replay reads these back, so a resumed session keeps
+// the same tool surface.
+func (s *Session) loadTool(name, origin string) error {
+	return s.write(Record{Kind: "tool-load", Note: name, Body: origin})
+}
+
+// LoadedTools is every tool a search declared, sorted, so a rebuild of the
+// registry declares the same names in the same order.
+func (s *Session) LoadedTools() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.loaded))
+	for name := range s.loaded {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Note records one detail under its kind. The pane id lives here, so a
@@ -176,6 +203,9 @@ func (s *Session) write(r Record) error {
 	if r.Kind == "compact" {
 		s.compactAt, _ = strconv.Atoi(r.Note)
 		s.summary = r.Body
+	}
+	if r.Kind == "tool-load" && r.Note != "" {
+		s.loaded[r.Note] = true
 	}
 	if r.Note != "" {
 		s.notes[r.Kind] = r.Note

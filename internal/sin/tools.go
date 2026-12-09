@@ -1,8 +1,10 @@
 package sin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,8 +19,15 @@ type toolFn func(ctx context.Context, args json.RawMessage) string
 
 type toolSpec struct {
 	origin string
-	decl   ToolDecl
-	run    toolFn
+	// exposure is how far the tool reaches the model. Direct tools are
+	// declared; every other exposure is not.
+	exposure Exposure
+	// about is the tool's own sentence, kept apart from the declaration's
+	// description. A search matches on it and shows it, so a server's own
+	// sentence does not answer for every one of its tools.
+	about string
+	decl  ToolDecl
+	run   toolFn
 }
 
 type registry struct {
@@ -39,6 +48,19 @@ type registry struct {
 	mcpClients map[string]MCPClient
 	mcpCtx     context.Context
 	mcpCancel  context.CancelFunc
+	// code is the session's script bridge. Nil when the host owns no pane, so
+	// a script has nowhere to live.
+	code *CodeBridge
+	// mcpFailed names every server that did not connect, so a search can say
+	// which server it could not offer.
+	mcpFailed []string
+	// loaded is every tool a search declared early. A loaded tool is
+	// declared like a direct one for the rest of the session.
+	loaded map[string]bool
+	// log records what a search loaded, so a resumed session declares the
+	// same tools. Nil leaves the surface unrecorded, which is what a listing
+	// wants.
+	log *Session
 }
 
 // toolsConfig groups what a registry needs, so the constructor signature does
@@ -55,10 +77,17 @@ type toolsConfig struct {
 	toolsDir string
 	// runtime is the configured interpreter. Empty means auto.
 	runtime string
-	// mcp is the selection to connect. Nil builds no MCP tools.
+	// mcp is the definition to connect. Nil builds no MCP tools.
 	mcp *MCPConfig
 	// mcpNote is a refused MCP file, kept so the startup line says why.
 	mcpNote string
+	// loaded is every tool a searched branch already declared.
+	loaded []string
+	// log is the session to record a load to. Nil records nothing.
+	log *Session
+	// stateDir is sin's state root. Its code directory holds the script
+	// bridge, so the bridge is regenerable and never a config path.
+	stateDir string
 }
 
 func newRegistry(c toolsConfig) *registry {
@@ -81,6 +110,11 @@ func newRegistry(c toolsConfig) *registry {
 		toolsDir:   c.toolsDir,
 		runtime:    c.runtime,
 		mcpClients: map[string]MCPClient{},
+		loaded:     map[string]bool{},
+		log:        c.log,
+	}
+	for _, name := range c.loaded {
+		r.loaded[name] = true
 	}
 	// Registry build is the one place the shipped wrappers are written, and
 	// they go to state, never to the operator's config directory.
@@ -119,6 +153,19 @@ func newRegistry(c toolsConfig) *registry {
 	}, "command"), r.bash)
 
 	r.addRun()
+	r.addToolSearch()
+
+	// The script bridge is one program per session, materialized at the build
+	// and started on the first script. A host with no pane has none.
+	if bridge, err := NewCodeBridge(c.sh, c.log, c.stateDir); err == nil {
+		r.code = bridge
+	} else {
+		r.notes = append(r.notes, err.Error())
+	}
+	if r.code != nil {
+		r.code.OnCall(r.scriptCall)
+		r.addCode()
+	}
 
 	if len(r.skills) > 0 {
 		r.add("skill", "Load a skill's full instructions by name.", object(map[string]any{
@@ -158,18 +205,30 @@ func newRegistry(c toolsConfig) *registry {
 
 func (r *registry) add(name, desc string, params map[string]any, fn toolFn) {
 	r.fns[name] = toolSpec{
-		origin: "builtin",
-		decl:   ToolDecl{Type: "function", Function: FuncDecl{Name: name, Description: desc, Parameters: params}},
-		run:    fn,
+		origin:   "builtin",
+		exposure: ExposureDirect,
+		decl:     ToolDecl{Type: "function", Function: FuncDecl{Name: name, Description: desc, Parameters: params}},
+		run:      fn,
 	}
 }
 
+// decls is the tool surface the model is offered: a direct tool, and a tool a
+// search already declared. A deferred tool waits for a search, a codemode tool
+// waits for a script, and a hidden tool waits for nothing.
 func (r *registry) decls() []ToolDecl {
 	out := make([]ToolDecl, 0, len(r.fns))
 	for _, name := range r.names() {
-		out = append(out, r.fns[name].decl)
+		if r.declared(name) {
+			out = append(out, r.fns[name].decl)
+		}
 	}
 	return out
+}
+
+// declared reports whether the model is offered this tool: its exposure is
+// direct, or a search loaded it.
+func (r *registry) declared(name string) bool {
+	return r.fns[name].exposure == ExposureDirect || r.loaded[name]
 }
 
 func (r *registry) names() []string {
@@ -181,27 +240,49 @@ func (r *registry) names() []string {
 	return names
 }
 
-// list is the registry as a view prints it: name and where it came from.
+// list is the registry as a view prints it: name, where it came from and how
+// far it reaches. A tool a search loaded is listed as direct, because that is
+// what it now is.
 func (r *registry) list() []Tool {
 	out := make([]Tool, 0, len(r.fns))
 	for _, name := range r.names() {
-		out = append(out, Tool{Name: name, Origin: r.fns[name].origin})
+		t := Tool{Name: name, Origin: r.fns[name].origin, Exposure: string(r.fns[name].exposure)}
+		if r.loaded[name] {
+			t.Exposure = string(ExposureDirect)
+		}
+		out = append(out, t)
 	}
 	return out
 }
 
-func (r *registry) run(ctx context.Context, name, rawArgs string) string {
+// callTool is the one execution path every door shares: the model's call, a
+// script's tools.<name>, and any later door. Hidden is refused here, so no door
+// reaches it.
+func (r *registry) callTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	spec, ok := r.fns[name]
 	if !ok {
-		return fmt.Sprintf("error: no tool named %q", name)
+		return "", fmt.Errorf("no tool named %q", name)
 	}
-	if strings.TrimSpace(rawArgs) == "" {
-		rawArgs = "{}"
+	if spec.exposure == ExposureHidden {
+		return "", fmt.Errorf("tool %q is hidden: no door reaches it", name)
 	}
-	if !json.Valid([]byte(rawArgs)) {
-		return "error: arguments are not valid JSON"
+	if len(bytes.TrimSpace(args)) == 0 {
+		args = json.RawMessage("{}")
 	}
-	return spec.run(ctx, json.RawMessage(rawArgs))
+	if !json.Valid(args) {
+		return "", errors.New("arguments are not valid JSON")
+	}
+	return spec.run(ctx, args), nil
+}
+
+// run is callTool with the model's error shape: a result's text, and a refusal
+// as a readable "error: ..." the model can act on.
+func (r *registry) run(ctx context.Context, name, rawArgs string) string {
+	out, err := r.callTool(ctx, name, json.RawMessage(rawArgs))
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return out
 }
 
 func (r *registry) read(_ context.Context, raw json.RawMessage) string {

@@ -16,10 +16,10 @@ import (
 const mcpCallConnectTimeout = 10 * time.Second
 
 // MCPCall connects one server, calls one tool and writes what it returned. The
-// server must be defined in pi's file and enabled; it need not be selected in
-// mcp.kdl, because the door's point is to prove a server before selecting it.
-// An isError answer is printed and then returned as an error, so a shell test
-// can trust the exit code.
+// server must be defined and enabled, and it need not declare the tool: the
+// door's point is to prove a server before declaring it. An isError answer is
+// printed and then returned as an error, so a shell test can trust the exit
+// code.
 func MCPCall(ctx context.Context, w io.Writer, m MCPConfig, server, tool, args string) error {
 	if tool == "" {
 		return fmt.Errorf("mcp: server %q: no tool named", server)
@@ -27,6 +27,11 @@ func MCPCall(ctx context.Context, w io.Writer, m MCPConfig, server, tool, args s
 	s, ok := findMCPServer(m.Servers, server)
 	if !ok {
 		return fmt.Errorf("mcp: server %q: not in %s", server, m.File)
+	}
+	// Hidden is the one exposure no door reaches. The file is enough to know
+	// it, so the refusal comes before anything is started.
+	if s.exposureFor(tool) == ExposureHidden {
+		return fmt.Errorf("mcp: server %q tool %q is hidden: no door reaches it", server, tool)
 	}
 	// The shape is the caller's mistake, so it is refused before the server's
 	// state: a bad argument object is not a reason to start anything.

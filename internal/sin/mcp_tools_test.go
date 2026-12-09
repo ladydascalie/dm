@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,14 +16,14 @@ import (
 	"time"
 )
 
-// mcpToolsRegistry builds a registry over the given selection and returns the
+// mcpToolsRegistry builds a registry over the given servers and returns the
 // notes a startup line would show.
-func mcpToolsRegistry(t *testing.T, servers []MCPServer, picks []MCPSelect) (*registry, []string) {
+func mcpToolsRegistry(t *testing.T, servers []MCPServer) (*registry, []string) {
 	t.Helper()
 	mcpStdioHome(t)
 	r := newRegistry(toolsConfig{
 		root: t.TempDir(),
-		mcp:  &MCPConfig{File: "mcp.json", Servers: servers, Selected: picks},
+		mcp:  &MCPConfig{File: "mcp.kdl", Servers: servers},
 	})
 	t.Cleanup(r.closeMCP)
 	notes := r.discover(func(string) string { return "" })
@@ -36,6 +37,21 @@ func mcpFakeSurface(t *testing.T) MCPServer {
 	s.Timeout = 5 * time.Second
 	s.Description = "Fake server."
 	return s
+}
+
+// mcpGrafana takes the file's grafana server and declares the given tools
+// direct, so a live test names its own selection without rewriting the file.
+func mcpGrafana(m MCPConfig, tools []string) (MCPServer, error) {
+	s, ok := findMCPServer(m.Servers, "grafana")
+	if !ok {
+		return MCPServer{}, errors.New("the file defines no grafana server")
+	}
+	s.Exposure = ExposureCodemode
+	s.Overrides = nil
+	for _, tool := range tools {
+		s.Overrides = append(s.Overrides, Override{Pattern: tool, Exposure: ExposureDirect})
+	}
+	return s, nil
 }
 
 // TestMCPToolsNaming proves the declared name and the sanitising rule.
@@ -56,7 +72,7 @@ func TestMCPToolsNaming(t *testing.T) {
 // TestMCPToolsDeclared proves the schema is the server's own, the description
 // carries the server's sentence, and the origin names the server.
 func TestMCPToolsDeclared(t *testing.T) {
-	r, notes := mcpToolsRegistry(t, []MCPServer{mcpFakeSurface(t)}, []MCPSelect{{Server: "fake"}})
+	r, notes := mcpToolsRegistry(t, []MCPServer{mcpFakeSurface(t)})
 	if len(notes) != 0 {
 		t.Fatalf("notes = %v, want none", notes)
 	}
@@ -85,30 +101,10 @@ func TestMCPToolsDeclared(t *testing.T) {
 	}
 }
 
-// TestMCPToolsSelectedOnly proves a selection of named tools declares those
-// tools alone, and names a tool the server does not list.
-func TestMCPToolsSelectedOnly(t *testing.T) {
-	r, notes := mcpToolsRegistry(t, []MCPServer{mcpFakeSurface(t)}, []MCPSelect{{
-		Server: "fake",
-		Tools:  []string{"read_thing", "no_such_tool"},
-	}})
-	if _, ok := r.fns["mcp__fake__read_thing"]; !ok {
-		t.Fatalf("read_thing is not declared; have %v", r.names())
-	}
-	for _, absent := range []string{"mcp__fake__image", "mcp__fake__fail", "mcp__fake__weird_name_v2"} {
-		if _, ok := r.fns[absent]; ok {
-			t.Errorf("%s is declared, want only the selected tools", absent)
-		}
-	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "no_such_tool") {
-		t.Fatalf("notes = %v, want the missing tool named", notes)
-	}
-}
-
 // TestMCPToolsCall proves a call passes its arguments, joins the text, names an
 // image, and prefixes a tool's own refusal.
 func TestMCPToolsCall(t *testing.T) {
-	r, _ := mcpToolsRegistry(t, []MCPServer{mcpFakeSurface(t)}, []MCPSelect{{Server: "fake"}})
+	r, _ := mcpToolsRegistry(t, []MCPServer{mcpFakeSurface(t)})
 	ctx := context.Background()
 
 	if got := r.run(ctx, "mcp__fake__read_thing", `{"id":"7"}`); got != "read 7" {
@@ -125,7 +121,7 @@ func TestMCPToolsCall(t *testing.T) {
 // TestMCPToolsTransportFailure proves a dead server is a readable error naming
 // the server and the tool, not a panic and not an empty answer.
 func TestMCPToolsTransportFailure(t *testing.T) {
-	r, _ := mcpToolsRegistry(t, []MCPServer{mcpFakeSurface(t)}, []MCPSelect{{Server: "fake"}})
+	r, _ := mcpToolsRegistry(t, []MCPServer{mcpFakeSurface(t)})
 	// Close the connection behind the registry's back, the way a server exit
 	// does, and call one of its tools.
 	client := r.mcpClients["fake"]
@@ -152,10 +148,7 @@ func TestMCPToolsFailedServerIsANote(t *testing.T) {
 		Command: filepath.Join(t.TempDir(), "no-such-command"),
 		Timeout: 2 * time.Second,
 	}
-	r, notes := mcpToolsRegistry(t, []MCPServer{mcpFakeSurface(t), broken}, []MCPSelect{
-		{Server: "fake"},
-		{Server: "broken"},
-	})
+	r, notes := mcpToolsRegistry(t, []MCPServer{mcpFakeSurface(t), broken})
 	if _, ok := r.fns["mcp__fake__read_thing"]; !ok {
 		t.Fatalf("the good server did not arrive; have %v", r.names())
 	}
@@ -171,7 +164,7 @@ func TestMCPToolsFailedServerIsANote(t *testing.T) {
 func TestMCPToolsDisabledServerIsANote(t *testing.T) {
 	off := mcpFakeSurface(t)
 	off.Enabled = false
-	r, notes := mcpToolsRegistry(t, []MCPServer{off}, []MCPSelect{{Server: "fake"}})
+	r, notes := mcpToolsRegistry(t, []MCPServer{off})
 	for name := range r.fns {
 		if strings.HasPrefix(name, "mcp__") {
 			t.Errorf("%s is declared for a disabled server", name)
@@ -189,25 +182,17 @@ func TestMCPToolsListing(t *testing.T) {
 	server := mcpFakeSurface(t)
 	// The file carries the fake's command, args and env, which is how a real
 	// machine names a server.
-	file := map[string]any{"mcpServers": map[string]any{
-		"fake": map[string]any{
-			"command":     server.Command,
-			"args":        server.Args,
-			"env":         server.Env,
-			"description": server.Description,
-		},
-	}}
-	body, err := json.Marshal(file)
-	if err != nil {
-		t.Fatal(err)
+	body := "server \"fake\" {\n    command " + kdlQuote(server.Command) + "\n"
+	for _, a := range server.Args {
+		body += "    args " + kdlQuote(a) + "\n"
 	}
-	if err := os.MkdirAll(filepath.Join(home, ".pi", "agent"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, k := range sortedMCPKeys(server.Env) {
+		body += "    env " + kdlQuote(k) + " " + kdlQuote(server.Env[k]) + "\n"
 	}
-	if err := os.WriteFile(filepath.Join(home, ".pi", "agent", "mcp.json"), body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	writeMCPSelectionAt(t, home, "server \"fake\"\n")
+	body += "    description " + kdlQuote(server.Description) + "\n"
+	body += "    exposure \"direct\"\n"
+	body += "    tool-exposure \"fail\" \"deferred\"\n}\n"
+	writeMCPAt(t, home, body)
 
 	var buf strings.Builder
 	cfg := Config{Workspace: t.TempDir()}
@@ -217,9 +202,9 @@ func TestMCPToolsListing(t *testing.T) {
 	}
 	out := buf.String()
 	for _, want := range []string{
-		"mcp__fake__read_thing mcp:fake",
-		"mcp__fake__image mcp:fake",
-		"read       builtin",
+		fmt.Sprintf("%-34s %-9s %s", "mcp__fake__read_thing", "direct", "mcp:fake"),
+		fmt.Sprintf("%-34s %-9s %s", "mcp__fake__fail", "deferred", "mcp:fake"),
+		fmt.Sprintf("%-34s %-9s %s", "read", "direct", "builtin"),
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("listing omits %q:\n%s", want, out)
@@ -236,7 +221,7 @@ func TestMCPToolsCloseLeavesNoProcess(t *testing.T) {
 	s.Env["SIN_MCP_HELPER_PID"] = pidFile
 	r := newRegistry(toolsConfig{
 		root: t.TempDir(),
-		mcp:  &MCPConfig{File: "mcp.json", Servers: []MCPServer{s}, Selected: []MCPSelect{{Server: "fake"}}},
+		mcp:  &MCPConfig{File: "mcp.kdl", Servers: []MCPServer{s}},
 	})
 	pid := readMCPHelperPID(t, pidFile)
 
@@ -261,13 +246,14 @@ func TestMCPActivationCost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	grafana, err := mcpGrafana(m, picks)
+	if err != nil {
+		t.Fatal(err)
+	}
 	mcpStdioHome(t)
 	r := newRegistry(toolsConfig{
 		root: t.TempDir(),
-		mcp: &MCPConfig{File: m.File, Servers: m.Servers, Selected: []MCPSelect{{
-			Server: "grafana",
-			Tools:  picks,
-		}}},
+		mcp:  &MCPConfig{File: m.File, Servers: []MCPServer{grafana}},
 	})
 	defer r.closeMCP()
 	if notes := r.discover(func(string) string { return "" }); len(notes) != 0 {
@@ -287,8 +273,8 @@ func TestMCPActivationCost(t *testing.T) {
 	// either way, so they are not part of the activation's cost.
 	var decls []ToolDecl
 	for _, name := range r.names() {
-		if strings.HasPrefix(r.fns[name].origin, "mcp:") {
-			decls = append(decls, r.fns[name].decl)
+		if spec := r.fns[name]; strings.HasPrefix(spec.origin, "mcp:") && spec.exposure == ExposureDirect {
+			decls = append(decls, spec.decl)
 		}
 	}
 	_, withTools, err := client.Chat(ctx, msgs, decls, StreamSink{})
@@ -323,17 +309,14 @@ func TestMCPToolsLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grafana, ok := findMCPServer(m.Servers, "grafana")
-	if !ok {
-		t.Fatal("pi defines no grafana server")
+	grafana, err := mcpGrafana(m, picks)
+	if err != nil {
+		t.Fatal(err)
 	}
 	mcpStdioHome(t)
 	r := newRegistry(toolsConfig{
 		root: t.TempDir(),
-		mcp: &MCPConfig{File: m.File, Servers: m.Servers, Selected: []MCPSelect{{
-			Server: "grafana",
-			Tools:  picks,
-		}}},
+		mcp:  &MCPConfig{File: m.File, Servers: []MCPServer{grafana}},
 	})
 	defer r.closeMCP()
 	notes := r.discover(func(string) string { return "" })
@@ -356,7 +339,7 @@ func TestMCPToolsLive(t *testing.T) {
 	var n int
 	for _, name := range r.names() {
 		spec := r.fns[name]
-		if !strings.HasPrefix(spec.origin, "mcp:") {
+		if !strings.HasPrefix(spec.origin, "mcp:") || spec.exposure != ExposureDirect {
 			continue
 		}
 		b, err := json.Marshal(spec.decl.Function)
