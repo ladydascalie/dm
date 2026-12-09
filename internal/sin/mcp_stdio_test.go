@@ -11,15 +11,89 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
+
+// mcpHelperTracked is every helper pid this process observed. TestMain checks
+// the list after m.Run, so -count=3 proves the leak over repetitions and not
+// only inside one test.
+var mcpHelperTracked struct {
+	mu   sync.Mutex
+	pids []int
+}
+
+// TestMain fails the run when any helper survived it. Each test's cleanup
+// proves its own child is gone; this proves the whole process left none.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if survivors := mcpHelperSurvivors(); len(survivors) > 0 {
+		fmt.Fprintf(os.Stderr, "helper-reap: helpers survived the run: %v\n", survivors)
+		for _, pid := range survivors {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+// trackMCPHelperPID records one child, so the run's leak check covers it.
+func trackMCPHelperPID(pid int) {
+	mcpHelperTracked.mu.Lock()
+	defer mcpHelperTracked.mu.Unlock()
+	for _, p := range mcpHelperTracked.pids {
+		if p == pid {
+			return
+		}
+	}
+	mcpHelperTracked.pids = append(mcpHelperTracked.pids, pid)
+}
+
+// mcpHelperSurvivors returns the tracked pids that still answer Signal(0).
+// A zombie answers too, which is what a parent that never waited leaves.
+func mcpHelperSurvivors() []int {
+	mcpHelperTracked.mu.Lock()
+	defer mcpHelperTracked.mu.Unlock()
+	var out []int
+	for _, pid := range mcpHelperTracked.pids {
+		if mcpHelperAlive(pid) {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+// mcpHelperAlive reports whether pid still exists. Only ESRCH settles it, so a
+// pid this process may not signal still counts as alive.
+func mcpHelperAlive(pid int) bool {
+	return !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+}
+
+// mcpHelperGoneWithin polls Signal(0) until pid is gone or wait runs out.
+func mcpHelperGoneWithin(pid int, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	for {
+		if !mcpHelperAlive(pid) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("pid %d still answers after %s", pid, wait)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
 
 // TestMCPStdioHelper is the fake server. It runs only as a child.
 func TestMCPStdioHelper(t *testing.T) {
@@ -33,15 +107,18 @@ func TestMCPStdioHelper(t *testing.T) {
 // code. Nothing here uses t: the parent observes the child's bytes and status.
 func mcpHelperMain() int {
 	mode := os.Getenv("SIN_MCP_HELPER_MODE")
+	// The pid is the parent's evidence that the child is gone: write it before
+	// anything that could block.
+	if path := os.Getenv("SIN_MCP_HELPER_PID"); path != "" {
+		if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, "pid file:", err)
+			return 1
+		}
+	}
 	switch mode {
 	case "stubborn":
 		// A server that ignores the polite close: stdin end and SIGTERM both.
 		signal.Ignore(syscall.SIGTERM)
-		pid := strconv.Itoa(os.Getpid())
-		if err := os.WriteFile(os.Getenv("SIN_MCP_HELPER_PID"), []byte(pid), 0o600); err != nil {
-			fmt.Fprintln(os.Stderr, "pid file:", err)
-			return 1
-		}
 	case "stderr":
 		fmt.Fprintln(os.Stderr, "helper: starting")
 		fmt.Fprintln(os.Stderr, "helper: ready")
@@ -142,10 +219,13 @@ func mcpHelperMain() int {
 		}
 	}
 	if mode == "stubborn" {
-		// Stay alive until SIGKILL. A bare select would trip the runtime's
-		// deadlock detector, so sleep in a loop instead.
-		for {
-			time.Sleep(time.Hour)
+		// Ignoring stdin end is the point of this mode, but not forever: the
+		// parent may be gone without a signal, so the wait is bounded and the
+		// child cannot outlive its test for long. A bare select would trip the
+		// runtime's deadlock detector, so sleep in a loop instead.
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
 		}
 	}
 	return 0
@@ -265,18 +345,82 @@ func mcpHelperServer(t *testing.T, mode string) MCPServer {
 	}
 }
 
-// dialMCPHelper opens a fake connection and closes it at the test's end.
+// mcpHelperConn is one running fake server: the connection, and the pid the
+// test needs to prove the child is gone.
+type mcpHelperConn struct {
+	ctx    context.Context
+	client MCPClient
+	pid    int
+}
+
+// dialMCPHelper dials the fake server in the given mode and registers the
+// cleanup that reaps its child. The caller's context ends the connection.
 func dialMCPHelper(t *testing.T, mode string) (context.Context, MCPClient) {
 	t.Helper()
-	mcpStdioHome(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	client, err := DialMCPStdio(ctx, mcpHelperServer(t, mode))
+	c := startMCPHelper(t, ctx, mcpHelperServer(t, mode))
+	return c.ctx, c.client
+}
+
+// startMCPHelper dials the fake server on ctx and hands back its connection and
+// pid. t.Cleanup kills and waits for the child whether the test passed, failed
+// or never closed the connection, so no helper outlives its test: the
+// transport's Close ends stdin, sends SIGTERM to the process group, waits out
+// the grace and SIGKILLs, and reapMCPHelper proves the pid is gone afterwards.
+func startMCPHelper(t *testing.T, ctx context.Context, s MCPServer) mcpHelperConn {
+	t.Helper()
+	mcpStdioHome(t)
+	if s.Env == nil {
+		s.Env = map[string]string{}
+	}
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	s.Env["SIN_MCP_HELPER_PID"] = pidFile
+	client, err := DialMCPStdio(ctx, s)
+	// The child writes its pid as its first act, so even a failed handshake
+	// leaves a pid to reap. The cleanup is registered whatever the outcome: a
+	// dial that failed after the process started must still reap its child.
+	pid, pidErr := awaitMCPHelperPID(pidFile, 3*time.Second)
+	if pidErr == nil {
+		trackMCPHelperPID(pid)
+	}
+	t.Cleanup(func() { reapMCPHelper(t, client, pid) })
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	t.Cleanup(func() { _ = client.Close() })
-	return ctx, client
+	if pidErr != nil {
+		t.Fatalf("dial: %v", pidErr)
+	}
+	return mcpHelperConn{ctx: ctx, client: client, pid: pid}
+}
+
+// reapMCPHelper kills and waits for one child, then asserts its pid is gone.
+func reapMCPHelper(t *testing.T, client MCPClient, pid int) {
+	t.Helper()
+	if client != nil {
+		// Close is the transport's close contract and it waits: stdin, SIGTERM
+		// on the group, the grace, SIGKILL.
+		_ = client.Close()
+	} else if pid != 0 {
+		// No connection to close: end the group the same way Close would.
+		_ = syscall.Kill(-pid, syscall.SIGTERM)
+	}
+	if pid == 0 {
+		// No pid was ever written, so there is nothing to poll: Close already
+		// waited, and TestMain still fails the run over a tracked survivor.
+		return
+	}
+	err := mcpHelperGoneWithin(pid, 5*time.Second)
+	if err != nil {
+		// The polite path is spent: kill the group outright and prove it died.
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		err = mcpHelperGoneWithin(pid, 5*time.Second)
+	}
+	if err != nil {
+		// A zombie answers Signal(0) too, so an unreaped child fails here as well.
+		t.Errorf("helper pid %d outlived its test: %v", pid, err)
+	}
 }
 
 // TestMCPStdioHandshakeAndPaging proves initialize, initialized and the paging
@@ -340,16 +484,11 @@ func TestMCPStdioCall(t *testing.T) {
 // TestMCPStdioTimeoutKeepsTheConnection proves a per-request timeout fails one
 // call and leaves the connection answering.
 func TestMCPStdioTimeoutKeepsTheConnection(t *testing.T) {
-	mcpStdioHome(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := mcpHelperServer(t, "timeout")
 	s.Timeout = 200 * time.Millisecond
-	client, err := DialMCPStdio(ctx, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = client.Close() }()
+	client := startMCPHelper(t, ctx, s).client
 
 	start := time.Now()
 	if _, err := client.CallTool(ctx, "slow", nil); err == nil {
@@ -401,16 +540,11 @@ func TestMCPStdioServerExitFailsPending(t *testing.T) {
 // call that caused it: a second request, still waiting, fails with the same
 // death and the same stderr tail.
 func TestMCPStdioEveryPendingRequestFails(t *testing.T) {
-	mcpStdioHome(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := mcpHelperServer(t, "timeout")
 	s.Timeout = 10 * time.Second
-	client, err := DialMCPStdio(ctx, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = client.Close() }()
+	client := startMCPHelper(t, ctx, s).client
 
 	slowErr := make(chan error, 1)
 	go func() {
@@ -438,20 +572,13 @@ func TestMCPStdioEveryPendingRequestFails(t *testing.T) {
 // TestMCPStdioCloseLeavesNoProcess proves the hard close: the fake ignores
 // stdin end and SIGTERM, and Close still reaps it.
 func TestMCPStdioCloseLeavesNoProcess(t *testing.T) {
-	mcpStdioHome(t)
-	pidFile := filepath.Join(t.TempDir(), "pid")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s := mcpHelperServer(t, "stubborn")
-	s.Env["SIN_MCP_HELPER_PID"] = pidFile
-	client, err := DialMCPStdio(ctx, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid := readMCPHelperPID(t, pidFile)
+	c := startMCPHelper(t, ctx, mcpHelperServer(t, "stubborn"))
+	pid := c.pid
 
 	start := time.Now()
-	if err := client.Close(); err != nil {
+	if err := c.client.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	if took := time.Since(start); took < time.Second {
@@ -465,17 +592,9 @@ func TestMCPStdioCloseLeavesNoProcess(t *testing.T) {
 // TestMCPStdioContextCancelLeavesNoProcess proves an aborted turn closes the
 // group even though Close was never called.
 func TestMCPStdioContextCancelLeavesNoProcess(t *testing.T) {
-	mcpStdioHome(t)
-	pidFile := filepath.Join(t.TempDir(), "pid")
 	ctx, cancel := context.WithCancel(context.Background())
-	s := mcpHelperServer(t, "stubborn")
-	s.Env["SIN_MCP_HELPER_PID"] = pidFile
-	client, err := DialMCPStdio(ctx, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = client.Close() }()
-	pid := readMCPHelperPID(t, pidFile)
+	c := startMCPHelper(t, ctx, mcpHelperServer(t, "stubborn"))
+	pid := c.pid
 
 	cancel()
 	deadline := time.Now().Add(6 * time.Second)
@@ -516,7 +635,6 @@ func TestMCPStdioStderrGoesToTheLog(t *testing.T) {
 // TestMCPStdioEnvAndCwd proves the definition's env and cwd reach the child:
 // the fake exits unless both match.
 func TestMCPStdioEnvAndCwd(t *testing.T) {
-	mcpStdioHome(t)
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -526,33 +644,77 @@ func TestMCPStdioEnvAndCwd(t *testing.T) {
 	s.Env["SIN_MCP_HELPER_CWD"] = dir
 	// A ${VAR} value is interpolated by the dial, not by the test.
 	s.Env["SIN_MCP_HELPER_SECRET"] = "${SIN_MCP_TEST_SECRET}"
-	client, err := DialMCPStdio(ctx, s)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer func() { _ = client.Close() }()
+	client := startMCPHelper(t, ctx, s).client
 	if _, err := client.ListTools(ctx); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// readMCPHelperPID waits for the fake's pid file.
-func readMCPHelperPID(t *testing.T, path string) int {
-	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+// awaitMCPHelperPID waits for one child's pid file.
+func awaitMCPHelperPID(path string, wait time.Duration) (int, error) {
+	deadline := time.Now().Add(wait)
 	for {
 		b, err := os.ReadFile(path)
 		if err == nil {
 			pid, convErr := strconv.Atoi(strings.TrimSpace(string(b)))
 			if convErr != nil {
-				t.Fatalf("pid file %q: %v", b, convErr)
+				return 0, fmt.Errorf("pid file %q: %w", b, convErr)
 			}
-			return pid
+			return pid, nil
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no pid file at %s", path)
+			return 0, fmt.Errorf("no pid file at %s: %w", path, err)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// readMCPHelperPID waits for the fake's pid file and tracks the child, so the
+// run's leak check covers a helper another test file started.
+func readMCPHelperPID(t *testing.T, path string) int {
+	t.Helper()
+	pid, err := awaitMCPHelperPID(path, 3*time.Second)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	trackMCPHelperPID(pid)
+	return pid
+}
+
+// TestMCPStdioHelperExitsWhenStdinCloses is the child's own contract: when its
+// stdin ends it leaves, with no signal from anyone. This is what saves a helper
+// whose parent test binary died without running a cleanup.
+func TestMCPStdioHelperExitsWhenStdinCloses(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMCPStdioHelper$")
+	cmd.Env = append(os.Environ(), "SIN_MCP_HELPER=1", "SIN_MCP_HELPER_PID="+pidFile)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	pid := readMCPHelperPID(t, pidFile)
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	if err := stdin.Close(); err != nil {
+		t.Fatalf("close stdin: %v", err)
+	}
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Fatalf("helper exit: %v, want a clean exit", err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		t.Fatal("the helper did not exit when its stdin closed")
+	}
+	if err := mcpHelperGoneWithin(pid, time.Second); err != nil {
+		t.Errorf("pid %d survives its exit: %v", pid, err)
 	}
 }
 
