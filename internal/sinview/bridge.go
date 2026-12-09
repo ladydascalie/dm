@@ -43,6 +43,9 @@ type dmRunner struct {
 	// away from the operator's dev runs. Empty is the default group, which the
 	// report runner keeps: a report is not the operator's sin.
 	group string
+	// cli is the dm call this runner reaches. It defaults to dmCLI; a test
+	// swaps it to make the transport fail without a fake binary.
+	cli func(ctx context.Context, dir string, args ...string) (string, error)
 }
 
 // newRunner picks where commands run. Outside a dm pane there is no session to
@@ -71,7 +74,9 @@ func newRunner(cfg sin.Config, log *sin.Session) sin.Runner {
 
 // Exec runs one command line in the session's shelf pane and returns its output
 // and exit code. The shell writes both to files, so sin reads them without
-// parsing a terminal and without a size limit.
+// parsing a terminal and without a size limit. A write the pane refuses is
+// retried once; if the pane is dead, ensure makes a new one first. A second
+// failure runs the command locally and says so in the output.
 func (r *dmRunner) Exec(ctx context.Context, cmdline string) (string, int, error) {
 	if err := r.ensure(ctx); err != nil {
 		return "", -1, err
@@ -96,8 +101,22 @@ func (r *dmRunner) Exec(ctx context.Context, cmdline string) (string, int, error
 
 	line := fmt.Sprintf("/bin/sh %s > %s 2>&1; printf '%%s' $? > %s",
 		shellQuote(script), shellQuote(out), shellQuote(status))
+	// A failed write may mean the pane died. Check it: a dead pane is
+	// re-created by ensure, and the same line is written once more. One lost
+	// pane must not lose the command.
 	if err := r.write(ctx, line); err != nil {
-		return "", -1, err
+		if !r.alive(r.pane) {
+			r.pane = ""
+			err = r.ensure(ctx)
+			if err == nil {
+				err = r.write(ctx, line)
+			}
+		} else {
+			err = r.write(ctx, line)
+		}
+		if err != nil {
+			return r.runLocal(ctx, cmdline, err)
+		}
 	}
 	if err := waitFile(ctx, status); err != nil {
 		r.interrupt()
@@ -117,6 +136,20 @@ func (r *dmRunner) Exec(ctx context.Context, cmdline string) (string, int, error
 	return string(b), code, nil
 }
 
+// runLocal runs the command as a child process when the pane refused the line
+// twice, and prefixes the output with one line naming the transport failure and
+// saying the pane was bypassed. A command the pane cannot take is still owed its
+// answer.
+func (r *dmRunner) runLocal(ctx context.Context, cmdline string, cause error) (string, int, error) {
+	out, code, err := sin.LocalRunner{Root: r.root}.Exec(ctx, cmdline)
+	if err != nil {
+		return "", -1, fmt.Errorf("pane write failed (%v) and the local fallback failed: %w", cause, err)
+	}
+	note := fmt.Sprintf("pane write failed (%s); the pane was bypassed and the command ran locally",
+		clipLine(cause.Error(), 200))
+	return note + "\n" + out, code, nil
+}
+
 // Shelf starts a command in its own shelved run and returns its pane id at
 // once. It registers with dm dev, so the run carries its repo, worktree and
 // branch, and `dm dev ls` finds it later.
@@ -126,9 +159,9 @@ func (r *dmRunner) Shelf(ctx context.Context, cmdline string) (string, error) {
 		args = append(args, "--group", r.group)
 	}
 	args = append(args, "sh", "-lc", cmdline)
-	out, err := dmCLI(ctx, r.root, args...)
+	out, err := r.call(ctx, r.root, args...)
 	if err != nil {
-		return "", fmt.Errorf("%s", strings.TrimSpace(out))
+		return "", fmt.Errorf("shelf: %w", err)
 	}
 	return strings.TrimSpace(out), nil
 }
@@ -235,7 +268,16 @@ func (r *dmRunner) execAction(ctx context.Context, action string) (string, error
 	if r.session != "" {
 		args = append(args, "-s", r.session)
 	}
-	return dmCLI(ctx, "", args...)
+	return r.call(ctx, "", args...)
+}
+
+// call reaches dm through the runner's seam, so a test can inject a transport
+// failure without a fake binary.
+func (r *dmRunner) call(ctx context.Context, dir string, args ...string) (string, error) {
+	if r.cli != nil {
+		return r.cli(ctx, dir, args...)
+	}
+	return dmCLI(ctx, dir, args...)
 }
 
 // dmAsker puts the model's questions to the operator through dm's ask store.
@@ -551,9 +593,19 @@ func dmCLI(ctx context.Context, dir string, args ...string) (string, error) {
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return string(out), fmt.Errorf("dm %s: %w", args[0], err)
+		return string(out), cliError("dm "+args[0], err, string(out))
 	}
 	return string(out), nil
+}
+
+// cliError names the call, the failure, and what dm said, so a failure reads
+// `dm exec: exit status 1: write-to: pane not found` and not a bare exit
+// status that leaves the operator guessing.
+func cliError(what string, err error, out string) error {
+	if msg := strings.TrimSpace(out); msg != "" {
+		return fmt.Errorf("%s: %w: %s", what, err, msg)
+	}
+	return fmt.Errorf("%s: %w", what, err)
 }
 
 // dmCLIStdin runs a dm verb with a body on stdin, for the verbs that take one.
@@ -565,7 +617,7 @@ func dmCLIStdin(ctx context.Context, dir string, body []byte, args ...string) (s
 	cmd.Stdin = strings.NewReader(string(body))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return string(out), fmt.Errorf("dm %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
+		return string(out), cliError("dm "+args[0], err, string(out))
 	}
 	return string(out), nil
 }
