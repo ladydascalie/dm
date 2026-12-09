@@ -35,12 +35,15 @@ func (NopHooks) Status(string, string) {}
 func (NopHooks) Post(string, string, string) {}
 
 // Question is one question the model puts to the operator. An option is a
-// label, because a bare index means nothing to the model.
+// label, because a bare index means nothing to the model. A description sits
+// beside its label at the same index, so a choice can say what it buys without
+// the label carrying the explanation.
 type Question struct {
-	Question    string   `json:"question"`
-	Header      string   `json:"header,omitempty"`
-	Options     []string `json:"options,omitempty"`
-	MultiSelect bool     `json:"multiSelect,omitempty"`
+	Question           string   `json:"question"`
+	Header             string   `json:"header,omitempty"`
+	Options            []string `json:"options,omitempty"`
+	OptionDescriptions []string `json:"optionDescriptions,omitempty"`
+	MultiSelect        bool     `json:"multiSelect,omitempty"`
 }
 
 // AskRequest is one ask: the questions, how long to wait, and the tool call that
@@ -53,7 +56,8 @@ type AskRequest struct {
 
 // Asker puts questions to the operator through the host and returns the answer
 // as prose the model can act on. A harness without one has no ask tool, because
-// a model that can ask and never be answered wastes the turn.
+// a model that can ask and never be answered wastes the turn. The turn gate
+// uses the same seam, so a host supplies one Asker for both doors.
 type Asker interface {
 	Ask(ctx context.Context, req AskRequest) (string, error)
 }

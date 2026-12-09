@@ -278,11 +278,13 @@ func TestTurnStopsAtItsCap(t *testing.T) {
 	if err == nil {
 		t.Fatal("the turn ran past its cap")
 	}
-	if !strings.Contains(err.Error(), "1000") {
-		t.Fatalf("err = %v, want the limit named", err)
+	// Past the cap the gate asks. This harness has no asker, so the turn writes
+	// its handoff and closes as truncated: one more call, never a silent abort.
+	if !strings.Contains(err.Error(), "1000") || !strings.Contains(err.Error(), "no asker") {
+		t.Fatalf("err = %v, want the cap and the missing asker named", err)
 	}
-	if n := calls.Load(); n != 1 {
-		t.Fatalf("calls = %d, want 1: the loop stops before another call", n)
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("calls = %d, want 2: the refused turn and its handoff", n)
 	}
 }
 
@@ -317,8 +319,8 @@ func TestLoadConfigDerivesTurnLimitFromBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := maxRounds * cfg.Budget; cfg.TurnLimit != want {
-		t.Fatalf("TurnLimit = %d, want %d: maxRounds * Budget", cfg.TurnLimit, want)
+	if want := cfg.Rounds * cfg.Budget; cfg.TurnLimit != want {
+		t.Fatalf("TurnLimit = %d, want %d: Rounds * Budget", cfg.TurnLimit, want)
 	}
 
 	// The cap follows the budget, because a round re-sends the folded prompt.
@@ -326,7 +328,7 @@ func TestLoadConfigDerivesTurnLimitFromBudget(t *testing.T) {
 	if cfg, err = LoadConfig(); err != nil {
 		t.Fatal(err)
 	}
-	if want := maxRounds * 1000; cfg.TurnLimit != want {
+	if want := cfg.Rounds * 1000; cfg.TurnLimit != want {
 		t.Fatalf("TurnLimit = %d, want %d after SIN_BUDGET", cfg.TurnLimit, want)
 	}
 

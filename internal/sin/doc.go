@@ -10,7 +10,8 @@
 //     tool.
 //   - A Hooks implementation carries status and box posts. NopHooks is inert.
 //   - An Asker puts a question to the operator. Without one there is no ask
-//     tool.
+//     tool, and a turn that runs out of rounds cannot ask to carry on: it hands
+//     off and returns that as a truncated turn.
 //
 // The package imports no other package of this module, so it builds and tests
 // alone.

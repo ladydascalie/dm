@@ -45,6 +45,9 @@ type Record struct {
 	// Input is the line the operator typed, when it differs from Msg.Content:
 	// a skill sends its expanded instructions as the message.
 	Input string `json:"input,omitempty"`
+	// Prompt is what the harness asked the operator at a gate. It is not a
+	// message: the model reads the answer only as the turn it ends.
+	Prompt string `json:"prompt,omitempty"`
 }
 
 // OpenSession opens the log for id under dir, creating it, and replays it.
@@ -120,6 +123,13 @@ func (s *Session) appendInput(msg Message, typed string) error {
 		return s.append(msg)
 	}
 	return s.write(Record{Kind: "msg", Msg: &msg, Input: typed})
+}
+
+// gate records one turn-gate exchange as its own kind: the question, the answer
+// and what the harness made of it. A replay then shows where the turn's
+// allowance grew and why it closed.
+func (s *Session) gate(question, note, answer string) error {
+	return s.write(Record{Kind: "gate", Note: note, Body: answer, Prompt: question})
 }
 
 // Note records one detail under its kind. The pane id lives here, so a

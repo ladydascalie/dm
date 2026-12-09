@@ -16,23 +16,28 @@ import (
 // DefaultModel is what a config with no model runs on.
 const DefaultModel = "deepseek/deepseek-v4.1-flash-1017"
 
+// DefaultRounds is how many model rounds a turn may run before the gate asks
+// the operator whether to carry on. It is the fallback for a config that sets
+// no allowance.
+const DefaultRounds = 24
+
 // DefaultTurnLimit is the fallback cap for a turn with no fold to derive from.
 // Zero disables the cap.
 const DefaultTurnLimit = 200000
 
 // defaultTurnLimit is the cap a turn gets when neither the file nor the
-// environment sets one. A turn may run maxRounds rounds, and every round
-// re-sends the folded prompt, so the worst honest turn is maxRounds prompts of
-// Budget size. Deriving the cap keeps it tied to the fold: raise the budget and
-// the cap follows.
+// environment sets one. A turn may run its allowance of rounds, and every round
+// re-sends the folded prompt, so the worst honest turn is that many prompts of
+// Budget size. Deriving the cap keeps it tied to both settings: raise the
+// budget or the allowance and the cap follows.
 //
 // A budget of zero switches the fold off. The prompt then has no size to
 // derive from, so the fallback guards the turn instead.
-func defaultTurnLimit(budget int) int {
+func defaultTurnLimit(rounds, budget int) int {
 	if budget <= 0 {
 		return DefaultTurnLimit
 	}
-	return maxRounds * budget
+	return rounds * budget
 }
 
 // Config is everything the core needs. Nothing here is a plugin point.
@@ -49,6 +54,9 @@ type Config struct {
 	Budget int
 	// TurnLimit is the tokens one turn may spend. Zero disables the cap.
 	TurnLimit int
+	// Rounds is the turn's allowance: how many model rounds run before the
+	// gate asks the operator whether to carry on.
+	Rounds int
 	// Runtime names the interpreter the run tool drives. "auto" probes the
 	// PATH at call time; any other value must resolve at call time.
 	Runtime string
@@ -142,6 +150,7 @@ type fileSettings struct {
 	Model     string
 	Budget    *int
 	TurnLimit *int
+	Rounds    *int
 	Runtime   string
 }
 
@@ -154,6 +163,7 @@ func LoadConfig() (Config, error) {
 		Dir:     dir,
 		State:   filepath.Join(stateHome(), "sin"),
 		Budget:  32000,
+		Rounds:  DefaultRounds,
 		Runtime: RuntimeAuto,
 	}
 	// turnSet records an explicit cap. Without one the cap is derived from the
@@ -175,6 +185,9 @@ func LoadConfig() (Config, error) {
 		c.TurnLimit = *fs.TurnLimit
 		turnSet = true
 	}
+	if fs.Rounds != nil {
+		c.Rounds = *fs.Rounds
+	}
 
 	if c.Model == "" {
 		c.Model = DefaultModel
@@ -193,6 +206,18 @@ func LoadConfig() (Config, error) {
 	if v := os.Getenv("SIN_MODEL"); v != "" {
 		c.Model = v
 	}
+	// The allowance is a count, never a switch: a turn of no rounds cannot
+	// answer, so a value below one is refused where a script reads it.
+	if v := os.Getenv("SIN_ROUNDS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return refuseLoad(c, &ConfigError{Err: fmt.Errorf("SIN_ROUNDS wants an integer, got %q", v)})
+		}
+		if n < 1 {
+			return refuseLoad(c, &ConfigError{Err: fmt.Errorf("SIN_ROUNDS is %d: give at least 1", n)})
+		}
+		c.Rounds = n
+	}
 	runtime, err := runtimeSetting(fs.Runtime, os.Getenv("SIN_RUNTIME"))
 	if err != nil {
 		return refuseLoad(c, err)
@@ -200,7 +225,7 @@ func LoadConfig() (Config, error) {
 	c.Runtime = runtime
 
 	if !turnSet {
-		c.TurnLimit = defaultTurnLimit(c.Budget)
+		c.TurnLimit = defaultTurnLimit(c.Rounds, c.Budget)
 	}
 
 	wd, err := os.Getwd()
@@ -262,7 +287,7 @@ func parseSettings(src string) (fileSettings, error) {
 			return fs, refusal(t.Line, "expected a node name, got %q", t.Value)
 		}
 		switch t.Value {
-		case "model", "budget", "turn-limit", "runtime":
+		case "model", "budget", "turn-limit", "rounds", "runtime":
 		default:
 			return fs, refusal(t.Line, "unknown node %q", t.Value)
 		}
@@ -293,7 +318,8 @@ func parseSettings(src string) (fileSettings, error) {
 }
 
 // setSetting assigns one node's value. A model and a runtime are strings; a
-// budget and a turn limit are non-negative integers, quoted or bare.
+// budget and a turn limit are non-negative integers, quoted or bare; a round
+// count is an integer of at least one.
 func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 	switch name {
 	case "model", "runtime":
@@ -313,6 +339,15 @@ func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 		return nil
 	}
 	n, err := strconv.Atoi(v.Value)
+	if name == "rounds" {
+		// A round count has a floor as well as a type: a turn of no rounds
+		// cannot answer, so the gate would ask before the first call.
+		if err != nil || n < 1 {
+			return refusal(v.Line, "rounds wants a whole number of rounds, at least 1, got %q", v.Value)
+		}
+		fs.Rounds = &n
+		return nil
+	}
 	if err != nil || n < 0 {
 		return refusal(v.Line, "%s wants a non-negative integer, got %q", name, v.Value)
 	}
