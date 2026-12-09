@@ -94,6 +94,13 @@ type model struct {
 	// live and think are the turn streaming now, drained from stream on a tick.
 	live, think string
 	stream      *streamBuffer
+	// liveStyled is the styled part of live: the rows built for the blocks the
+	// answer has closed, the width they were built at and where they end. It is
+	// kept so a tick that closes no block re-renders nothing.
+	liveStyled livePrefix
+	// liveParses counts the markdown parses the live answer has cost, so a test
+	// can prove a tick that closes nothing parses nothing.
+	liveParses int
 
 	// turns joins the turn goroutine on shutdown, so the log is closed after
 	// the last write rather than under it.
@@ -382,7 +389,7 @@ func (m *model) send(text string) []tui.Cmd {
 	m.busy = true
 	m.label = "thinking"
 	m.notice, m.noticeErr = "", false
-	m.live, m.think = "", ""
+	m.clearStream()
 	if m.stream != nil {
 		m.stream.start()
 	}
@@ -434,7 +441,7 @@ func (m *model) applyTurn(done turnDone) {
 	if m.stream != nil {
 		m.stream.settle()
 	}
-	m.live, m.think = "", ""
+	m.clearStream()
 	aborted := m.aborted
 	m.aborted = false
 	switch {
@@ -525,7 +532,7 @@ func (m *model) tick() {
 	if m.stream != nil {
 		text, think, stepped := m.stream.drain()
 		if stepped {
-			m.live, m.think = "", ""
+			m.clearStream()
 		}
 		m.live += text
 		m.think += think
@@ -533,6 +540,14 @@ func (m *model) tick() {
 	if m.busy {
 		m.spin++
 	}
+}
+
+// clearStream drops the streamed tail and the rows styled for it. Every place
+// that starts or ends a tail calls it, so no row built for one tail can be
+// painted under another.
+func (m *model) clearStream() {
+	m.live, m.think = "", ""
+	m.liveStyled = livePrefix{}
 }
 
 // shutdown stops a turn in flight and joins it, so the log is not closed under

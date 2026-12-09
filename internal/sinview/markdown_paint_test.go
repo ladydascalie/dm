@@ -90,7 +90,6 @@ func TestAnswerPaintsMarkdown(t *testing.T) {
 			t.Fatalf("the row above the heading holds %q at cell %d, want ground", c.Content, x)
 		}
 	}
-
 }
 
 // TestAnswerCarriesNoBackground proves the answer keeps the rail ground: no
@@ -111,23 +110,24 @@ func TestAnswerCarriesNoBackground(t *testing.T) {
 	}
 }
 
-// TestAnswerTailStaysPlainUntilItSettles pins the flicker: the live tail paints
-// the same answer as plain text, punctuation and all, and the settled copy in
-// the log paints it styled.
+// TestAnswerTailStaysPlainUntilItSettles pins the flicker: every block the live
+// tail has closed paints the way the settled copy will paint it, and the block
+// still arriving stays plain, punctuation and all, until it closes.
 func TestAnswerTailStaysPlainUntilItSettles(t *testing.T) {
-	live := modelFor(t, fakeLog(t, "main", userRecord("do it")), 60, 40)
-	live.live = styledAnswer
+	live := modelFor(t, fakeLog(t, "main", userRecord("do it")), 60, 60)
+	live.live = styledAnswer + "and **arriving** words"
 	live.busy = true
 	liveGrid := testutilGrid(t, live)
-	if text := gridText(liveGrid); !strings.Contains(text, "**bold**") {
-		t.Fatalf("the live tail is not plain markdown:\n%s", text)
+	if text := gridText(liveGrid); !strings.Contains(text, "**arriving**") {
+		t.Fatalf("the open block is not plain markdown:\n%s", text)
 	}
-	l := live.layoutOf()
-	for y := l.bodyTop; y < l.bodyTop+l.bodyRows; y++ {
-		for x := 0; x < live.cols; x++ {
-			if attrs := liveGrid.Cell(x, y).Style.Attrs; attrs&(vt.Bold|vt.Italic) != 0 {
-				t.Fatalf("live cell %d,%d carries weight or slant: %+v", x, y, attrs)
-			}
+	if c := cellOfText(t, liveGrid, "bold"); c.Style.Attrs&vt.Bold == 0 {
+		t.Fatalf("a closed block of the live tail is not styled: %+v", c)
+	}
+	y := rowFor(t, liveGrid, "**arriving**")
+	for x := 0; x < live.cols; x++ {
+		if attrs := liveGrid.Cell(x, y).Style.Attrs; attrs&(vt.Bold|vt.Italic) != 0 {
+			t.Fatalf("open block cell %d,%d carries weight or slant: %+v", x, y, attrs)
 		}
 	}
 

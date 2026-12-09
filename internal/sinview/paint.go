@@ -82,8 +82,8 @@ func (m *model) layoutOf() layout {
 		l.promptRows = max(min(m.promptHeight(l.width), max(bottom-l.header, 1)), 1)
 		l.prompt = bottom - l.promptRows + 1
 	}
-	// The bottom block grows up from the prompt: the attachment strip first,
-	// then the rule, which needs one body row between the header and itself.
+	// Above the prompt sit the attachment strip and the rule. The rule needs
+	// one body row between the header and itself.
 	top := l.prompt
 	if len(m.images) > 0 && top-1 > l.header {
 		l.strip = top - 1
@@ -642,9 +642,10 @@ func (m *model) answerRow(width int, row markdown.Row) []segment.Seg {
 }
 
 // answerSeg paints one span in sin's own palette: prose in the rail text, the
-// weight and slant the terminal already understands, code and the top two
-// heading levels in the accent, the third level and the quiet parts dim. No
-// role takes a background: the answer sits on the rail ground.
+// weight and slant the terminal already understands, code, links and the top two
+// heading levels in the accent, the third level and the quiet parts, strike
+// included, dim. No role takes a background: the answer sits on the rail
+// ground.
 func answerSeg(span markdown.Span) segment.Seg {
 	seg := segment.Seg{Text: span.Text, FG: th.Palette.RailText, BG: th.Palette.RailBG}
 	switch span.Role {
@@ -671,6 +672,12 @@ func answerSeg(span markdown.Span) segment.Seg {
 		seg.FG = fenceLabelColour()
 	case markdown.FenceBody:
 		seg.FG = th.Palette.RailText
+	case markdown.Strike:
+		// A struck word is quiet: the text is still read, the mark is not.
+		seg.FG = th.Palette.RailDim
+	case markdown.Link:
+		// A link has no destination to show, so the accent is its only mark.
+		seg.FG = th.Palette.BarAccent
 	}
 	return seg
 }
@@ -705,18 +712,189 @@ func (m *model) ground(width int) []segment.Seg {
 	}}
 }
 
-// liveRows is the turn streaming now: the reasoning behind ctrl+t, and the
-// answer as plain wrapped text.
+// liveRows is the turn streaming now: the reasoning behind ctrl+t, then the
+// answer in two parts. Every block the answer has closed is painted the way the
+// settled copy in the log will paint it, and the block still arriving stays
+// plain, so a block never changes its shape twice.
 func (m *model) liveRows(width int) [][]segment.Seg {
 	var out [][]segment.Seg
 	if m.showThink && strings.TrimSpace(m.think) != "" {
 		out = append(out, m.textRows("⋯ thinking", width, th.Palette.RailDim)...)
 		out = append(out, m.textRows(tailLines(m.think, 6), width, th.Palette.RailDim)...)
 	}
-	if strings.TrimSpace(m.live) != "" {
-		out = append(out, m.textRows(m.live, width, th.Palette.RailText)...)
+	if strings.TrimSpace(m.live) == "" {
+		return out
+	}
+	styled, plain := m.liveSplit(width)
+	out = append(out, styled...)
+	for _, row := range m.textRows(plain, width, th.Palette.RailText) {
+		// A blank row here is a blank line inside a fence that has not closed,
+		// and the renderer drops an empty code line, so the plain part does too.
+		if strings.TrimSpace(plainRow(row)) == "" {
+			continue
+		}
+		out = append(out, row)
 	}
 	return out
+}
+
+// livePrefix is the styled part of the answer streaming now: the rows built for
+// the closed prefix, the width and byte offset they were built at, and whether
+// the renderer glues the next block to the one that closed last, as it glues a
+// heading to its body.
+type livePrefix struct {
+	width int
+	at    int
+	glues bool
+	// refused says the renderer reads nothing in the prefix, as it reads
+	// nothing in a settled answer of the same shape: the tail stays plain.
+	refused bool
+	rows    [][]segment.Seg
+}
+
+// liveSentinel is the one-cell paragraph the closed prefix is parsed with. The
+// parse of the prefix and the sentinel together tells this side whether a
+// heading glues to the block below it, which the prefix alone cannot say.
+const liveSentinel = "s"
+
+// liveSplit renders the answer streaming now in two parts: the closed prefix
+// through the same markdown path as a settled answer, and the open block after
+// it as plain text. A block closes at a blank line outside an unclosed fence,
+// so a fence still arriving is plain and a finished one is styled.
+//
+// The closed prefix is styled once and kept, so a tick that closes nothing
+// parses nothing: only a width change or a newly closed block costs a parse.
+func (m *model) liveSplit(width int) ([][]segment.Seg, string) {
+	end := closedEnd(m.live)
+	// A new width, or an answer shorter than the rows already styled, makes the
+	// kept rows somebody else's: rebuild from the start.
+	if width != m.liveStyled.width || end < m.liveStyled.at {
+		m.liveStyled = livePrefix{width: width}
+	}
+	if end > m.liveStyled.at {
+		rows, glues := m.renderLivePrefix(width, m.live[:end])
+		refused := rows == nil && strings.TrimSpace(m.live[:end]) != ""
+		m.liveStyled = livePrefix{width: width, at: end, glues: glues, refused: refused, rows: rows}
+	}
+	if m.liveStyled.refused {
+		// An answer the renderer reads nothing in keeps today's plain rows, the
+		// way the settled copy falls back to them.
+		return nil, m.live
+	}
+	styled := m.liveStyled.rows
+	plain := dropBlankTail(m.live[end:])
+	if plain != "" && !m.liveStyled.glues {
+		// The open block sits below the prefix the way the settled copy spaces
+		// it: one blank row, unless the prefix ends in a heading that glues to
+		// it.
+		gap := m.answerRow(width, markdown.Row{{Text: " ", Role: markdown.Text}})
+		spaced := make([][]segment.Seg, 0, len(styled)+1)
+		spaced = append(spaced, styled...)
+		styled = append(spaced, gap)
+	}
+	return styled, plain
+}
+
+// renderLivePrefix renders a closed prefix and reports whether the renderer
+// glues the block after it to the prefix's last block. The sentinel paragraph is
+// parsed with the prefix, so the answer comes from the renderer and not from a
+// guess about the prefix's last block.
+func (m *model) renderLivePrefix(width int, prefix string) ([][]segment.Seg, bool) {
+	m.liveParses++
+	mdRows := markdown.Rows(prefix+liveSentinel, width)
+	if len(mdRows) == 0 {
+		return nil, true
+	}
+	// The sentinel's row is last, and the row above it is the separator the
+	// renderer puts before it: that is the separator the open block needs.
+	mdRows = mdRows[:len(mdRows)-1]
+	glues := true
+	if n := len(mdRows); n > 0 && spaceRow(mdRows[n-1]) {
+		mdRows, glues = mdRows[:n-1], false
+	}
+	if len(mdRows) == 0 {
+		return nil, glues
+	}
+	out := make([][]segment.Seg, 0, len(mdRows))
+	for _, row := range mdRows {
+		out = append(out, m.answerRow(width, row))
+	}
+	return out, glues
+}
+
+// spaceRow says whether a markdown row is a block separator: no ink in it.
+func spaceRow(row markdown.Row) bool {
+	for _, span := range row {
+		if strings.TrimSpace(span.Text) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// dropBlankTail drops a last line that holds nothing but spaces. A partial line
+// of whitespace is not text yet, and painting it would move the tail by a row
+// between two ticks.
+func dropBlankTail(s string) string {
+	i := strings.LastIndexByte(s, '\n') + 1
+	if strings.TrimSpace(s[i:]) == "" {
+		return s[:i]
+	}
+	return s
+}
+
+// closedEnd is the byte offset where the answer's last closed block ends: just
+// past the blank line that follows it, or past the fence that closes it. A blank
+// line inside a fence that has not closed is code, not a block boundary, so the
+// fence stays open here until its own closing line arrives. Zero means no block
+// has closed yet, so the whole answer is still the open block.
+func closedEnd(text string) int {
+	end := 0
+	ink := false
+	var fence byte // the fence's character while one is open
+	var run int    // its opening run of that character
+	for i := 0; i < len(text); {
+		line, next, blank := text[i:], len(text), false
+		if j := strings.IndexByte(line, '\n'); j >= 0 {
+			line, next, blank = line[:j], i+j+1, strings.TrimSpace(line[:j]) == ""
+		}
+		c, n, rest := fenceMarks(line)
+		switch {
+		case fence != 0:
+			// A closing fence is a run of the fence's own character at least as
+			// long as the one that opened it, and nothing else on the line.
+			if c == fence && n >= run && strings.TrimSpace(rest) == "" {
+				fence, run = 0, 0
+				end = next
+			}
+		case c != 0:
+			fence, run = c, n
+		case blank && ink:
+			end = next
+		}
+		if strings.TrimSpace(line) != "" {
+			ink = true
+		}
+		i = next
+	}
+	return end
+}
+
+// fenceMarks reads a fence line: the run of backticks or tildes that opens it,
+// and whatever follows the run. A line with no run of three is not a fence.
+func fenceMarks(line string) (byte, int, string) {
+	s := strings.TrimLeft(line, " \t")
+	if len(s) == 0 || (s[0] != '`' && s[0] != '~') {
+		return 0, 0, ""
+	}
+	n := 0
+	for n < len(s) && s[n] == s[0] {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, ""
+	}
+	return s[0], n, s[n:]
 }
 
 // tailLines is the last few lines of a stream, so the live area stays short.
