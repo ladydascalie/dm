@@ -220,48 +220,94 @@ func (m *model) panelRows(l layout) [][]segment.Seg {
 	return out
 }
 
-// pickerBody lays the picker under the conversation. The list owns the lower
-// rows and the conversation keeps the ones above it, so a command being picked
-// never covers what the operator just read. The panel, when one is open, keeps
-// the body to itself.
+// The picker's shape: the list sets its names in from the content margin, the
+// hint column is fixed by the table rather than by the rows on screen, and the
+// list is a block with air above and below it. The air is a taste value like
+// turnGap, and the gap is what a name needs after it before its hint.
+const (
+	pickerInset = 2
+	pickerGap   = 2
+)
+
+// pickerBody lays the picker under the conversation as a block of its own: one
+// blank ground row above the list and one below, so the conversation, the list
+// and the prompt rule never touch. The block spends the body's rows and the
+// conversation keeps the ones it does not take, so a command being picked never
+// covers what the operator just read. The panel, when one is open, keeps the
+// body to itself.
 func (m *model) pickerBody(l layout) [][]segment.Seg {
-	list := m.pickerRows(l)
-	n := min(len(list), l.bodyRows)
-	var rows [][]segment.Seg
-	if above := l.bodyRows - n; above > 0 {
+	if l.bodyRows <= 0 {
+		return nil
+	}
+	matches := m.pickerMatches()
+	sel := m.pickerSel(matches)
+	block := m.pickerBlock(l.width, l.bodyRows, m.pickerListRows(l.width, matches, sel), sel)
+	if above := l.bodyRows - len(block); above > 0 {
 		conv := append([][]segment.Seg{}, m.transcript(l.width)...)
 		conv = append(conv, m.liveRows(l.width)...)
-		rows = window(conv, above, l.width, &m.offset)
+		return append(window(conv, above, l.width, &m.offset), block...)
 	}
-	// A list longer than the body keeps its head, because the best matches are
-	// at the top and the selection is reset to the first of them.
-	return append(rows, list[:n]...)
+	return block
 }
 
-// pickerRows paints the commands the filter keeps, in ranked order. The
-// selected row is read as the model last settled it; a query typed since then
-// puts the selection back on the first row without writing the model, because
-// paint is not a place that changes state.
-func (m *model) pickerRows(l layout) [][]segment.Seg {
-	matches := m.pickerMatches()
-	sel := 0
-	if len(matches) > 0 {
-		sel = m.pick
-		if m.pickerQuery() != m.pickQuery {
-			sel = 0
-		}
-		sel = min(max(sel, 0), len(matches)-1)
+// pickerSel is the row the list paints as selected. The model's pick is read as
+// it last settled it; a query typed since then puts the selection on the first
+// row without writing the model, because paint is not a place that changes
+// state. A list with no rows has no selection.
+func (m *model) pickerSel(matches []int) int {
+	if len(matches) == 0 {
+		return -1
+	}
+	sel := m.pick
+	if m.pickerQuery() != m.pickQuery {
+		sel = 0
+	}
+	return min(max(sel, 0), len(matches)-1)
+}
+
+// pickerListRows paints every command the filter keeps, in ranked order, or one
+// dim row when it keeps none, so the picker never collapses to nothing while
+// the operator types.
+func (m *model) pickerListRows(width int, matches []int, sel int) [][]segment.Seg {
+	if len(matches) == 0 {
+		return [][]segment.Seg{m.pickerNoteRow(width, "no command matches")}
 	}
 	out := make([][]segment.Seg, 0, len(matches))
 	for i, at := range matches {
-		out = append(out, m.pickerRow(l.width, commandTable[at], i == sel))
+		out = append(out, m.pickerRow(width, commandTable[at], i == sel))
 	}
 	return out
 }
 
-// pickerRow paints one command row: the name, then its hint, padded to the
-// content width so the focus ground fills the row. The selected row takes the
-// focus ground and the accent name; the hint stays dim on both.
+// pickerBlock fits the list and its air into the body's rows. The air comes off
+// first, the trailing blank before the leading one, because a list that fills
+// the body is more use than a blank row. A list still longer than the body
+// keeps its head, where the best matches are, and slides only as far as the
+// selection needs, so the row the operator picked is never the one dropped.
+func (m *model) pickerBlock(width, budget int, list [][]segment.Seg, sel int) [][]segment.Seg {
+	airAbove := len(list)+1 <= budget
+	airBelow := len(list)+2 <= budget
+	visible := min(len(list), budget)
+	start := 0
+	if sel >= visible {
+		start = sel - visible + 1
+	}
+	start = min(max(start, 0), max(len(list)-visible, 0))
+	out := make([][]segment.Seg, 0, budget)
+	if airAbove {
+		out = append(out, m.ground(width))
+	}
+	out = append(out, list[start:start+visible]...)
+	if airBelow {
+		out = append(out, m.ground(width))
+	}
+	return out
+}
+
+// pickerRow paints one command row: a two-cell inset, the name in a column, the
+// hint where that column puts it, and the row's own ground to the content
+// width. The selected row keeps the focus ground across the whole width, with
+// the accent name; the hint stays dim on both.
 func (m *model) pickerRow(width int, entry commandEntry, selected bool) []segment.Seg {
 	bg := th.Palette.RailBG
 	nameFG := th.Palette.RailText
@@ -269,15 +315,55 @@ func (m *model) pickerRow(width int, entry commandEntry, selected bool) []segmen
 		bg = th.Palette.RailFocusBG
 		nameFG = th.Palette.BarAccent
 	}
-	segs := []segment.Seg{{Text: entry.Name, FG: nameFG, BG: bg}}
+	segs := []segment.Seg{
+		{Text: strings.Repeat(" ", pickerInset), FG: bg, BG: bg},
+		{Text: padTo(entry.Name, pickerNameWidth()), FG: nameFG, BG: bg},
+	}
 	if entry.Hint != "" {
-		segs = append(segs, segment.Seg{Text: "  " + entry.Hint, FG: th.Palette.RailDim, BG: bg})
+		segs = append(segs, segment.Seg{
+			Text: strings.Repeat(" ", pickerGap) + entry.Hint,
+			FG:   th.Palette.RailDim,
+			BG:   bg,
+		})
 	}
 	segs = segment.ClipSegs(segs, max(width, 0))
 	if pad := width - segment.SegCells(segs); pad > 0 {
 		segs = append(segs, segment.Seg{Text: strings.Repeat(" ", pad), FG: bg, BG: bg})
 	}
 	return segs
+}
+
+// pickerNoteRow is the picker's one row for a query that matches nothing: dim,
+// inset like a command, and padded to the content width so the block keeps its
+// shape.
+func (m *model) pickerNoteRow(width int, text string) []segment.Seg {
+	segs := []segment.Seg{{
+		Text: strings.Repeat(" ", pickerInset) + text,
+		FG:   th.Palette.RailDim,
+		BG:   th.Palette.RailBG,
+	}}
+	segs = segment.ClipSegs(segs, max(width, 0))
+	if pad := width - segment.SegCells(segs); pad > 0 {
+		segs = append(segs, segment.Seg{Text: strings.Repeat(" ", pad), FG: th.Palette.RailBG, BG: th.Palette.RailBG})
+	}
+	return segs
+}
+
+// pickerNameWidth is the widest name in the whole table, which fixes the hint
+// column. Measuring the table and not the filtered rows keeps the hints still
+// as the query narrows.
+func pickerNameWidth() int {
+	w := 0
+	for _, c := range commandTable {
+		w = max(w, cells.Cells(c.Name))
+	}
+	return w
+}
+
+// pickerHintCol is where a hint starts, counted from the content margin: the
+// inset, the name column, and the gap.
+func pickerHintCol() int {
+	return pickerInset + pickerNameWidth() + pickerGap
 }
 
 // transcript is the conversation read from the log: user turns as focus bands,
