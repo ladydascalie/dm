@@ -49,14 +49,30 @@ const runtimeSet = "python3, python, lua, node, deno, auto"
 // addRun registers the batch door. Its description is the whole contract: the
 // model sees this and nothing else.
 func (r *registry) addRun() {
+	// The description names the interpreter a call with no language gets, so
+	// the model reads the default instead of guessing. It resolves through the
+	// same function --config prints with, so the two cannot disagree.
+	language := "python3, python, lua, node or deno."
+	clause := "Language names one of the known interpreters; nothing is installed to default to, so pass one."
+	if name, _, err := runtimeDefault(r.runtime); err == nil {
+		language += " Defaults to " + name + "."
+		clause = "Language names one of the known interpreters and defaults to " + name + "."
+	}
 	r.add("run", "The batch door: one script per call. Write the whole job in one script. "+
 		"Print only the value the next step needs, because the output is capped. "+
 		"Call the sin-tool-* programs as subprocesses when the script needs a tool. "+
-		"Language names one of the known interpreters and defaults to the resolved runtime.",
+		clause,
 		object(map[string]any{
 			"script":   strProp("The whole job, in one script."),
-			"language": strProp("python3, python, lua, node or deno. Defaults to the resolved runtime."),
+			"language": strProp(language),
 		}, "script"), r.runTool)
+}
+
+// runtimeDefault resolves the interpreter a call with no language gets. The
+// --config row and the run tool's description both read it, so the print and
+// the call answer with one interpreter.
+func runtimeDefault(configured string) (name, path string, err error) {
+	return pickRuntime("", configured, exec.LookPath)
 }
 
 // runTool writes the script to a temp file, runs it through the same Runner

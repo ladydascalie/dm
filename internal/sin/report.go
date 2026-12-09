@@ -24,6 +24,10 @@ func ReportConfig(w io.Writer, cfg Config) {
 	} else {
 		fmt.Fprintf(w, "turn cap off\n")
 	}
+	// The runtime sits beside the settings it changes, and it is named after
+	// the turn cap because the cap is the other derived value. The resolver is
+	// the one the run tool calls, so this row cannot disagree with the door.
+	runtimeRow(w, cfg.Runtime)
 	fmt.Fprintf(w, "dir      %s\n", cfg.Dir)
 	presence(w, "config", filepath.Join(cfg.Dir, "config.json"))
 	presence(w, "prompt", filepath.Join(cfg.Dir, "system.md"))
@@ -42,6 +46,25 @@ func ReportConfig(w io.Writer, cfg Config) {
 	presence(w, "tools", filepath.Join(cfg.Dir, "tools"))
 	presence(w, "shipped", filepath.Join(cfg.State, "tools"))
 	presence(w, "state", cfg.State)
+}
+
+// runtimeRow names the interpreter a run call would use and where it lives. An
+// auto pick is marked as one, so a probe's surprise reads as a surprise; a
+// configured name prints bare. Nothing resolved prints none.
+func runtimeRow(w io.Writer, configured string) {
+	source := ""
+	if configured == "" || configured == RuntimeAuto {
+		source = "auto: "
+	}
+	name, path, err := runtimeDefault(configured)
+	if err != nil {
+		if source == "" {
+			source = configured + ": "
+		}
+		fmt.Fprintf(w, "%-8s %snone\n", "runtime", source)
+		return
+	}
+	fmt.Fprintf(w, "%-8s %s%s (%s)\n", "runtime", source, name, path)
 }
 
 // presence names one path and whether it is on disk.
@@ -127,6 +150,9 @@ func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
 		skills:   prompts.SkillMap(),
 		session:  session,
 		toolsDir: toolsDir,
+		// The same runtime a live agent passes, so the run tool described by
+		// the listing names the default the config row names.
+		runtime: cfg.Runtime,
 	})
 	env := o.Env
 	if env == nil {
