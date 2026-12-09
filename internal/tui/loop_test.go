@@ -75,7 +75,9 @@ type stubView struct {
 	keys       int
 	ticks      int
 	onKey      func(v *stubView) []Cmd
-	notice     any
+	// notice is written by the loop goroutine and read by the test's.
+	noticeMu sync.Mutex
+	notice   any
 }
 
 func (v *stubView) Resize(cols, rows int) { v.cols, v.rows = cols, rows }
@@ -95,7 +97,18 @@ func (v *stubView) Tick() []Cmd {
 	return nil
 }
 
-func (v *stubView) Apply(msg any) { v.notice = msg }
+func (v *stubView) Apply(msg any) {
+	v.noticeMu.Lock()
+	defer v.noticeMu.Unlock()
+	v.notice = msg
+}
+
+// lastNotice is the notice the view holds, for a test reading it.
+func (v *stubView) lastNotice() any {
+	v.noticeMu.Lock()
+	defer v.noticeMu.Unlock()
+	return v.notice
+}
 
 func (v *stubView) Paint(w io.Writer) error {
 	_, err := fmt.Fprintf(w, "frame %dx%d keys=%d ticks=%d\n%s",
@@ -208,9 +221,9 @@ func TestLoopTakesTheScreenBackAfterAProgram(t *testing.T) {
 		t.Fatalf("the loop left the screen %d times, want 1 before it closes: %q", n, out.String())
 	}
 	// The program's answer is the notice the view shows next.
-	notice, ok := v.notice.(Notice)
+	notice, ok := v.lastNotice().(Notice)
 	if !ok || notice.Text != "program done" || notice.Err != nil {
-		t.Fatalf("the view got %+v, want the program's notice", v.notice)
+		t.Fatalf("the view got %+v, want the program's notice", v.lastNotice())
 	}
 	// The last frame after the program is a whole frame, not a stray escape.
 	after := out.String()[strings.LastIndex(out.String(), enterScreen):]
