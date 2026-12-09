@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -252,12 +253,12 @@ func TestCodeBridgePaneStart(t *testing.T) {
 // the same socket, and the job reply still arrives.
 func TestCodeBridgeProtocol(t *testing.T) {
 	b, _ := newTestBridge(t, sleepPID(t))
-	b.OnToolCall(func(_ context.Context, name string, args json.RawMessage) (string, error) {
-		if name != "read" {
-			t.Errorf("tool = %q, want read", name)
+	b.OnCall(func(_ context.Context, frame bridgeFrame) (string, error) {
+		if frame.Tool != "read" {
+			t.Errorf("tool = %q, want read", frame.Tool)
 		}
-		if string(args) != `{"path":"x"}` {
-			t.Errorf("args = %s", args)
+		if string(frame.Args) != `{"path":"x"}` {
+			t.Errorf("args = %s", frame.Args)
 		}
 		return "file body", nil
 	})
@@ -483,6 +484,14 @@ func TestCodeBridgeProgram(t *testing.T) {
 		t.Skip("no node on PATH")
 	}
 	b, _ := newTestBridge(t, 0)
+	// The program asks the catalogue before it runs; this test has no registry,
+	// so the list is empty and no tool is reachable.
+	b.OnCall(func(_ context.Context, frame bridgeFrame) (string, error) {
+		if frame.Catalog != "" {
+			return "[]", nil
+		}
+		return "", fmt.Errorf("no tool named %q", frame.Tool)
+	})
 	if err := os.MkdirAll(b.work, 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -73,20 +73,30 @@ func (r *registry) toolSearch(_ context.Context, raw json.RawMessage) string {
 	return b.String()
 }
 
-// deferredCatalog is every undeclared deferred tool of the connected servers,
-// sorted by name. A hidden tool never reaches it, and neither does a tool whose
-// exposure is another door.
-func (r *registry) deferredCatalog() []searchHit {
+// catalog is every deferred tool of the connected servers, sorted by name,
+// whether or not a search already declared it. A hidden tool never reaches it,
+// and neither does a tool whose exposure is another door.
+func (r *registry) catalog() []searchHit {
 	var out []searchHit
 	for _, name := range r.names() {
 		spec := r.fns[name]
-		if !strings.HasPrefix(spec.origin, mcpOriginPrefix) {
-			continue
-		}
-		if spec.exposure != ExposureDeferred || r.declared(name) {
+		if !strings.HasPrefix(spec.origin, mcpOriginPrefix) || spec.exposure != ExposureDeferred {
 			continue
 		}
 		out = append(out, searchHit{Name: name, Origin: spec.origin, Desc: oneLine(spec.about)})
+	}
+	return out
+}
+
+// deferredCatalog is the catalog minus what is already declared: what a search
+// may still offer.
+func (r *registry) deferredCatalog() []searchHit {
+	all := r.catalog()
+	out := make([]searchHit, 0, len(all))
+	for _, hit := range all {
+		if !r.declared(hit.Name) {
+			out = append(out, hit)
+		}
 	}
 	return out
 }

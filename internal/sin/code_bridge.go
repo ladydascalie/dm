@@ -76,13 +76,20 @@ type bridgeFrame struct {
 	Stdout string          `json:"stdout,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
 	Error  string          `json:"error,omitempty"`
-	// tool call, the bridge to sin
-	Tool string          `json:"tool,omitempty"`
-	Args json.RawMessage `json:"args,omitempty"`
-	// tool reply, sin to the bridge
+	// a script's call, the bridge to sin: one tool by name, or one catalogue
+	// read (search, describe, all).
+	Tool    string          `json:"tool,omitempty"`
+	Args    json.RawMessage `json:"args,omitempty"`
+	Catalog string          `json:"catalog,omitempty"`
+	Query   string          `json:"query,omitempty"`
+	Limit   int             `json:"limit,omitempty"`
+	// the call's reply, sin to the bridge
 	ID      int    `json:"id,omitempty"`
 	Content string `json:"content,omitempty"`
 }
+
+// call reports whether the frame is a script asking sin for something.
+func (f bridgeFrame) call() bool { return f.Tool != "" || f.Catalog != "" }
 
 // CodeBridge is one session's script peer. It is built at a registry build and
 // starts its program on the first job, so a session that never runs a script
@@ -93,9 +100,10 @@ type CodeBridge struct {
 	// adoption record.
 	work    string
 	program string
-	// callTool answers a {tool, args} frame. Nil refuses every call, which is
-	// what a build with no tool surface wants.
-	callTool func(ctx context.Context, name string, args json.RawMessage) (string, error)
+	// call answers one of a script's frames: a tool call or a catalogue read.
+	// Nil refuses every call, which is what a build with no tool surface
+	// wants.
+	call func(ctx context.Context, frame bridgeFrame) (string, error)
 
 	mu    sync.Mutex
 	nonce string
@@ -147,10 +155,11 @@ func InstallBridge(dir string) error {
 // Session records where the bridge's program lives, for a report.
 func (b *CodeBridge) Program() string { return b.program }
 
-// OnToolCall sets the door a script's tools.<name>(args) reaches. The registry
-// wires it to its own run path, so a script calls the same tools the model does.
-func (b *CodeBridge) OnToolCall(call func(ctx context.Context, name string, args json.RawMessage) (string, error)) {
-	b.callTool = call
+// OnCall sets the door a script reaches: tools.<name>(args), searchTools,
+// describeTool and ALL_TOOLS all arrive here. The registry wires it to its own
+// execution path, so a script calls the same tools the model does.
+func (b *CodeBridge) OnCall(call func(ctx context.Context, frame bridgeFrame) (string, error)) {
+	b.call = call
 }
 
 // Job runs one script and returns its result. A bridge that does not answer is
@@ -275,11 +284,11 @@ func (b *CodeBridge) attempt(ctx context.Context, script string, timeout time.Du
 			}
 			return CodeResult{}, fmt.Errorf("bridge: reply: %w", err)
 		}
-		if frame.Tool != "" {
+		if frame.call() {
 			reply := bridgeFrame{ID: frame.ID}
-			if b.callTool == nil {
+			if b.call == nil {
 				reply.Error = "no tool surface"
-			} else if content, err := b.callTool(ctx, frame.Tool, frame.Args); err != nil {
+			} else if content, err := b.call(ctx, frame); err != nil {
 				reply.Error = err.Error()
 			} else {
 				reply.Content = content

@@ -163,7 +163,8 @@ func newRegistry(c toolsConfig) *registry {
 		r.notes = append(r.notes, err.Error())
 	}
 	if r.code != nil {
-		r.code.OnToolCall(r.callTool)
+		r.code.OnCall(r.scriptCall)
+		r.addCode()
 	}
 
 	if len(r.skills) > 0 {

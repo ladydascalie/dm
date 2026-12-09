@@ -99,32 +99,45 @@ async function connectLoop(path) {
   }
 }
 
-// toolProxy answers tools.<name>(args) over the same socket: one {tool, args}
-// frame out with its own id, one {content} frame in.
-function toolProxy(socket, next) {
+// caller is the sandbox's door to sin: one frame out with its own id, one reply
+// in, and an error frame becomes a thrown error inside the script.
+function caller(socket, next) {
   const ids = { seq: 0 };
-  return new Proxy(
-    {},
-    {
-      get(_target, name) {
-        if (typeof name !== "string") {
-          return undefined;
-        }
-        return async (args) => {
-          const id = ++ids.seq;
-          await writeLine(socket, { id, tool: name, args: args === undefined ? {} : args });
-          const reply = JSON.parse(await next());
-          if (reply.id !== id) {
-            throw new Error(`bridge: the tool reply carried id ${reply.id}, want ${id}`);
-          }
-          if (reply.error) {
-            throw new Error(reply.error);
-          }
-          return reply.content;
-        };
-      },
-    },
-  );
+  return async (frame) => {
+    const id = ++ids.seq;
+    await writeLine(socket, { id, ...frame });
+    const reply = JSON.parse(await next());
+    if (reply.id !== id) {
+      throw new Error(`bridge: the reply carried id ${reply.id}, want ${id}`);
+    }
+    if (reply.error) {
+      throw new Error(reply.error);
+    }
+    return reply.content;
+  };
+}
+
+// text and image build the content a script returns: the tool result keeps the
+// text, and names an image rather than carrying its bytes.
+function text(value) {
+  return { text: value === undefined ? "" : String(value) };
+}
+
+function image(mime, base64) {
+  return { image: { mime: String(mime), data: String(base64) } };
+}
+
+// searchTools reads the deferred catalog, and describeTool reads one tool of the
+// same catalog, plus its schema.
+async function searchTools(socket, next, query, opts) {
+  const call = caller(socket, next);
+  const limit = opts && opts.limit ? opts.limit : 0;
+  return JSON.parse(await call({ catalog: "search", query: String(query), limit }));
+}
+
+async function describeTool(socket, next, name) {
+  const call = caller(socket, next);
+  return JSON.parse(await call({ catalog: "describe", query: String(name) }));
 }
 
 // runJob runs one script as the body of an async function, with console.log
@@ -136,8 +149,36 @@ async function runJob(socket, next, script) {
     printed.push(parts.map((part) => String(part)).join(" "));
   };
   try {
-    const run = new AsyncFunction("tools", script);
-    const value = await run(toolProxy(socket, next));
+    const call = caller(socket, next);
+    const allTools = JSON.parse(await call({ catalog: "all" }));
+    const tools = new Proxy(
+      {},
+      {
+        get(_target, name) {
+          if (typeof name !== "string") {
+            return undefined;
+          }
+          return async (args) => call({ tool: name, args: args === undefined ? {} : args });
+        },
+      },
+    );
+    const run = new AsyncFunction(
+      "tools",
+      "searchTools",
+      "describeTool",
+      "ALL_TOOLS",
+      "text",
+      "image",
+      script,
+    );
+    const value = await run(
+      tools,
+      (query, opts) => searchTools(socket, next, query, opts),
+      (name) => describeTool(socket, next, name),
+      allTools,
+      text,
+      image,
+    );
     return { ok: true, stdout: printed.join("\n"), result: value === undefined ? null : value, error: "" };
   } catch (err) {
     return { ok: false, stdout: printed.join("\n"), result: null, error: String(err && err.message ? err.message : err) };
