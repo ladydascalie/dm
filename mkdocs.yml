@@ -115,6 +115,7 @@ nav:
   - Demos: docs/demos.md
   - Internals:
       - docs/internals/README.md
+      - Design intent: docs/internals/00-design.md
       - Entry point: docs/internals/01-entry-point.md
       - Lifecycle and state: docs/internals/02-lifecycle.md
       - The protocol: docs/internals/03-protocol.md

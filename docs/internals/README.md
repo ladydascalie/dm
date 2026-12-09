@@ -28,6 +28,10 @@ slave end (`internal/pane/run.go#paneProc.startShell`). [Lifecycle and
 state](02-lifecycle.md) defines the four nouns, and says what each teardown word
 destroys: `kill`, `reset`, `purge` and `reap`.
 
+[Design intent](00-design.md) sits before the numbered path: it states the
+three primitives of the control plane and the boundary that says which of them
+owns a knob, so a change that crosses them is a design question first.
+
 The audience is a Go developer who has never seen this repo. Every page cites
 the file and the declaration behind each claim, so you can check the claim
 against the tree. The tree does not restate the guide, does not document a
@@ -57,6 +61,10 @@ rule by hand.
 Read the numbered path from the top. The reason beside each stop says what the
 page unlocks. You do not need every page for every change. You do need 01 to 03
 before any change that crosses a process.
+
+0. [Design intent](00-design.md). Three primitives of one control plane, hard
+   inference against soft, and the boundary that decides whether a knob belongs
+   to dm, to the plan or to sin. Read it before you decide where a change goes.
 
 1. [Entry point](01-entry-point.md). Which word starts which of the six roles,
    who spawns whom, and where the files live. Read it to learn which process
