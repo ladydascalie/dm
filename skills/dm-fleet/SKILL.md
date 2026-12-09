@@ -198,6 +198,60 @@ of every worker agent that still says `working`.
 While a watch runs, do your own work: read reports, answer blocked worker
 agents, split units. Do not idle on a long wait.
 
+## The gate
+
+A turn spends a round allowance, and `rounds` in the lane's `config.kdl` sets
+it. The default is 96. When the allowance is spent and the model still wants a
+tool, the turn stops to ask instead of giving up quietly. A Continue buys the
+same block again, so the next gate comes one block later.
+
+The ask announces itself on the box under the lane's own key:
+`gate/<encounter>/<minion>` when the pane carries `DM_ENCOUNTER` and
+`DM_MINION`, `gate/<session>` when it carries neither.
+
+```sh
+dm msg list --prefix gate/ --json | jq -r '.entries[] | [.key, .msg, .body] | @tsv'
+```
+
+One line names the ask id and the decision: `a7: continue after 96 rounds,
+$0.42 this turn`. The body carries the pane, the rounds, the allowance and the
+turn's cost, one per line. Read the body before you decide, because the cost is
+the part the lane cannot judge for you.
+
+Answer with the ask id, and the answer on stdin. Continue is option 0, Hand off
+is option 1:
+
+```sh
+echo '{"items":[{"questionIndex":0,"optionIndexes":[0]}]}' | dm ask answer a7   # Continue
+echo '{"items":[{"questionIndex":0,"optionIndexes":[1]}]}' | dm ask answer a7   # Hand off
+echo '{"cancel":true}' | dm ask answer a7                                      # decline
+```
+
+`dm ask list` prints the open asks with their ids when you hold no line. The
+ask and the box live in the lane's session, so add `-s <session>` when that
+session is not yours.
+
+What the lane does with each answer:
+
+| answer | what the lane does |
+| --- | --- |
+| Continue | the allowance grows by one block, and the turn runs on |
+| Hand off | one tool-less round writes what is done, what is left and the next step, then the turn ends as done with `turn closed at round N` |
+| a cancel, an ask error, or five minutes of silence | the same handoff, because anything but Continue stops the turn |
+
+Five minutes is the gate's own wait, and silence is the safe direction. An
+answer that is late, unreadable or absent never lets a lane run unattended.
+
+The policy is the operator's:
+
+- Answer Continue when the unit is on its brief and the spend is ordinary.
+- Hand off when the work is drifting, when the same tool call keeps failing, or
+  when the decision is the operator's. In that last case, open your own ask to
+  the operator and answer the gate with what they say.
+
+The model's own ask tool questions are not on `gate/`. They belong to the
+operator, and they are never the parent's to answer.
+
 ## Do not
 
 - Do not commit a worker agent's work.
