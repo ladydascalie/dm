@@ -73,6 +73,39 @@ func TestEnterSendsAndApplyEndsTheTurn(t *testing.T) {
 	}
 }
 
+// TestEnterSendsTheWholeLinePastTheRow pins the send path against the row: the
+// line may be longer than the prompt row, and enter sends every rune of it, not
+// the window the row shows. The trim still decides whether a line is sent.
+func TestEnterSendsTheWholeLinePastTheRow(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 40, 12
+	fake := &fakeChat{}
+	m.agent = fake
+	line := strings.Repeat("ab", 40)
+	typeLine(m, line)
+	if got := string(m.prompt); got != line {
+		t.Fatalf("the line holds %d runes, want all %d", len(got), len(line))
+	}
+
+	cmds := m.key(tui.Key{Name: "enter"})
+	if len(cmds) != 1 || cmds[0].Read == nil {
+		t.Fatalf("enter asked for %+v, want one read", cmds)
+	}
+	m.apply(cmds[0].Read())
+	if fake.input != line {
+		t.Fatalf("the loop saw %d runes, want the whole line of %d", len(fake.input), len(line))
+	}
+
+	// A line of spaces is still nothing to send, and the field keeps it.
+	typeLine(m, "   ")
+	if cmds := m.key(tui.Key{Name: "enter"}); cmds != nil || fake.calls != 1 {
+		t.Fatalf("a blank line asked for %v across %d calls", cmds, fake.calls)
+	}
+	if got := string(m.prompt); got != "   " {
+		t.Fatalf("a blank line left %q, want the field as typed", got)
+	}
+}
+
 // TestEscAbortsTheTurn pins the abort path: esc cancels the turn in flight and
 // the notice names the cancellation, not a failure.
 func TestEscAbortsTheTurn(t *testing.T) {

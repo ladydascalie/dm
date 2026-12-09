@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"dm/internal/cells"
 	"dm/internal/palette"
 	"dm/internal/segment"
 	"dm/internal/sin"
@@ -270,7 +269,7 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		}
 	default:
 		r, ok := printable(k.Name)
-		if !ok || cells.Cells(string(m.prompt))+cells.Cells(string(r)) > m.promptLimit() {
+		if !ok {
 			return nil
 		}
 		m.prompt = append(m.prompt, 0)
@@ -290,13 +289,6 @@ func printable(name string) (rune, bool) {
 		return 0, false
 	}
 	return r[0], true
-}
-
-// promptLimit caps the line at the cells the prompt row can show, so the caret
-// never scrolls off a line the operator typed. It counts cells: a wide rune
-// takes two of them.
-func (m *model) promptLimit() int {
-	return max(m.cols-4, 1)
 }
 
 // bodyRows is how many rows the transcript gets at this size. It is the same

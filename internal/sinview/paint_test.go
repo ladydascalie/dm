@@ -227,23 +227,99 @@ func TestPromptRowKeepsTheCaretOnWideRunes(t *testing.T) {
 	}
 }
 
-// TestPromptLimitCountsCells pins the line cap in cells: two wide runes fill a
-// four-cell prompt, and the next rune is refused.
-func TestPromptLimitCountsCells(t *testing.T) {
-	m := newModel("main")
-	m.cols, m.rows = 8, 4
-	if got := m.promptLimit(); got != 4 {
-		t.Fatalf("the prompt limit is %d cells, want 4", got)
-	}
-	for _, name := range []string{"日", "本"} {
-		m.key(tui.Key{Name: name})
-	}
-	if len(m.prompt) != 2 || m.caret != 2 {
-		t.Fatalf("two wide runes left %q caret %d, want two runes and caret 2", string(m.prompt), m.caret)
-	}
-	m.key(tui.Key{Name: "x"})
-	if len(m.prompt) != 2 {
-		t.Fatalf("a rune past the cell cap was inserted: %q", string(m.prompt))
+// TestPromptKeepsALinePastTheRow pins the inverse of the old cap: the line keeps
+// every cell past the row width, and the row windows it around the caret instead
+// of refusing a rune. The frame stays one physical row per model row and the
+// prompt row is exactly the pane wide at every size, so nothing wraps.
+func TestPromptKeepsALinePastTheRow(t *testing.T) {
+	for _, cols := range []int{8, 40, 80} {
+		m := newModel("main")
+		m.cols, m.rows = cols, 6
+		l := m.layoutOf()
+		room := max(l.width-2, 0)
+		// Two wide runes close the line, so the cell count is wider than the
+		// rune count and a cap that counted runes would still refuse it.
+		line := strings.Repeat("x", room+16) + "日本"
+		typeLine(m, line)
+
+		if got := string(m.prompt); got != line {
+			t.Fatalf("%d cols: the line holds %d runes, want all %d", cols, len([]rune(got)), len([]rune(line)))
+		}
+		if got, want := cells.Cells(line), room+20; got != want {
+			t.Fatalf("%d cols: the line covers %d cells, want %d", cols, got, want)
+		}
+		if m.caret != len(m.prompt) {
+			t.Fatalf("%d cols: the caret is at %d, want the end %d", cols, m.caret, len(m.prompt))
+		}
+
+		// caretCol reads the prompt row's reverse-video cell, or -1 when the
+		// caret is not painted on it.
+		caretCol := func() int {
+			grid := testutilGrid(t, m)
+			for x := 0; x < cols; x++ {
+				if grid.Cell(x, l.prompt).Style.Attrs&vt.Reverse != 0 {
+					return x
+				}
+			}
+			return -1
+		}
+		inRoom := func(col int) bool {
+			return col >= l.margin+2 && col < l.margin+2+room
+		}
+		checkRow := func() {
+			t.Helper()
+			rows := m.frame()
+			if len(rows) != m.rows {
+				t.Fatalf("%d cols: %d physical rows, want %d", cols, len(rows), m.rows)
+			}
+			for y, r := range rows {
+				if got := segment.SegCells(r.segs); got != cols {
+					t.Fatalf("%d cols: row %d is %d cells, want %d", cols, y, got, cols)
+				}
+			}
+			if c, r := testutilGrid(t, m).Size(); c != cols || r != m.rows {
+				t.Fatalf("%d cols: the terminal holds %dx%d, want %dx%d", cols, c, r, cols, m.rows)
+			}
+			if col := caretCol(); !inRoom(col) {
+				t.Fatalf("%d cols: caret column %d is outside the room", cols, col)
+			}
+		}
+		checkRow()
+
+		// Walk the caret to the head and back to the tail: it stays on the row
+		// at every position, so a long line never hides the caret. The walk is
+		// counted in runes, which is what the caret indexes.
+		runes := len([]rune(line))
+		for i := 0; i < runes; i++ {
+			m.key(tui.Key{Name: "left"})
+			checkRow()
+		}
+		if m.caret != 0 {
+			t.Fatalf("%d cols: walking left left the caret at %d", cols, m.caret)
+		}
+		for i := 0; i < runes; i++ {
+			m.key(tui.Key{Name: "right"})
+			checkRow()
+		}
+		if m.caret != runes {
+			t.Fatalf("%d cols: walking right left the caret at %d", cols, m.caret)
+		}
+
+		// ctrl+a puts the caret at the head and a typed rune inserts there, so
+		// the window paints the start of the line again.
+		m.key(tui.Key{Name: "ctrl+a"})
+		m.key(tui.Key{Name: "z"})
+		if m.caret != 1 || string(m.prompt) != "z"+line {
+			t.Fatalf("%d cols: the head insert made %q caret %d", cols, string(m.prompt), m.caret)
+		}
+		checkRow()
+		grid := testutilGrid(t, m)
+		if got := grid.Cell(l.margin+2, l.prompt).Content; got != "z" {
+			t.Fatalf("%d cols: the window does not start at the line: cell holds %q", cols, got)
+		}
+		if grid.Cell(l.margin+3, l.prompt).Style.Attrs&vt.Reverse == 0 {
+			t.Fatalf("%d cols: the caret is not after the inserted rune", cols)
+		}
 	}
 }
 
