@@ -214,6 +214,145 @@ func TestPickerEnterRunsTheHighlightedCommand(t *testing.T) {
 	}
 }
 
+// TestTabCompletesTheHighlightedCommand pins the completion: the slash and tab
+// fill the table's first command, which takes an argument, with the one space
+// that closes the picker by its own open rule.
+func TestTabCompletesTheHighlightedCommand(t *testing.T) {
+	if !commandTable[0].Arg {
+		t.Fatalf("the table's first command takes no argument, so this case pins nothing")
+	}
+	m := newModel("main")
+	typeLine(m, "/")
+	m.key(tui.Key{Name: "tab"})
+	if got, want := string(m.prompt), commandTable[0].Name+" "; got != want {
+		t.Fatalf("tab filled %q, want %q", got, want)
+	}
+	if m.caret != len([]rune(m.prompt)) {
+		t.Fatalf("the caret is at %d, want the end %d", m.caret, len(m.prompt))
+	}
+	if m.pickerOpen() {
+		t.Fatalf("the completed argument line left the picker open: %q", string(m.prompt))
+	}
+}
+
+// TestTabCompletesACommandWithoutAnArgument pins the other half: a command with
+// no argument is filled with no space, and the list stays open on that match.
+func TestTabCompletesACommandWithoutAnArgument(t *testing.T) {
+	m := newModel("main")
+	typeLine(m, "/ti")
+	m.key(tui.Key{Name: "tab"})
+	if got, want := string(m.prompt), "/timeline"; got != want {
+		t.Fatalf("tab filled %q, want %q", got, want)
+	}
+	if m.caret != len([]rune("/timeline")) {
+		t.Fatalf("the caret is at %d, want the end", m.caret)
+	}
+	if !m.pickerOpen() {
+		t.Fatalf("the completed name closed the picker")
+	}
+	if rows := m.pickerMatches(); len(rows) != 1 || commandTable[rows[0]].Name != "/timeline" {
+		t.Fatalf("the completed name keeps %d rows, want /timeline alone", len(rows))
+	}
+}
+
+// TestTabCompletesTheThirdRow pins the selection: after the slash and two
+// downs, tab fills the third command and the caret follows it.
+func TestTabCompletesTheThirdRow(t *testing.T) {
+	m := newModel("main")
+	typeLine(m, "/")
+	m.key(tui.Key{Name: "down"})
+	m.key(tui.Key{Name: "down"})
+	if m.pick != 2 {
+		t.Fatalf("the selection is %d, want the third row", m.pick)
+	}
+	m.key(tui.Key{Name: "tab"})
+	want := commandTable[2].Name
+	if got := string(m.prompt); got != want {
+		t.Fatalf("tab filled %q, want the third command %q", got, want)
+	}
+	if m.caret != len([]rune(want)) {
+		t.Fatalf("the caret is at %d, want the end of %q", m.caret, want)
+	}
+}
+
+// TestTabSettlesTheSelectionFirst pins the query that just changed: tab uses
+// the row the filter names now, not the row the previous query left selected.
+func TestTabSettlesTheSelectionFirst(t *testing.T) {
+	m := newModel("main")
+	typeLine(m, "/")
+	m.key(tui.Key{Name: "down"})
+	m.key(tui.Key{Name: "down"})
+	typeLine(m, "ne")
+	m.key(tui.Key{Name: "tab"})
+	if got, want := string(m.prompt), "/new "; got != want {
+		t.Fatalf("tab filled %q, want the match the query names, %q", got, want)
+	}
+}
+
+// TestTabDoesNothingWithThePickerClosed pins tab outside the list: it inserts
+// neither a tab byte nor a space, and the caret stays where it was.
+func TestTabDoesNothingWithThePickerClosed(t *testing.T) {
+	m := newModel("main")
+	m.key(tui.Key{Name: "tab"})
+	if len(m.prompt) != 0 || m.caret != 0 {
+		t.Fatalf("tab on the empty line left %q caret %d", string(m.prompt), m.caret)
+	}
+	typeLine(m, "hello world")
+	for i := 0; i < 6; i++ {
+		m.key(tui.Key{Name: "left"})
+	}
+	m.key(tui.Key{Name: "tab"})
+	if got := string(m.prompt); got != "hello world" {
+		t.Fatalf("tab changed the line to %q", got)
+	}
+	if strings.ContainsRune(string(m.prompt), '\t') {
+		t.Fatalf("tab put a tab byte on the line")
+	}
+	if m.caret != 5 {
+		t.Fatalf("tab moved the caret to %d, want 5", m.caret)
+	}
+}
+
+// TestTabDoesNothingWithNoMatch pins the empty query: a query the table does
+// not keep is not completed, and the line and caret are untouched.
+func TestTabDoesNothingWithNoMatch(t *testing.T) {
+	m := newModel("main")
+	typeLine(m, "/zzz")
+	if got := len(m.pickerMatches()); got != 0 {
+		t.Fatalf("/zzz kept %d rows, want none", got)
+	}
+	caret := m.caret
+	m.key(tui.Key{Name: "tab"})
+	if got := string(m.prompt); got != "/zzz" {
+		t.Fatalf("tab changed the line to %q", got)
+	}
+	if m.caret != caret {
+		t.Fatalf("tab moved the caret to %d, want %d", m.caret, caret)
+	}
+	if !m.pickerOpen() {
+		t.Fatalf("tab closed the picker with no match")
+	}
+}
+
+// TestEnterAfterATabRunsTheCommand pins the path after a completion: the
+// completed line dispatches through the switch a typed line takes.
+func TestEnterAfterATabRunsTheCommand(t *testing.T) {
+	log := fakeLog(t, "main", userRecord("earlier"))
+	m := modelFor(t, log, 80, 24)
+	typeLine(m, "/ti")
+	m.key(tui.Key{Name: "tab"})
+	if got := string(m.prompt); got != "/timeline" {
+		t.Fatalf("tab filled %q, want /timeline", got)
+	}
+	m.key(tui.Key{Name: "enter"})
+	if len(m.panel) == 0 || !strings.Contains(m.panel[0], "timetable") {
+		t.Fatalf("enter after the tab opened %v, want the timetable", m.panel)
+	}
+	if len(m.prompt) != 0 {
+		t.Errorf("enter left the line %q", string(m.prompt))
+	}
+}
+
 // TestPickerClosesWhenTheCommandEnds pins the derivation: a space starts the
 // argument, and the backspace that takes the slash ends the picker.
 func TestPickerClosesWhenTheCommandEnds(t *testing.T) {

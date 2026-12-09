@@ -301,6 +301,85 @@ func TestQuitAndEscape(t *testing.T) {
 	}
 }
 
+// TestCtrlWDeletesTheWordBeforeTheCaret pins the readline rule: the run of
+// space before the caret goes, then the run of non-space before that, and the
+// caret stops where the deleted text began.
+func TestCtrlWDeletesTheWordBeforeTheCaret(t *testing.T) {
+	cases := []struct {
+		name      string
+		line      string
+		caret     int
+		want      string
+		wantCaret int
+	}{
+		{"end of the line", "one two three", 13, "one two ", 8},
+		{"inside a word", "a bcd", 4, "a d", 2},
+		{"the head of the line", "abc", 0, "abc", 0},
+		{"a trailing space", "one two   ", 10, "one ", 4},
+		{"a line of only spaces", "   ", 3, "", 0},
+		{"a wide rune before the caret", "ab \u540d\u524d", 5, "ab ", 3},
+		{"an ideographic space", "ab\u3000cd", 4, "ab\u3000d", 3},
+	}
+	for _, c := range cases {
+		m := newModel("main")
+		m.setInput(c.line, c.caret)
+		m.key(tui.Key{Name: "ctrl+w"})
+		if got := string(m.prompt); got != c.want {
+			t.Errorf("%s: the line is %q, want %q", c.name, got, c.want)
+		}
+		if m.caret != c.wantCaret {
+			t.Errorf("%s: the caret is at %d, want %d", c.name, m.caret, c.wantCaret)
+		}
+	}
+	// A delete at the head touches nothing, and the line keeps its rows.
+	m := newModel("main")
+	m.cols, m.rows = 40, 12
+	m.setInput(strings.Repeat("x", 8), 0)
+	m.key(tui.Key{Name: "ctrl+w"})
+	if got := string(m.prompt); got != strings.Repeat("x", 8) {
+		t.Fatalf("a delete at the head changed the line to %q", got)
+	}
+	if m.caret != 0 {
+		t.Fatalf("a delete at the head moved the caret to %d", m.caret)
+	}
+}
+
+// TestCtrlWShrinksThePromptBlock pins the wrapped block's follow: a delete that
+// drops a wrap takes the block down a row, and the caret stays inside it.
+func TestCtrlWShrinksThePromptBlock(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 40, 12
+	room := promptRoom(m.layoutOf().width)
+	// One cell past the last full row, so the word's delete drops the wrap.
+	line := strings.Repeat("x", room-4) + " word"
+	typeLine(m, line)
+	if got := m.layoutOf().promptRows; got != 2 {
+		t.Fatalf("the block is %d rows before the delete, want two", got)
+	}
+	caretInBlock(t, m)
+
+	m.key(tui.Key{Name: "ctrl+w"})
+	want := strings.Repeat("x", room-4) + " "
+	if got := string(m.prompt); got != want {
+		t.Fatalf("the delete left %q, want %q", got, want)
+	}
+	// The delete began after the space that separated the word from the line,
+	// so the space stays and the caret sits behind it.
+	wantCaret := room - 3
+	if m.caret != wantCaret {
+		t.Fatalf("the caret is at %d, want %d", m.caret, wantCaret)
+	}
+	l := m.layoutOf()
+	if l.promptRows != 1 {
+		t.Fatalf("the block is %d rows after the delete, want one", l.promptRows)
+	}
+	row, col := caretInBlock(t, m)
+	if row != l.prompt || col != l.margin+2+wantCaret {
+		t.Fatalf("the caret is at (%d,%d), want the block's only row at column %d", row, col, l.margin+2+wantCaret)
+	}
+	frameIsWholeRows(t, m)
+}
+
 // TestRunPrintsOneFrame pins the synchronous path: a pipe gets the plain frame
 // at the requested size, with no key and no network.
 func TestRunPrintsOneFrame(t *testing.T) {
