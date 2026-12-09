@@ -3,6 +3,17 @@ package clidoc
 var observeCommands = []cliCommand{
 	// Observe: read a pane or the tree without touching it.
 	{
+		name:    "sin",
+		args:    "[--once]",
+		summary: "draw the sin view: one static conversation frame",
+		flags: []cliFlag{
+			{"s", "name", "session name"},
+			{"once", "", "print one frame and exit"},
+		},
+		example: `dm sin`,
+		group:   groupObserve,
+	},
+	{
 		name:    "status",
 		args:    "[pane]",
 		summary: "show OSC 7501 agent status",
