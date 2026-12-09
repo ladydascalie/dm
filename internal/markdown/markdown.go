@@ -136,7 +136,7 @@ func (r *render) blocks(n ast.Node, e env) {
 	var prev ast.Node
 	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
 		if prev != nil && separate(prev, c) && !r.endsBlank() {
-			r.blank()
+			r.blank(e)
 		}
 		r.block(c, e)
 		prev = c
@@ -152,10 +152,17 @@ func separate(prev, next ast.Node) bool {
 	return !heading || another
 }
 
-// blank appends the separator row: one span holding a single space, so a caller
-// that pads rows paints ground rather than nothing.
-func (r *render) blank() {
-	r.rows = append(r.rows, Row{{Text: " ", Role: Text}})
+// blank appends the separator row. At the top level it is one span holding a
+// single space, so a caller that pads rows paints ground rather than nothing.
+// Inside a quote it carries the quote's prefix for every level it sits under,
+// so the quote reads as one block with air between its paragraphs, not as two
+// quotes with a bare row between them.
+func (r *render) blank(e env) {
+	row := cloneSpans(r.prefix(e, 0, ""))
+	if len(row) == 0 {
+		row = Row{{Text: " ", Role: Text}}
+	}
+	r.rows = append(r.rows, row)
 }
 
 // endsBlank reports whether the last row is already a separator.
@@ -163,9 +170,18 @@ func (r *render) endsBlank() bool {
 	return len(r.rows) > 0 && blankRow(r.rows[len(r.rows)-1])
 }
 
-// blankRow says whether a row is the one-space separator.
+// blankRow says whether a row is a separator: it holds no prose, only the
+// quote prefix it sits under and the space a top-level separator carries.
 func blankRow(row Row) bool {
-	return len(row) == 1 && row[0].Role == Text && row[0].Text == " "
+	if len(row) == 0 {
+		return false
+	}
+	for _, s := range row {
+		if s.Role != Quote && strings.TrimSpace(s.Text) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // trimBlank drops separators that landed at the very start or end of the rows,
@@ -284,36 +300,40 @@ func (r *render) list(n *ast.List, e env) {
 	}
 }
 
-// item renders one list item: its first paragraph takes the marker and the
-// rest hang two cells in, as does a nested list.
+// item renders one list item: its first paragraph takes the marker and every
+// later row hangs at the marker's own width, so a wrapped line starts under
+// the text and not under the space after the marker. A bullet's marker is two
+// cells, `1. ` is three and `10. ` is four. The indent a child block inherits
+// is the same width, so a nested item hangs inside its own level.
 func (r *render) item(n ast.Node, e env, marker string) {
+	hang := cells.Cells(marker)
 	first := true
 	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
 		switch node := c.(type) {
 		case *ast.Paragraph, *ast.TextBlock:
 			spans := r.inline(node, Text, false)
 			if first {
-				r.emit(spans, e, marker, 2)
+				r.emit(spans, e, marker, hang)
 				first = false
 			} else {
 				inner := e
-				inner.indent += 2
+				inner.indent += hang
 				r.emit(spans, inner, "", 0)
 			}
 		case *ast.List:
 			inner := e
-			inner.indent += 2
+			inner.indent += hang
 			r.list(node, inner)
 			first = false
 		default:
 			inner := e
-			inner.indent += 2
+			inner.indent += hang
 			r.block(c, inner)
 			first = false
 		}
 	}
 	if first {
-		r.emit(nil, e, marker, 2)
+		r.emit(nil, e, marker, hang)
 	}
 }
 
@@ -350,24 +370,18 @@ func (r *render) table(n *gast.Table, e env) {
 			cols = len(line)
 		}
 	}
-	widths := make([]int, cols)
+	natural := make([]int, cols)
 	for _, line := range lines {
 		for i, cell := range line {
-			if w := cells.Cells(cell); w > widths[i] {
-				widths[i] = w
+			if w := cells.Cells(cell); w > natural[i] {
+				natural[i] = w
 			}
 		}
 	}
-	avail := r.width - spansCells(r.prefix(e, 0, "")) - 2*(cols-1)
-	if avail < cols {
-		avail = cols
-	}
-	for i := range widths {
-		if widths[i] > avail/cols {
-			widths[i] = avail / cols
-		}
-		if widths[i] < 1 {
-			widths[i] = 1
+	widths, dropped := fitColumns(natural, r.width-spansCells(r.prefix(e, 0, "")))
+	if dropped > 0 {
+		for i, line := range lines {
+			lines[i] = line[:min(len(line), cols-dropped)]
 		}
 	}
 	r.tableRow(lines[0], widths, true, e)
@@ -375,6 +389,49 @@ func (r *render) table(n *gast.Table, e env) {
 	for _, line := range lines[1:] {
 		r.tableRow(line, widths, false, e)
 	}
+}
+
+// tableGap is the two cells between two table columns, and minCol is the
+// narrowest column worth keeping: the ellipsis and one cell of text.
+const (
+	tableGap = 2
+	minCol   = 2
+)
+
+// fitColumns fits natural widths into avail cells and reports how many
+// trailing columns the width could not hold at all. Every kept column starts
+// at one cell and grows one cell a round while it is under its natural width,
+// so a narrow column stops early and the room left goes to the wide ones. A
+// column too narrow to hold the ellipsis and a cell of text says nothing, so
+// the trailing columns go rather than paint a row of marks.
+func fitColumns(natural []int, avail int) ([]int, int) {
+	cols := len(natural)
+	for cols > 1 && minCol*cols+tableGap*(cols-1) > avail {
+		cols--
+	}
+	widths := make([]int, cols)
+	for i := range widths {
+		widths[i] = 1
+	}
+	left := avail - (cols + tableGap*(cols-1))
+	for left > 0 {
+		grew := false
+		for i := range widths {
+			if left == 0 {
+				break
+			}
+			if widths[i] >= natural[i] {
+				continue
+			}
+			widths[i]++
+			left--
+			grew = true
+		}
+		if !grew {
+			break
+		}
+	}
+	return widths, len(natural) - cols
 }
 
 // tableRow lays one table line on as aligned cells, the header's cells under
@@ -393,7 +450,8 @@ func (r *render) tableRow(line []string, widths []int, header bool, e env) {
 		if header {
 			role = TableHeader
 		}
-		add(&spans, Span{Text: cells.Pad(cell, widths[i]), Role: role})
+		// Elide marks the cut, then Pad keeps the columns after it aligned.
+		add(&spans, Span{Text: cells.Pad(cells.Elide(cell, widths[i]), widths[i]), Role: role})
 	}
 	if n := len(spans); n > 0 {
 		spans[n-1].Text = strings.TrimRight(spans[n-1].Text, " ")
