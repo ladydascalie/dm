@@ -179,11 +179,7 @@ func Run(ctx context.Context, o Options) int {
 	buf := &streamBuffer{}
 	m.stream = buf
 	open := func(id string) (*sin.Session, chat, error) {
-		log, err := sin.OpenSession(cfg.State, id)
-		if err != nil {
-			return nil, nil, err
-		}
-		return log, openAgent(cfg, log, o, agentWiring{buf: buf, mu: mu}), nil
+		return openFor(cfg, o, id, agentWiring{buf: buf, mu: mu})
 	}
 	m.open = open
 
@@ -242,6 +238,19 @@ func agentOptions(cfg sin.Config, o Options, prompts *sin.Prompts) sin.Options {
 	}
 }
 
+// openFor opens one session's log and loop, and resumes it before anything is
+// sent. Every open goes through here, including a switch to another log: the
+// tree may have moved while that session was away.
+func openFor(cfg sin.Config, o Options, id string, w agentWiring) (*sin.Session, chat, error) {
+	log, err := sin.OpenSession(cfg.State, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	a := openAgent(cfg, log, o, w)
+	beginResume(o.ErrOut, a, cfg.Workspace)
+	return log, a, nil
+}
+
 // openAgent builds one session's loop: sin's prompts and tools, dm's runner,
 // hooks and asker, and the stream buffer the view drains.
 func openAgent(cfg sin.Config, log *sin.Session, o Options, w agentWiring) *sin.Agent {
@@ -254,6 +263,30 @@ func openAgent(cfg sin.Config, log *sin.Session, o Options, w agentWiring) *sin.
 	a.Think = w.buf.pushThink
 	a.Steps = w.buf.step
 	return a
+}
+
+// resumable is a loop that can compare its log with the tree it stands on.
+type resumable interface {
+	BeginResume(workspace string) (sin.Resume, error)
+}
+
+// beginResume compares the log with the tree now and prints one line when they
+// differ. The paragraph it folds into the prompt is the model's copy; this line
+// is the operator's. A tree nobody can read prints nothing.
+func beginResume(errOut io.Writer, c chat, workspace string) {
+	a, ok := c.(resumable)
+	if !ok {
+		return
+	}
+	r, err := a.BeginResume(workspace)
+	if err != nil {
+		fmt.Fprintf(errOut, "sin: resume: %v\n", err)
+		return
+	}
+	if r.Empty() {
+		return
+	}
+	fmt.Fprintf(errOut, "sin: %s\n", r.Line())
 }
 
 // tickRate is how often the loop drains a stream. A turn writes between ticks,

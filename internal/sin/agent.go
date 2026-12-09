@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,8 @@ type Agent struct {
 	budget  int
 	limit   int
 	rounds  int
+	git     Git
+	resumed bool
 }
 
 // Tool is one registered tool: its name, whether it is a builtin or the
@@ -88,6 +91,8 @@ type Options struct {
 	// MCP overrides the MCP definition the tool surface connects. Nil reads
 	// sin's mcp.kdl.
 	MCP *MCPConfig
+	// Git is how a resumed session reads the tree. Nil runs the git on PATH.
+	Git Git
 }
 
 // NewAgent wires one session: the log, the tools confined to the workspace, and
@@ -126,6 +131,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		budget:  cfg.Budget,
 		limit:   cfg.TurnLimit,
 		rounds:  rounds,
+		git:     o.Git,
 	}
 	mcp, mcpNote := mcpForBuild(o.MCP)
 	a.tools = newRegistry(toolsConfig{
@@ -184,6 +190,18 @@ func (a *Agent) Close() { a.tools.closeMCP() }
 
 // Tools is every registered tool, so a view can list them.
 func (a *Agent) Tools() []Tool { return a.tools.list() }
+
+// Surface is the declared tool names, sorted: exactly what the model is offered
+// on the next call.
+func (a *Agent) Surface() []string {
+	decls := a.tools.decls()
+	names := make([]string, 0, len(decls))
+	for _, d := range decls {
+		names = append(names, d.Function.Name)
+	}
+	sort.Strings(names)
+	return names
+}
 
 // ToolNotes is what external tool discovery complained about, for the startup
 // line.
