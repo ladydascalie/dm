@@ -25,6 +25,42 @@ func pickRows(t *testing.T, m *model) []int {
 	return m.pickerMatches()
 }
 
+// withCommands swaps the command table for one test and restores it, so a test
+// can state a list longer than the real one without touching the product.
+func withCommands(t *testing.T, entries ...commandEntry) {
+	t.Helper()
+	old := commandTable
+	commandTable = entries
+	t.Cleanup(func() { commandTable = old })
+}
+
+// bodyLines is the body's rows as plain text, margins included.
+func bodyLines(m *model) []string {
+	l := m.layoutOf()
+	lines := strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")
+	out := make([]string, 0, l.bodyRows)
+	for i := 0; i < l.bodyRows; i++ {
+		out = append(out, lines[l.bodyTop+i])
+	}
+	return out
+}
+
+// contentOf is one body line with the layout's margins trimmed off.
+func contentOf(m *model, line string) string {
+	l := m.layoutOf()
+	return line[l.margin : l.margin+l.width]
+}
+
+// transcriptTail is the last row the transcript paints, without its padding.
+func transcriptTail(t *testing.T, m *model) string {
+	t.Helper()
+	rows := m.transcript(m.layoutOf().width)
+	if len(rows) == 0 {
+		t.Fatal("the transcript painted no rows")
+	}
+	return strings.TrimRight(plainRow(rows[len(rows)-1]), " ")
+}
+
 // TestPickerListsEveryCommandInTableOrder pins the empty query: every command,
 // in the table's order, with the first row selected.
 func TestPickerListsEveryCommandInTableOrder(t *testing.T) {
@@ -243,21 +279,23 @@ func TestPickerRowsFitThePane(t *testing.T) {
 }
 
 // TestPickerPaintUsesTheFocusGround pins the paint on the grid: the selected
-// row is the focus ground with the accent name and a dim hint, and the row
-// above the list is the conversation, still visible.
+// row is the focus ground with the accent name and a dim hint at the table's
+// column, the air above it is ground, and the conversation keeps the row above
+// the air.
 func TestPickerPaintUsesTheFocusGround(t *testing.T) {
 	log := fakeLog(t, "main", userRecord("draw the view"), assistantRecord("an answer"))
 	m := modelFor(t, log, 60, 20)
 	typeLine(m, "/")
 	l := m.layoutOf()
-	n := min(len(m.pickerMatches()), l.bodyRows)
-	if n == 0 {
-		t.Fatal("the picker painted no rows")
+	body := bodyLines(m)
+	top := len(body) - (len(commandTable) + 2)
+	if top < 1 {
+		t.Fatalf("the body has no room above the block: %d rows", len(body))
 	}
-	top := l.bodyTop + l.bodyRows - n
 	grid := testutilGrid(t, m)
+	selectedY := l.bodyTop + top + 1
 
-	selected := grid.Cell(l.margin, top)
+	selected := grid.Cell(l.margin+pickerInset, selectedY)
 	if !sameRGB(selected.Style.Bg, th.Palette.RailFocusBG) {
 		t.Errorf("the selected row's ground is %+v, want the focus ground", selected.Style.Bg)
 	}
@@ -265,18 +303,24 @@ func TestPickerPaintUsesTheFocusGround(t *testing.T) {
 		t.Errorf("the selected name is %+v, want the accent", selected.Style.Fg)
 	}
 	if selected.Content != "/" {
-		t.Errorf("the selected row starts with %q, want /", selected.Content)
+		t.Errorf("the selected row's name starts with %q, want /", selected.Content)
 	}
-	hint := grid.Cell(l.margin+len("/new")+2, top)
+	hint := grid.Cell(l.margin+pickerHintCol(), selectedY)
 	if !sameRGB(hint.Style.Fg, th.Palette.RailDim) {
 		t.Errorf("the selected hint is %+v, want the dim colour", hint.Style.Fg)
 	}
-	if next := grid.Cell(l.margin, top+1); !sameRGB(next.Style.Bg, th.Palette.RailBG) {
+	if want := []rune(commandTable[0].Hint)[0]; hint.Content != string(want) {
+		t.Errorf("the selected hint starts with %q, want %q", hint.Content, string(want))
+	}
+	if next := grid.Cell(l.margin+pickerInset, selectedY+1); !sameRGB(next.Style.Bg, th.Palette.RailBG) {
 		t.Errorf("an unselected row's ground is %+v, want the rail ground", next.Style.Bg)
 	}
-	// The conversation keeps the row above the list: the answer is still read.
-	if got := grid.Cell(l.margin, top-1).Content; got != "a" {
-		t.Errorf("the row above the picker holds %q, want the conversation", got)
+	if below := strings.TrimSpace(contentOf(m, body[top+len(commandTable)+1])); below != "" {
+		t.Errorf("the row below the list carries %q, want air", below)
+	}
+	// The conversation keeps the row above the air: the answer is still read.
+	if got, want := strings.TrimRight(contentOf(m, body[top-1]), " "), transcriptTail(t, m); got != want {
+		t.Errorf("the row above the block is %q, want the transcript's tail %q", got, want)
 	}
 }
 
@@ -295,5 +339,287 @@ func TestFooterNamesThePickerOnAnEmptyLine(t *testing.T) {
 	typeLine(m, "x")
 	if row := footer(); strings.Contains(row, "commands") {
 		t.Errorf("a typed line still names the picker: %q", row)
+	}
+}
+
+// TestPickerBlockHasAirAboveAndBelowTheList pins the block on the grid: ground
+// above and below the list, the list in table order between them, the
+// transcript's tail above the air and the rule below it.
+func TestPickerBlockHasAirAboveAndBelowTheList(t *testing.T) {
+	log := fakeLog(t, "main", userRecord("draw the view"), assistantRecord("an answer"))
+	m := modelFor(t, log, 60, 20)
+	typeLine(m, "/")
+	l := m.layoutOf()
+	body := bodyLines(m)
+	top := len(body) - (len(commandTable) + 2)
+	grid := testutilGrid(t, m)
+	for _, at := range []int{top, top + len(commandTable) + 1} {
+		for x := l.margin; x < l.margin+l.width; x++ {
+			cell := grid.Cell(x, l.bodyTop+at)
+			if strings.TrimSpace(cell.Content) != "" {
+				t.Fatalf("block row %d column %d carries %q, want ground", at, x, cell.Content)
+			}
+			if !sameRGB(cell.Style.Bg, th.Palette.RailBG) {
+				t.Fatalf("block row %d column %d ground is %+v, want the rail ground", at, x, cell.Style.Bg)
+			}
+		}
+	}
+	for i, c := range commandTable {
+		line := contentOf(m, body[top+1+i])
+		if want := strings.Repeat(" ", pickerInset) + c.Name; !strings.HasPrefix(line, want) {
+			t.Errorf("list row %d is %q, want the inset and %s", i, line, c.Name)
+		}
+	}
+	if got, want := strings.TrimRight(contentOf(m, body[top-1]), " "), transcriptTail(t, m); got != want {
+		t.Errorf("the row above the block is %q, want the transcript's tail %q", got, want)
+	}
+	lines := strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")
+	if l.rule < 0 || !strings.HasPrefix(strings.TrimSpace(lines[l.rule]), th.Glyphs.BorderHorizontal) {
+		t.Errorf("the picker's trailing air does not sit against the rule")
+	}
+}
+
+// TestPickerBlockDropsTheTrailingAirFirst pins the short body: at four body
+// rows and three commands the leading air stays and the trailing one goes.
+func TestPickerBlockDropsTheTrailingAirFirst(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 60, 8
+	l := m.layoutOf()
+	if l.bodyRows != 4 {
+		t.Fatalf("the body is %d rows, want the four this case pins", l.bodyRows)
+	}
+	typeLine(m, "/")
+	body := bodyLines(m)
+	if len(body) != l.bodyRows {
+		t.Fatalf("the body is %d rows, want %d", len(body), l.bodyRows)
+	}
+	if got := strings.TrimSpace(contentOf(m, body[0])); got != "" {
+		t.Errorf("the first body row is %q, want the leading air", got)
+	}
+	for i, c := range commandTable {
+		line := contentOf(m, body[1+i])
+		if want := strings.Repeat(" ", pickerInset) + c.Name; !strings.HasPrefix(line, want) {
+			t.Errorf("row %d is %q, want the inset and %s", 1+i, line, c.Name)
+		}
+	}
+}
+
+// TestPickerBlockTakesNoAirWhenTheListFillsTheBody pins the second drop: a
+// four-row list in a four-row body loses both air rows and keeps every command.
+func TestPickerBlockTakesNoAirWhenTheListFillsTheBody(t *testing.T) {
+	withCommands(t,
+		commandEntry{Name: "/alpha", Hint: "one"},
+		commandEntry{Name: "/bravo", Hint: "two"},
+		commandEntry{Name: "/charlie", Hint: "three"},
+		commandEntry{Name: "/delta", Hint: "four"},
+	)
+	m := newModel("main")
+	m.cols, m.rows = 60, 8
+	l := m.layoutOf()
+	if l.bodyRows != 4 {
+		t.Fatalf("the body is %d rows, want the four this case pins", l.bodyRows)
+	}
+	typeLine(m, "/")
+	body := bodyLines(m)
+	if len(body) != 4 {
+		t.Fatalf("the block is %d rows, want the body's four", len(body))
+	}
+	for i, c := range commandTable {
+		line := contentOf(m, body[i])
+		if want := strings.Repeat(" ", pickerInset) + c.Name; !strings.HasPrefix(line, want) {
+			t.Errorf("row %d is %q, want %s with no air above it", i, line, c.Name)
+		}
+	}
+}
+
+// TestPickerBlockKeepsTheHeadOfALongList pins the overflow rule: a list longer
+// than the body keeps its head, where the best matches are.
+func TestPickerBlockKeepsTheHeadOfALongList(t *testing.T) {
+	withCommands(t,
+		commandEntry{Name: "/alpha", Hint: "one"},
+		commandEntry{Name: "/bravo", Hint: "two"},
+		commandEntry{Name: "/charlie", Hint: "three"},
+		commandEntry{Name: "/delta", Hint: "four"},
+	)
+	m := newModel("main")
+	m.cols, m.rows = 60, 6
+	l := m.layoutOf()
+	if l.bodyRows != 2 {
+		t.Fatalf("the body is %d rows, want the two this case pins", l.bodyRows)
+	}
+	typeLine(m, "/")
+	body := bodyLines(m)
+	if len(body) != 2 {
+		t.Fatalf("the body is %d rows, want 2", len(body))
+	}
+	for i := 0; i < 2; i++ {
+		line := contentOf(m, body[i])
+		if want := strings.Repeat(" ", pickerInset) + commandTable[i].Name; !strings.HasPrefix(line, want) {
+			t.Errorf("row %d is %q, want the head's %s", i, line, commandTable[i].Name)
+		}
+	}
+}
+
+// TestPickerBlockKeepsTheSelectedRowWhenTheHeadCannot pins the other half of
+// the overflow rule: the window slides only as far as the selection needs, so
+// the row the operator picked is never the one dropped.
+func TestPickerBlockKeepsTheSelectedRowWhenTheHeadCannot(t *testing.T) {
+	withCommands(t,
+		commandEntry{Name: "/alpha", Hint: "one"},
+		commandEntry{Name: "/bravo", Hint: "two"},
+		commandEntry{Name: "/charlie", Hint: "three"},
+		commandEntry{Name: "/delta", Hint: "four"},
+	)
+	m := newModel("main")
+	m.cols, m.rows = 60, 6
+	typeLine(m, "/")
+	for i := 0; i < 3; i++ {
+		m.key(tui.Key{Name: "down"})
+	}
+	if m.pick != 3 {
+		t.Fatalf("the selection is %d, want the last row", m.pick)
+	}
+	body := bodyLines(m)
+	if len(body) != 2 {
+		t.Fatalf("the body is %d rows, want 2", len(body))
+	}
+	line := contentOf(m, body[1])
+	if want := strings.Repeat(" ", pickerInset) + commandTable[3].Name; !strings.HasPrefix(line, want) {
+		t.Errorf("the bottom row is %q, want the selected %s", line, commandTable[3].Name)
+	}
+	l := m.layoutOf()
+	cell := testutilGrid(t, m).Cell(l.margin+pickerInset, l.bodyTop+1)
+	if !sameRGB(cell.Style.Bg, th.Palette.RailFocusBG) {
+		t.Errorf("the selected row's ground is %+v, want the focus ground", cell.Style.Bg)
+	}
+}
+
+// TestPickerRowsTakeTheContentWidth pins the width rule inside the block: every
+// body row is the pane, and its content is the content width, at 40 and 80.
+func TestPickerRowsTakeTheContentWidth(t *testing.T) {
+	for _, cols := range []int{40, 80} {
+		m := newModel("main")
+		m.cols, m.rows = cols, 24
+		typeLine(m, "/")
+		l := m.layoutOf()
+		for i, line := range bodyLines(m) {
+			if got := cells.Cells(line); got != cols {
+				t.Errorf("%d cols: body row %d is %d cells, want %d", cols, i, got, cols)
+			}
+			if got := cells.Cells(contentOf(m, line)); got != l.width {
+				t.Errorf("%d cols: body row %d content is %d cells, want %d", cols, i, got, l.width)
+			}
+		}
+		for y, r := range m.frame() {
+			if got := segment.SegCells(r.segs); got != cols {
+				t.Errorf("%d cols: frame row %d is %d cells, want %d", cols, y, got, cols)
+			}
+		}
+	}
+}
+
+// TestPickerHintsSitInTheTablesColumn pins the fixed column: every hint starts
+// where the table's widest name plus the gap puts it, and a narrowed query
+// keeps that column rather than following the filtered set's names.
+func TestPickerHintsSitInTheTablesColumn(t *testing.T) {
+	if got, want := pickerNameWidth(), cells.Cells("/timeline"); got != want {
+		t.Fatalf("the name column is %d cells, want the table's widest name %d", got, want)
+	}
+	col := pickerHintCol()
+	if want := pickerInset + cells.Cells("/timeline") + pickerGap; col != want {
+		t.Fatalf("the hint column is %d, want the widest name plus the gap %d", col, want)
+	}
+	m := newModel("main")
+	m.cols, m.rows = 80, 24
+	typeLine(m, "/")
+	find := func(name string) string {
+		for _, line := range bodyLines(m) {
+			content := contentOf(m, line)
+			if strings.HasPrefix(content, strings.Repeat(" ", pickerInset)+name) {
+				return content
+			}
+		}
+		t.Fatalf("the picker does not list %s", name)
+		return ""
+	}
+	for _, c := range commandTable {
+		line := find(c.Name)
+		if got := strings.Index(line, c.Hint); got != col {
+			t.Errorf("%s's hint starts at %d, want the table's column %d in %q", c.Name, got, col, line)
+		}
+	}
+	// The narrowed list holds one row, and its hint still starts where the
+	// whole table put it, not where the one name ends.
+	typeLine(m, "new")
+	matches := m.pickerMatches()
+	if len(matches) != 1 || commandTable[matches[0]].Name != "/new" {
+		t.Fatalf("/new kept %d rows, want /new alone", len(matches))
+	}
+	line := find("/new")
+	if got := strings.Index(line, commandTable[matches[0]].Hint); got != col {
+		t.Errorf("the narrowed hint starts at %d, want the table's column %d in %q", got, col, line)
+	}
+	if narrow := pickerInset + cells.Cells("/new") + pickerGap; col == narrow {
+		t.Errorf("the hint column came from the filtered set: %d", narrow)
+	}
+}
+
+// TestPickerSelectionGroundSpansTheContentWidth pins the selection: the focus
+// ground runs from the content margin to the last content cell, and the margins
+// keep the rail ground.
+func TestPickerSelectionGroundSpansTheContentWidth(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 60, 20
+	typeLine(m, "/")
+	l := m.layoutOf()
+	top := len(bodyLines(m)) - (len(commandTable) + 2)
+	y := l.bodyTop + top + 1
+	grid := testutilGrid(t, m)
+	for x := l.margin; x < l.margin+l.width; x++ {
+		cell := grid.Cell(x, y)
+		if !sameRGB(cell.Style.Bg, th.Palette.RailFocusBG) {
+			t.Fatalf("column %d of the selected row is %+v, want the focus ground", x, cell.Style.Bg)
+		}
+	}
+	for _, x := range []int{0, m.cols - 1} {
+		if cell := grid.Cell(x, y); !sameRGB(cell.Style.Bg, th.Palette.RailBG) {
+			t.Errorf("margin column %d is %+v, want the rail ground", x, cell.Style.Bg)
+		}
+	}
+}
+
+// TestPickerNoMatchRowKeepsTheBlock pins the empty query: one dim row inside
+// the same block and air, so the picker never collapses while typing.
+func TestPickerNoMatchRowKeepsTheBlock(t *testing.T) {
+	log := fakeLog(t, "main", userRecord("draw the view"), assistantRecord("an answer"))
+	m := modelFor(t, log, 60, 20)
+	typeLine(m, "/zzz")
+	if !m.pickerOpen() {
+		t.Fatal("/zzz closed the picker")
+	}
+	if got := len(m.pickerMatches()); got != 0 {
+		t.Fatalf("/zzz kept %d rows, want none", got)
+	}
+	l := m.layoutOf()
+	body := bodyLines(m)
+	top := len(body) - 3
+	if got := strings.TrimSpace(contentOf(m, body[top+1])); got != "no command matches" {
+		t.Fatalf("the no-match row is %q, want the notice", got)
+	}
+	grid := testutilGrid(t, m)
+	cell := grid.Cell(l.margin+pickerInset, l.bodyTop+top+1)
+	if !sameRGB(cell.Style.Fg, th.Palette.RailDim) {
+		t.Errorf("the no-match text is %+v, want the dim colour", cell.Style.Fg)
+	}
+	if !sameRGB(cell.Style.Bg, th.Palette.RailBG) {
+		t.Errorf("the no-match ground is %+v, want the rail ground", cell.Style.Bg)
+	}
+	for _, at := range []int{top, top + 2} {
+		if got := strings.TrimSpace(contentOf(m, body[at])); got != "" {
+			t.Errorf("row %d is %q, want air", at, got)
+		}
+	}
+	if got, want := strings.TrimRight(contentOf(m, body[top-1]), " "), transcriptTail(t, m); got != want {
+		t.Errorf("the row above the block is %q, want the transcript's tail %q", got, want)
 	}
 }
