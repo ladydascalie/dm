@@ -77,6 +77,7 @@ var Layers = []Layer{
 			"dm/internal/rail",
 			"dm/internal/segment",
 			"dm/internal/shot",
+			"dm/internal/sinview",
 			"dm/internal/switcher",
 			"dm/internal/testutil",
 			"dm/internal/tui",

@@ -200,7 +200,7 @@ func TestEveryVerbReadsOnlyDeclaredFlags(t *testing.T) {
 	for _, name := range []string{
 		"cli.go", "cli_verbs.go", "cli_verbs_io.go",
 		"cli_secret.go", "cli_box.go", "cli_ask.go", "cli_form.go",
-		"cli_dev.go", "cli_reset.go", "cli_list.go", "cli_wait.go",
+		"cli_dev.go", "cli_reset.go", "cli_list.go", "cli_wait.go", "cli_sin.go",
 	} {
 		f, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {

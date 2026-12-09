@@ -611,6 +611,8 @@ func Run(argv []string) error {
 		return runFormVerb(root, argv[0], argv[1:])
 	case "dev":
 		return runDevVerb(root, argv[1:])
+	case "sin":
+		return runSinVerb(root, argv[1:])
 	case "list":
 		return runListVerb(root, argv[0], argv[1:])
 	case "secret":
