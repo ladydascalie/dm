@@ -157,6 +157,7 @@ func (s *server) snapshotLocked() *wire.Snapshot {
 		}
 		if ps := s.st.Panes[id]; ps != nil {
 			info.Name = ps.Name
+			info.Group = ps.Group
 			info.Cols, info.Rows = ps.Cols, ps.Rows
 			if ps.Restarted {
 				info.Restart = true
@@ -178,6 +179,14 @@ func (s *server) snapshotLocked() *wire.Snapshot {
 	}
 	snap.ShelfActive = s.st.ShelfActive
 	snap.ShelfFolded = s.st.ShelfFolded
+	// The fold map is copied, not shared: a toggle writes it under s.mu while
+	// a snapshot handed to a client is marshaled outside the lock.
+	if len(s.st.ShelfGroupFolded) > 0 {
+		snap.ShelfGroupFolded = make(map[string]bool, len(s.st.ShelfGroupFolded))
+		for name, folded := range s.st.ShelfGroupFolded {
+			snap.ShelfGroupFolded[name] = folded
+		}
+	}
 	snap.All = s.allPanesLocked()
 	return snap
 }
@@ -299,6 +308,9 @@ func (s *server) allPanesLocked() []wire.AllPane {
 	// are what tell a reader it is in none.
 	for _, id := range s.st.Shelf {
 		info := wire.AllPane{ID: id, Shelf: true}
+		if ps := s.st.Panes[id]; ps != nil {
+			info.Group = ps.Group
+		}
 		s.fillPaneFactsLocked(&info)
 		out = append(out, info)
 	}

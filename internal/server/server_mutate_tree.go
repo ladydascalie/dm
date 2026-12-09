@@ -234,13 +234,14 @@ func (s *server) movePane(id, target, dir string) error {
 
 // splitSpec is one split request: the pane to split, the side the new pane
 // takes, the folder and the program it opens, the name the pane carries from
-// its first state, whether it keeps the focus, and whether it goes to the shelf
-// instead of the grid.
+// its first state, the shelf group it joins when it is shelved, whether it
+// keeps the focus, and whether it goes to the shelf instead of the grid.
 type splitSpec struct {
 	target    string
 	dir       string
 	cwd       string
 	name      string
+	group     string
 	ratio     float64
 	noFocus   bool
 	shelf     bool
@@ -265,8 +266,12 @@ func (s *server) split(spec splitSpec) (string, error) {
 		return "", err
 	}
 	// The name is checked before the lock, so a bad one creates no pane and
-	// leaves the tree as it was.
+	// leaves the tree as it was. A group is a label on the shelf's rail row,
+	// so it takes the same rule.
 	if err := checkName(spec.name); err != nil {
+		return "", err
+	}
+	if err := checkGroup(spec.group); err != nil {
 		return "", err
 	}
 	s.mu.Lock()
@@ -290,10 +295,14 @@ func (s *server) split(spec splitSpec) (string, error) {
 	layout.SplitLeaf(win.Root, target, spec.dir, id, spec.ratio)
 	win.Layout = ""
 	s.addPaneStateAt(id, cwd, spec.argv, spec.pluginEnv)
-	// The name lands with the first state, so the shelf chip and the rail row
-	// say which run the pane is instead of its id.
-	if ps := s.st.Panes[id]; ps != nil && spec.name != "" {
-		ps.Name = spec.name
+	// The name and the shelf group land with the first state, so the shelf
+	// chip and the rail row say which run the pane is instead of its id, and
+	// the rail draws a shelved pane under its group's subheader.
+	if ps := s.st.Panes[id]; ps != nil {
+		if spec.name != "" {
+			ps.Name = spec.name
+		}
+		ps.Group = spec.group
 	}
 	if spec.shelf {
 		// The pane never reaches the grid: the split gave the window a pane
