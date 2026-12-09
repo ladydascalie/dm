@@ -14,8 +14,18 @@ package tui
 // internal/client/client_form.go's formEscapeSeqs (home, end, delete).
 // internal/client/client_input.go's escapeRun decides how many bytes one
 // sequence takes.
+//
+// The kitty keyboard protocol's CSI u form is read too: shift+enter has no byte
+// of its own, and a terminal that speaks the protocol spells ctrl+j 106;5u even
+// though LF already names it. Nothing here asks the terminal for that protocol:
+// inside dm the client owns the real terminal, so a push from a pane reaches
+// only dm's emulator.
 
-import "unicode/utf8"
+import (
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
 
 // Key is one decoded input event. Name is the key's name in the views'
 // vocabulary; a printable key's name is the rune itself, so a prompt that
@@ -40,9 +50,10 @@ func Decode(buf []byte) (Key, int, bool) {
 		return decodeEscape(buf)
 	}
 	switch {
-	case b == 0x0d || b == 0x0a:
-		// KeySequences maps enter to CR and LF: a terminal in raw mode sends
-		// CR for the return key and a pty may send LF.
+	case b == 0x0d:
+		// KeySequences maps enter to CR and LF, but only CR is enter here: it
+		// is what the client sends for the return key. An LF alias would hide
+		// ctrl+j, which is the byte below and which ctrlName names.
 		return Key{Name: "enter"}, 1, true
 	case b == 0x09:
 		return Key{Name: "tab"}, 1, true
@@ -96,6 +107,11 @@ func decodeEscape(buf []byte) (Key, int, bool) {
 	if name, ok := escapeNames[string(buf[:n])]; ok {
 		return Key{Name: name}, n, true
 	}
+	// The CSI u form names keys the table cannot. A sequence of that shape the
+	// vocabulary cannot name falls through and is consumed whole.
+	if name, ok := decodeCSIu(buf[:n]); ok {
+		return Key{Name: name}, n, true
+	}
 	if buf[1] != '[' && buf[1] != 'O' {
 		// Alt+key. The rest of a multi-byte key belongs to the same event, the
 		// way escapeRun keeps it, so a stray byte never reaches a prompt.
@@ -130,6 +146,72 @@ var escapeNames = map[string]string{
 	"\x1b[F":  "end",
 	"\x1b[4~": "end",
 	"\x1b[3~": "delete",
+}
+
+// decodeCSIu names a key from the kitty keyboard protocol's CSI u form,
+// ESC [ code ; mods u, where mods is one plus a bit mask: 1 shift, 2 alt,
+// 4 ctrl. The name composes with the table, so code 13 is enter, 13;2u is
+// shift+enter, 13;5u is ctrl+enter, and 106;5u is ctrl+j. A bare code names the
+// key it is, so 13u is enter.
+//
+// Only shift and ctrl name a key, because they are what the views bind. A mask
+// with any other bit, a code the vocabulary cannot name, and a body that is not
+// this grammar all come back false: the caller consumes them whole.
+func decodeCSIu(seq []byte) (string, bool) {
+	if len(seq) < 4 || seq[1] != '[' || seq[len(seq)-1] != 'u' {
+		return "", false
+	}
+	codePart, modsPart, hasMods := strings.Cut(string(seq[2:len(seq)-1]), ";")
+	code, err := strconv.Atoi(codePart)
+	if err != nil {
+		return "", false
+	}
+	mods := 1
+	if hasMods {
+		if mods, err = strconv.Atoi(modsPart); err != nil || mods < 1 {
+			return "", false
+		}
+	}
+	name, ok := csiUKeyName(code)
+	if !ok {
+		return "", false
+	}
+	switch mods - 1 {
+	case 0:
+		return name, true
+	case 1:
+		return "shift+" + name, true
+	case 4:
+		return "ctrl+" + name, true
+	}
+	return "", false
+}
+
+// csiUKeyName names one kitty key code in the table's vocabulary. An ASCII code
+// goes through Decode, so a bare code names the key it is. A code above ASCII
+// is the key's own rune.
+func csiUKeyName(code int) (string, bool) {
+	if code >= 0x80 {
+		r := rune(code)
+		if !utf8.ValidRune(r) || privateUse(r) {
+			return "", false
+		}
+		return string(r), true
+	}
+	k, n, ok := Decode([]byte{byte(code)})
+	if !ok || n != 1 || k.Name == "" {
+		return "", false
+	}
+	return k.Name, true
+}
+
+// privateUse reports whether r is one of the private use areas. The kitty
+// protocol names its functional keys there, so such a code is not text and has
+// no name here.
+func privateUse(r rune) bool {
+	return (r >= 0xe000 && r <= 0xf8ff) ||
+		(r >= 0xf0000 && r <= 0xffffd) ||
+		(r >= 0x100000 && r <= 0x10fffd)
 }
 
 // seqLen reports how many leading bytes belong to the escape sequence at the
