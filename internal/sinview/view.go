@@ -195,6 +195,13 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 				m.pick++
 			}
 			return nil
+		case "tab":
+			// Tab completes the highlighted command. It is not text, so it
+			// only edits the line here, where the list is open on a match.
+			if len(rows) > 0 {
+				m.completePick(commandTable[rows[m.pick]])
+			}
+			return nil
 		case "enter":
 			if len(rows) > 0 {
 				m.runPick(commandTable[rows[m.pick]])
@@ -641,6 +648,18 @@ func (m *model) settlePick() []int {
 // path a typed command takes: one dispatch, one history entry, one notice.
 func (m *model) runPick(entry commandEntry) {
 	m.setInput(entry.Name, len([]rune(entry.Name)))
+}
+
+// completePick fills the line with the highlighted command and puts the caret
+// at its end. A command that takes an argument gets one trailing space, so the
+// line becomes an argument line and the picker closes by its own open rule; a
+// command with no argument leaves the list open on the one match it names.
+func (m *model) completePick(entry commandEntry) {
+	line := entry.Name
+	if entry.Arg {
+		line += " "
+	}
+	m.setInput(line, len([]rune(line)))
 }
 
 // showTimeline puts the timetable over the transcript until the next key.
