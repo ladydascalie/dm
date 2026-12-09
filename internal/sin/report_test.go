@@ -280,7 +280,7 @@ func TestReportRuntimeRow(t *testing.T) {
 			capAt := strings.Index(out, "turn cap ")
 			runAt := strings.Index(out, "runtime  ")
 			dirAt := strings.Index(out, "dir      ")
-			if capAt < 0 || runAt < 0 || dirAt < 0 || !(capAt < runAt && runAt < dirAt) {
+			if capAt < 0 || runAt < 0 || dirAt < 0 || capAt >= runAt || runAt >= dirAt {
 				t.Errorf("runtime row is not after the turn cap and before dir:\n%s", out)
 			}
 		})

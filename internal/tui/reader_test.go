@@ -318,7 +318,7 @@ func TestFrameWriterWaitsOutAFullTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := os.NewFile(uintptr(dupFd), "stdout-dup")
-	defer out.Close()
+	defer func() { _ = out.Close() }()
 	if err := unix.SetNonblock(dupFd, true); err != nil {
 		t.Fatal(err)
 	}

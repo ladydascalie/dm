@@ -148,7 +148,8 @@ func TestFrameIsTheSameTwice(t *testing.T) {
 	if string(first) != string(second) {
 		t.Fatalf("two passes painted different bytes")
 	}
-	if m.view() != m.view() {
+	firstView, secondView := m.view(), m.view()
+	if firstView != secondView {
 		t.Fatalf("two passes laid different rows")
 	}
 }

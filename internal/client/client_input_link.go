@@ -192,7 +192,11 @@ func urlMatchAtRow(term *vt.Term, w, row, x int) (string, *selRange) {
 // urlAtRow returns the URL in row of vt whose cell range covers x, or "" when
 // none. A click and a hover resolve the same run.
 func urlAtRow(term *vt.Term, w, row, x int) string {
-	url, _ := urlMatchAtRow(term, w, row, x)
+	url, span := urlMatchAtRow(term, w, row, x)
+	if span == nil {
+		// No URL covers the cell, which is the common answer, not a failure.
+		return ""
+	}
 	return url
 }
 

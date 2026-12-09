@@ -99,9 +99,9 @@ func (r *registry) runTool(ctx context.Context, raw json.RawMessage) string {
 		return "error: " + err.Error()
 	}
 	script := f.Name()
-	defer os.Remove(script)
+	defer func() { _ = os.Remove(script) }()
 	if _, err := f.WriteString(a.Script); err != nil {
-		f.Close()
+		_ = f.Close()
 		return "error: " + err.Error()
 	}
 	if err := f.Close(); err != nil {

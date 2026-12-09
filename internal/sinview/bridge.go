@@ -258,11 +258,11 @@ func (a dmAsker) Ask(ctx context.Context, req sin.AskRequest) (string, error) {
 		stop()
 		if ctx.Err() != nil {
 			// A turn that dies must not leave a question hanging in dm's store.
-			_, _ = dmCLI(context.Background(), a.root, dmArgs(a.session, "ask", "close", id)...)
+			a.closeAsk(id)
 			return "cancelled: the ask was withdrawn", nil
 		}
 		if err != nil {
-			_, _ = dmCLI(context.Background(), a.root, dmArgs(a.session, "ask", "close", id)...)
+			a.closeAsk(id)
 			return "", err
 		}
 		var rep dmAwaitReply
@@ -299,8 +299,10 @@ func (a dmAsker) announceGate(ctx context.Context, id string, req sin.AskRequest
 	// The post is short and bounded: a box that hangs must not hold the ask.
 	postCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	args := []string{"msg", "post", "--state", sin.StateBlocked, "--key", gateKey(a.session),
-		"--msg", clipLine(msg, 200), "--body", body}
+	args := []string{
+		"msg", "post", "--state", sin.StateBlocked, "--key", gateKey(a.session),
+		"--msg", clipLine(msg, 200), "--body", body,
+	}
 	if out, err := dmCLI(postCtx, a.root, args...); err != nil {
 		// Loud enough to find in the log, quiet enough to leave the ask open.
 		fmt.Fprintf(os.Stderr, "sin: gate box: %s %v\n", strings.TrimSpace(out), err)
@@ -316,6 +318,14 @@ func gateKey(session string) string {
 		return "gate/" + encounter + "/" + minion
 	}
 	return "gate/" + session
+}
+
+// closeAsk drops an ask the turn no longer waits on. A dm that cannot be
+// reached leaves the ask open, which the operator can still answer or close.
+func (a dmAsker) closeAsk(id string) {
+	if _, err := dmCLI(context.Background(), a.root, dmArgs(a.session, "ask", "close", id)...); err != nil {
+		fmt.Fprintf(os.Stderr, "sin: closing ask %s: %v\n", id, err)
+	}
 }
 
 // dmQuestion is dm's shape: an option is a label, not a bare string.

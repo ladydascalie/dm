@@ -53,8 +53,7 @@ type Config struct {
 	Runtime string
 }
 
-// configName is the settings file inside sin's config dir. KDL replaced the
-// old JSON file, which is no longer read.
+// configName is the settings file inside sin's config dir.
 const configName = "config.kdl"
 
 // staleConfigName is the JSON file sin used to read. It is named on stderr when
