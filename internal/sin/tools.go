@@ -1,0 +1,448 @@
+package sin
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// A tool is a name, a schema and a function that turns arguments into text.
+// Nothing else is a tool. The core knows no tool by name.
+type toolFn func(ctx context.Context, args json.RawMessage) string
+
+type toolSpec struct {
+	origin string
+	decl   ToolDecl
+	run    toolFn
+}
+
+type registry struct {
+	root    string
+	fns     map[string]toolSpec
+	sh      Runner
+	shelf   ShelfRunner
+	asker   Asker
+	hooks   Hooks
+	skills  map[string]Skill
+	session string
+}
+
+// toolsConfig groups what a registry needs, so the constructor signature does
+// not grow with every new primitive.
+type toolsConfig struct {
+	root    string
+	sh      Runner
+	asker   Asker
+	hooks   Hooks
+	skills  map[string]Skill
+	session string
+}
+
+func newRegistry(c toolsConfig) *registry {
+	sh := c.sh
+	if sh == nil {
+		sh = LocalRunner{Root: c.root}
+	}
+	hooks := c.hooks
+	if hooks == nil {
+		hooks = NopHooks{}
+	}
+	r := &registry{
+		root:    c.root,
+		fns:     map[string]toolSpec{},
+		sh:      sh,
+		asker:   c.asker,
+		hooks:   hooks,
+		skills:  c.skills,
+		session: c.session,
+	}
+	r.add("read", "Read a file. Lines are numbered.", object(map[string]any{
+		"path":   strProp("Workspace-relative path."),
+		"offset": intProp("1-based first line."),
+		"limit":  intProp("How many lines."),
+	}, "path"), r.read)
+
+	r.add("write", "Write a whole file.", object(map[string]any{
+		"path":    strProp("Workspace-relative path."),
+		"content": strProp("Complete content."),
+	}, "path", "content"), r.write)
+
+	r.add("edit", "Replace an exact string once. Add context until it is unique.", object(map[string]any{
+		"path": strProp("Workspace-relative path."),
+		"old":  strProp("Exact text, indentation included."),
+		"new":  strProp("Replacement text."),
+	}, "path", "old", "new"), r.edit)
+
+	r.add("bash", "Run a shell command in the workspace.", object(map[string]any{
+		"command": strProp("Command, run with /bin/sh."),
+	}, "command"), r.bash)
+
+	if len(r.skills) > 0 {
+		r.add("skill", "Load a skill's full instructions by name.", object(map[string]any{
+			"name": strProp("Skill name from the skills list."),
+		}, "name"), r.loadSkillTool)
+	}
+
+	if sr, ok := sh.(ShelfRunner); ok {
+		r.shelf = sr
+		r.add("shelf", "Start a command in its own shelf run. Returns a pane id.", object(map[string]any{
+			"command": strProp("Command, run with /bin/sh -lc."),
+		}, "command"), r.shelfTool)
+	}
+
+	if r.asker != nil {
+		r.add("ask", "Ask the operator a question and wait for the answer. Use it when a decision is theirs.", object(map[string]any{
+			"questions": map[string]any{
+				"type":        "array",
+				"description": "One entry per question.",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"question":    strProp("The question, ending with a question mark."),
+						"header":      strProp("Short chip label."),
+						"options":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Choices. Empty for free text."},
+						"multiSelect": map[string]any{"type": "boolean", "description": "Several options may be picked."},
+					},
+					"required": []string{"question"},
+				},
+			},
+			"timeout": intProp("Seconds to wait. Default 300."),
+		}, "questions"), r.askTool)
+	}
+
+	return r
+}
+
+func (r *registry) add(name, desc string, params map[string]any, fn toolFn) {
+	r.fns[name] = toolSpec{
+		origin: "builtin",
+		decl:   ToolDecl{Type: "function", Function: FuncDecl{Name: name, Description: desc, Parameters: params}},
+		run:    fn,
+	}
+}
+
+func (r *registry) decls() []ToolDecl {
+	out := make([]ToolDecl, 0, len(r.fns))
+	for _, name := range r.names() {
+		out = append(out, r.fns[name].decl)
+	}
+	return out
+}
+
+func (r *registry) names() []string {
+	names := make([]string, 0, len(r.fns))
+	for name := range r.fns {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// list is the registry as a view prints it: name and where it came from.
+func (r *registry) list() []Tool {
+	out := make([]Tool, 0, len(r.fns))
+	for _, name := range r.names() {
+		out = append(out, Tool{Name: name, Origin: r.fns[name].origin})
+	}
+	return out
+}
+
+func (r *registry) run(ctx context.Context, name, rawArgs string) string {
+	spec, ok := r.fns[name]
+	if !ok {
+		return fmt.Sprintf("error: no tool named %q", name)
+	}
+	if strings.TrimSpace(rawArgs) == "" {
+		rawArgs = "{}"
+	}
+	if !json.Valid([]byte(rawArgs)) {
+		return "error: arguments are not valid JSON"
+	}
+	return spec.run(ctx, json.RawMessage(rawArgs))
+}
+
+func (r *registry) read(_ context.Context, raw json.RawMessage) string {
+	var a struct {
+		Path   string `json:"path"`
+		Offset int    `json:"offset"`
+		Limit  int    `json:"limit"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return "error: " + err.Error()
+	}
+	path, err := r.resolve(a.Path)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	lines := strings.Split(string(b), "\n")
+	start := max(a.Offset-1, 0)
+	if start > len(lines) {
+		start = len(lines)
+	}
+	end := len(lines)
+	if a.Limit > 0 && start+a.Limit < end {
+		end = start + a.Limit
+	}
+
+	var sb strings.Builder
+	for i := start; i < end; i++ {
+		fmt.Fprintf(&sb, "%6d\t%s\n", i+1, lines[i])
+	}
+	if end < len(lines) {
+		fmt.Fprintf(&sb, "... %d more lines\n", len(lines)-end)
+	}
+	return clip(sb.String(), 40*1024)
+}
+
+func (r *registry) write(_ context.Context, raw json.RawMessage) string {
+	var a struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return "error: " + err.Error()
+	}
+	path, err := r.resolve(a.Path)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "error: " + err.Error()
+	}
+	if err := os.WriteFile(path, []byte(a.Content), 0o644); err != nil {
+		return "error: " + err.Error()
+	}
+	return fmt.Sprintf("wrote %d bytes to %s", len(a.Content), a.Path)
+}
+
+func (r *registry) edit(_ context.Context, raw json.RawMessage) string {
+	var a struct {
+		Path string `json:"path"`
+		Old  string `json:"old"`
+		New  string `json:"new"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return "error: " + err.Error()
+	}
+	path, err := r.resolve(a.Path)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	body := string(b)
+	n := strings.Count(body, a.Old)
+	switch {
+	case a.Old == "":
+		return "error: old is empty"
+	case n == 0:
+		return "error: that text does not occur in " + a.Path
+	case n > 1:
+		return fmt.Sprintf("error: that text occurs %d times; add context to make it unique", n)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(body, a.Old, a.New, 1)), 0o644); err != nil {
+		return "error: " + err.Error()
+	}
+	return "edited " + a.Path
+}
+
+func (r *registry) bash(ctx context.Context, raw json.RawMessage) string {
+	var a struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return "error: " + err.Error()
+	}
+	if strings.TrimSpace(a.Command) == "" {
+		return "error: command is empty"
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 300*time.Second)
+	defer cancel()
+
+	out, code, err := r.sh.Exec(ctx, a.Command)
+	if err != nil {
+		if out == "" {
+			return "error: " + err.Error()
+		}
+		return clip(out+"\nerror: "+err.Error(), 32*1024)
+	}
+	out = strings.TrimRight(out, "\n")
+	if strings.TrimSpace(out) == "" {
+		out = "(no output)"
+	}
+	if code != 0 {
+		out += fmt.Sprintf("\nexit: %d", code)
+	}
+	return clip(out, 32*1024)
+}
+
+func (r *registry) loadSkillTool(_ context.Context, raw json.RawMessage) string {
+	var a struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return "error: " + err.Error()
+	}
+	text, ok := loadSkill(r.skills, a.Name)
+	if !ok {
+		if s, known := r.skills[a.Name]; known && s.Hidden {
+			return fmt.Sprintf("error: %q is not available to you; the operator must call it", a.Name)
+		}
+		return fmt.Sprintf("error: no skill named %q", a.Name)
+	}
+	return stripANSI(text)
+}
+
+// askArgs is the ask tool's arguments: the questions in the wire shape.
+type askArgs struct {
+	Questions []Question `json:"questions"`
+	Timeout   int        `json:"timeout"`
+}
+
+// askTool puts the model's question to the operator through the Asker. The
+// harness owns the attention channels around it; the Asker owns the store.
+func (r *registry) askTool(ctx context.Context, raw json.RawMessage) string {
+	var a askArgs
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return "error: " + err.Error()
+	}
+	if len(a.Questions) == 0 {
+		return "error: questions is empty"
+	}
+	for _, q := range a.Questions {
+		if strings.TrimSpace(q.Question) == "" {
+			return "error: every question needs text"
+		}
+	}
+
+	timeout := a.Timeout
+	if timeout <= 0 {
+		timeout = 300
+	}
+	// The host clamps the wait to its own bound, so ask for no more than it
+	// grants.
+	timeout = min(timeout, 570)
+
+	// The operator's attention is the point, so say so on both channels.
+	r.hooks.Status(StateBlocked, a.Questions[0].Question)
+	r.hooks.Post(StateBlocked, a.Questions[0].Question, r.session)
+	defer r.hooks.Status(StateWorking, "")
+
+	answer, err := r.asker.Ask(ctx, AskRequest{
+		Questions: a.Questions,
+		Timeout:   time.Duration(timeout) * time.Second,
+		CallID:    callIDFrom(ctx),
+	})
+	if err != nil {
+		return "error: " + strings.TrimSpace(err.Error())
+	}
+	return answer
+}
+
+func (r *registry) shelfTool(ctx context.Context, raw json.RawMessage) string {
+	var a struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return "error: " + err.Error()
+	}
+	if strings.TrimSpace(a.Command) == "" {
+		return "error: command is empty"
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	pane, err := r.shelf.Shelf(ctx, a.Command)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return fmt.Sprintf("running in pane %s", pane)
+}
+
+// resolve anchors a path to the workspace and refuses to leave it.
+func (r *registry) resolve(p string) (string, error) {
+	if p == "" {
+		return "", fmt.Errorf("path is empty")
+	}
+	if filepath.IsAbs(p) {
+		return "", fmt.Errorf("path must be relative to the workspace")
+	}
+	clean := filepath.Clean(p)
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("path %q escapes the workspace", p)
+	}
+	return filepath.Join(r.root, clean), nil
+}
+
+func object(props map[string]any, required ...string) map[string]any {
+	if required == nil {
+		required = []string{}
+	}
+	return map[string]any{"type": "object", "properties": props, "required": required}
+}
+
+func strProp(desc string) map[string]any {
+	return map[string]any{"type": "string", "description": desc}
+}
+
+func intProp(desc string) map[string]any {
+	return map[string]any{"type": "integer", "description": desc}
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	head := n * 2 / 3
+	return s[:head] + fmt.Sprintf("\n... %d bytes clipped ...\n", len(s)-n) + s[len(s)-(n-head):]
+}
+
+// stripANSI removes CSI and OSC sequences, so a pane's colours never reach the
+// model's context.
+func stripANSI(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != 0x1b {
+			b.WriteByte(s[i])
+			continue
+		}
+		if i+1 >= len(s) {
+			break
+		}
+		switch s[i+1] {
+		case '[': // CSI ... final byte in 0x40-0x7e
+			j := i + 2
+			for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
+				j++
+			}
+			i = j
+		case ']': // OSC ... BEL or ST
+			j := i + 2
+			for j < len(s) && s[j] != 0x07 {
+				if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
+					j++
+					break
+				}
+				j++
+			}
+			i = j
+		default:
+			i++
+		}
+	}
+	return b.String()
+}

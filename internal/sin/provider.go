@@ -1,0 +1,398 @@
+package sin
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+const defaultEndpoint = "https://openrouter.ai/api/v1/chat/completions"
+
+// retryDelays bounds a bad minute: three attempts in all, the first and one
+// after each delay. The total wait is one second, so a turn never stalls on a
+// provider that is merely blinking.
+var retryDelays = []time.Duration{200 * time.Millisecond, 800 * time.Millisecond}
+
+// Message is one wire message. It is also the unit the session log stores, so
+// replaying a session is replaying a log of these.
+type Message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+	// Images are local paths attached to a user turn. The log keeps them; the
+	// wire turns them into content parts, because the provider has no place for
+	// a path.
+	Images []string `json:"images,omitempty"`
+	// Reasoning is the model's thinking. It never goes back on the wire, so the
+	// log carries it in its own record instead.
+	Reasoning  string     `json:"-"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+}
+
+// ToolCall is one call the model asked for.
+type ToolCall struct {
+	ID       string       `json:"id"`
+	Type     string       `json:"type"`
+	Function FunctionCall `json:"function"`
+}
+
+// FunctionCall is the name and the raw arguments of one tool call.
+type FunctionCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// Usage is what the provider measured for one call.
+type Usage struct {
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	TotalTokens      int     `json:"total_tokens"`
+	Cost             float64 `json:"cost"`
+}
+
+// ToolDecl is one tool as the provider reads it.
+type ToolDecl struct {
+	Type     string   `json:"type"`
+	Function FuncDecl `json:"function"`
+}
+
+// FuncDecl is a tool's name, description and JSON schema.
+type FuncDecl struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Parameters  map[string]any `json:"parameters"`
+}
+
+// Client speaks one provider: OpenRouter chat completions over SSE.
+type Client struct {
+	Key   string
+	Model string
+	// HTTP is the transport. Nil means http.DefaultClient.
+	HTTP *http.Client
+	// URL is the endpoint. Empty means OpenRouter's.
+	URL string
+}
+
+// NewClient builds a client from the resolved config.
+func NewClient(cfg Config) *Client {
+	return &Client{Key: cfg.Key, Model: cfg.Model, HTTP: &http.Client{}, URL: defaultEndpoint}
+}
+
+// StreamSink receives the two streams a reasoning model sends: the thinking,
+// then the answer. Either callback may be nil.
+type StreamSink struct {
+	Text  func(string)
+	Think func(string)
+}
+
+// Chat streams one completion. The sink fires per delta; the return value is
+// the assembled assistant message, tool calls and reasoning included.
+//
+// A failure is retried only while nothing has reached the operator yet: a
+// second attempt would otherwise print the start of the answer twice. What is
+// worth retrying is the provider asking for time or the transport dropping the
+// request, never a request the provider rejected on its merits.
+func (c *Client) Chat(ctx context.Context, msgs []Message, tools []ToolDecl, sink StreamSink) (*Message, *Usage, error) {
+	var streamed bool
+	relay := StreamSink{
+		Text: func(s string) {
+			streamed = true
+			if sink.Text != nil {
+				sink.Text(s)
+			}
+		},
+		Think: func(s string) {
+			// Thinking is output too: a retry would print it twice.
+			streamed = true
+			if sink.Think != nil {
+				sink.Think(s)
+			}
+		},
+	}
+	for attempt := 0; ; attempt++ {
+		msg, usage, err := c.once(ctx, msgs, tools, relay)
+		if err == nil {
+			return msg, usage, nil
+		}
+		if streamed || !retryable(err) || attempt >= len(retryDelays) {
+			return nil, nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, err
+		case <-time.After(retryDelays[attempt]):
+		}
+	}
+}
+
+// once sends the request and reads one stream. It reports the failure as a
+// typed error so Chat can decide whether the same request is worth sending
+// again without reading a message.
+func (c *Client) once(ctx context.Context, msgs []Message, tools []ToolDecl, sink StreamSink) (*Message, *Usage, error) {
+	body, err := json.Marshal(c.request(msgs, tools))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	url := c.URL
+	if url == "" {
+		url = defaultEndpoint
+	}
+	hc := c.HTTP
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Key)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("X-Title", "sin")
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		return nil, nil, &netError{err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, nil, &httpError{status: resp.StatusCode, body: strings.TrimSpace(string(b))}
+	}
+
+	return readStream(resp.Body, sink)
+}
+
+// httpError is a non-200 answer: the provider heard the request and refused it.
+type httpError struct {
+	status int
+	body   string
+}
+
+func (e *httpError) Error() string {
+	return fmt.Sprintf("openrouter %d: %s", e.status, e.body)
+}
+
+// netError is a request that never got an answer: the transport failed.
+type netError struct{ err error }
+
+func (e *netError) Error() string { return "openrouter: " + e.err.Error() }
+func (e *netError) Unwrap() error { return e.err }
+
+// retryable says whether the same request may be sent again. 429 and 5xx are
+// the provider asking for time; another 4xx is a verdict and will be repeated
+// verbatim.
+func retryable(err error) bool {
+	var he *httpError
+	if errors.As(err, &he) {
+		return he.status == http.StatusTooManyRequests || he.status >= 500
+	}
+	var ne *netError
+	return errors.As(err, &ne)
+}
+
+// overflow says whether the provider refused the request because it was too
+// large for the model's context window. The status alone is not enough: a 400
+// is also how a bad model id arrives.
+func overflow(err error) bool {
+	var he *httpError
+	if !errors.As(err, &he) || he.status != http.StatusBadRequest {
+		return false
+	}
+	b := strings.ToLower(he.body)
+	return strings.Contains(b, "context length") || strings.Contains(b, "maximum context")
+}
+
+func (c *Client) request(msgs []Message, tools []ToolDecl) map[string]any {
+	wire := make([]map[string]any, len(msgs))
+	for i, msg := range msgs {
+		wire[i] = wireMessage(msg)
+	}
+	req := map[string]any{
+		"model":          c.Model,
+		"messages":       wire,
+		"stream":         true,
+		"stream_options": map[string]bool{"include_usage": true},
+	}
+	if len(tools) > 0 {
+		req["tools"] = tools
+	}
+	return req
+}
+
+// wireMessage is one message as the provider reads it. Images become content
+// parts carrying a data URL, because the wire has no place for a local path.
+func wireMessage(m Message) map[string]any {
+	out := map[string]any{"role": m.Role}
+	if len(m.Images) == 0 {
+		out["content"] = m.Content
+	} else {
+		parts := make([]map[string]any, 0, len(m.Images)+1)
+		if m.Content != "" {
+			parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+		}
+		for _, path := range m.Images {
+			url, err := imageDataURL(path)
+			if err != nil {
+				parts = append(parts, map[string]any{"type": "text", "text": "[missing image: " + filepath.Base(path) + "]"})
+				continue
+			}
+			parts = append(parts, map[string]any{
+				"type":      "image_url",
+				"image_url": map[string]any{"url": url},
+			})
+		}
+		out["content"] = parts
+	}
+	if len(m.ToolCalls) > 0 {
+		out["tool_calls"] = m.ToolCalls
+	}
+	if m.ToolCallID != "" {
+		out["tool_call_id"] = m.ToolCallID
+	}
+	return out
+}
+
+// imageDataURL is a local image as the provider wants it. The type follows the
+// extension the image saver chose.
+func imageDataURL(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	mime := "image/png"
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jpg", ".jpeg":
+		mime = "image/jpeg"
+	case ".webp":
+		mime = "image/webp"
+	case ".gif":
+		mime = "image/gif"
+	}
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(b), nil
+}
+
+type chunk struct {
+	Choices []struct {
+		Delta struct {
+			Content   string `json:"content"`
+			Reasoning string `json:"reasoning"`
+			ToolCalls []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
+	} `json:"choices"`
+	Usage *Usage `json:"usage"`
+	Error *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func readStream(r io.Reader, sink StreamSink) (*Message, *Usage, error) {
+	out := &Message{Role: "assistant"}
+	calls := map[int]*ToolCall{}
+	var usage *Usage
+
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		payload, ok := strings.CutPrefix(line, "data:")
+		if !ok {
+			continue
+		}
+		payload = strings.TrimSpace(payload)
+		if payload == "[DONE]" {
+			break
+		}
+
+		var ch chunk
+		if err := json.Unmarshal([]byte(payload), &ch); err != nil {
+			return nil, nil, fmt.Errorf("bad stream chunk: %w", err)
+		}
+		if ch.Error != nil {
+			return nil, nil, fmt.Errorf("openrouter: %s", ch.Error.Message)
+		}
+		if ch.Usage != nil {
+			usage = ch.Usage
+		}
+		if len(ch.Choices) == 0 {
+			continue
+		}
+
+		d := ch.Choices[0].Delta
+		if d.Reasoning != "" {
+			out.Reasoning += d.Reasoning
+			if sink.Think != nil {
+				sink.Think(d.Reasoning)
+			}
+		}
+		if d.Content != "" {
+			out.Content += d.Content
+			if sink.Text != nil {
+				sink.Text(d.Content)
+			}
+		}
+		for _, tc := range d.ToolCalls {
+			call, ok := calls[tc.Index]
+			if !ok {
+				call = &ToolCall{Type: "function"}
+				calls[tc.Index] = call
+			}
+			if tc.ID != "" {
+				call.ID = tc.ID
+			}
+			if tc.Function.Name != "" {
+				call.Function.Name += tc.Function.Name
+			}
+			call.Function.Arguments += tc.Function.Arguments
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	for _, idx := range sortedKeys(calls) {
+		out.ToolCalls = append(out.ToolCalls, *calls[idx])
+	}
+	if out.Content == "" && len(out.ToolCalls) == 0 && usage == nil {
+		return nil, nil, errors.New("empty completion")
+	}
+	return out, usage, nil
+}
+
+func sortedKeys(m map[int]*ToolCall) []int {
+	keys := make([]int, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	return keys
+}
