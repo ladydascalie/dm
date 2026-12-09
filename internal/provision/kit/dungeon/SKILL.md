@@ -524,6 +524,10 @@ session leaves behind. The first call starts at the box's newest entry, so a
 new encounter does not replay old events. After a `done` or `error` event, run
 `dm plan next`. After a `blocked` event, read the lane's pane and answer it.
 
+A gate line on `gate/` is the other wake-up: `dungeon_watch` covers `lane/`
+only, and the dm-fleet skill's The gate section owns the receipt and the
+policy.
+
 The extension lives in this repo at `skills/dungeon/dungeon-watch.ts`. Symlink
 it into `~/.pi/agent/extensions/` and reload pi to load it.
 
