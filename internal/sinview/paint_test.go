@@ -227,18 +227,112 @@ func TestPromptRowKeepsTheCaretOnWideRunes(t *testing.T) {
 	}
 }
 
-// TestPromptKeepsALinePastTheRow pins the inverse of the old cap: the line keeps
-// every cell past the row width, and the row windows it around the caret instead
-// of refusing a rune. The frame stays one physical row per model row and the
-// prompt row is exactly the pane wide at every size, so nothing wraps.
+// promptCaretCell reads the caret out of the painted block: the row and column
+// of the reverse-video cell, or -1, -1 when the block paints none.
+func promptCaretCell(t *testing.T, m *model) (row, col int) {
+	t.Helper()
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+	for y := l.prompt; y < l.prompt+l.promptRows; y++ {
+		for x := 0; x < m.cols; x++ {
+			if grid.Cell(x, y).Style.Attrs&vt.Reverse != 0 {
+				return y, x
+			}
+		}
+	}
+	return -1, -1
+}
+
+// caretInBlock asserts the caret is painted inside the prompt block and inside
+// the row's text area, and returns where.
+func caretInBlock(t *testing.T, m *model) (row, col int) {
+	t.Helper()
+	l := m.layoutOf()
+	row, col = promptCaretCell(t, m)
+	if row < 0 {
+		t.Fatalf("%dx%d: the prompt block paints no caret", m.cols, m.rows)
+	}
+	if row < l.prompt || row >= l.prompt+l.promptRows {
+		t.Fatalf("%dx%d: caret row %d is outside the block %d..%d", m.cols, m.rows, row, l.prompt, l.prompt+l.promptRows-1)
+	}
+	if col < l.margin+2 || col > l.margin+l.width-1 {
+		t.Fatalf("%dx%d: caret column %d is outside the content %d..%d", m.cols, m.rows, col, l.margin+2, l.margin+l.width-1)
+	}
+	return row, col
+}
+
+// frameIsWholeRows pins the two facts every size must hold: the frame is rows
+// tall, and every row is exactly cols cells.
+func frameIsWholeRows(t *testing.T, m *model) {
+	t.Helper()
+	rows := m.frame()
+	if len(rows) != m.rows {
+		t.Fatalf("%dx%d: %d rows, want %d", m.cols, m.rows, len(rows), m.rows)
+	}
+	for y, r := range rows {
+		if got := segment.SegCells(r.segs); got != m.cols {
+			t.Fatalf("%dx%d: row %d is %d cells, want %d", m.cols, m.rows, y, got, m.cols)
+		}
+	}
+}
+
+// TestPromptGrowsWithTheLine pins the block's growth: the line keeps every rune,
+// the block takes another row when the line reaches the room and the caret needs
+// a cell of its own, and three times the room is the rows the arithmetic says.
+func TestPromptGrowsWithTheLine(t *testing.T) {
+	for _, cols := range []int{40, 80} {
+		m := newModel("main")
+		m.cols, m.rows = cols, 12
+		room := promptRoom(m.layoutOf().width)
+		if got := m.layoutOf().promptRows; got != 1 {
+			t.Fatalf("%d cols: an empty line takes %d rows, want one", cols, got)
+		}
+		typeLine(m, strings.Repeat("x", room-1))
+		if got := m.layoutOf().promptRows; got != 1 {
+			t.Fatalf("%d cols: a line of %d cells takes %d rows, want one", cols, room-1, got)
+		}
+		typeLine(m, "x")
+		if got := m.layoutOf().promptRows; got != 2 {
+			t.Fatalf("%d cols: typing past the room takes %d rows, want two", cols, got)
+		}
+		frameIsWholeRows(t, m)
+		if c, r := testutilGrid(t, m).Size(); c != cols || r != 12 {
+			t.Fatalf("%d cols: the terminal holds %dx%d, want %dx12", cols, c, r, cols)
+		}
+
+		// Three times the room is three rows of text. The caret at the end of
+		// the last full row takes the row it sits on, and at the head it does
+		// not, so the arithmetic is the wrap's alone.
+		line := strings.Repeat("x", 3*room)
+		m.setInput(line, len([]rune(line)))
+		if got := m.layoutOf().promptRows; got != 4 {
+			t.Fatalf("%d cols: %d cells with the caret at the end take %d rows, want four", cols, cells.Cells(line), got)
+		}
+		if row, _ := caretInBlock(t, m); row != m.layoutOf().prompt+3 {
+			t.Fatalf("%d cols: the caret is on block row %d, want the last", cols, row-m.layoutOf().prompt)
+		}
+		m.key(tui.Key{Name: "ctrl+a"})
+		if got := m.layoutOf().promptRows; got != 3 {
+			t.Fatalf("%d cols: %d cells with the caret at the head take %d rows, want three", cols, cells.Cells(line), got)
+		}
+		if got := string(m.prompt); got != line {
+			t.Fatalf("%d cols: the line holds %d runes, want all %d", cols, len([]rune(got)), len([]rune(line)))
+		}
+		frameIsWholeRows(t, m)
+	}
+}
+
+// TestPromptKeepsALinePastTheRow is the growing form of the old claim: a line
+// longer than the row is kept whole, the block grows over it, and the caret
+// stays inside the block at every position.
 func TestPromptKeepsALinePastTheRow(t *testing.T) {
 	for _, cols := range []int{8, 40, 80} {
 		m := newModel("main")
-		m.cols, m.rows = cols, 6
+		m.cols, m.rows = cols, 12
 		l := m.layoutOf()
-		room := max(l.width-2, 0)
+		room := promptRoom(l.width)
 		// Two wide runes close the line, so the cell count is wider than the
-		// rune count and a cap that counted runes would still refuse it.
+		// rune count and a block that counted runes would misplace the caret.
 		line := strings.Repeat("x", room+16) + "日本"
 		typeLine(m, line)
 
@@ -251,75 +345,289 @@ func TestPromptKeepsALinePastTheRow(t *testing.T) {
 		if m.caret != len(m.prompt) {
 			t.Fatalf("%d cols: the caret is at %d, want the end %d", cols, m.caret, len(m.prompt))
 		}
-
-		// caretCol reads the prompt row's reverse-video cell, or -1 when the
-		// caret is not painted on it.
-		caretCol := func() int {
-			grid := testutilGrid(t, m)
-			for x := 0; x < cols; x++ {
-				if grid.Cell(x, l.prompt).Style.Attrs&vt.Reverse != 0 {
-					return x
-				}
-			}
-			return -1
-		}
-		inRoom := func(col int) bool {
-			return col >= l.margin+2 && col < l.margin+2+room
-		}
-		checkRow := func() {
+		checkBlock := func() {
 			t.Helper()
-			rows := m.frame()
-			if len(rows) != m.rows {
-				t.Fatalf("%d cols: %d physical rows, want %d", cols, len(rows), m.rows)
-			}
-			for y, r := range rows {
-				if got := segment.SegCells(r.segs); got != cols {
-					t.Fatalf("%d cols: row %d is %d cells, want %d", cols, y, got, cols)
-				}
+			frameIsWholeRows(t, m)
+			caretInBlock(t, m)
+			if got := len(m.frame()); got != m.rows {
+				t.Fatalf("%d cols: %d physical rows, want %d", cols, got, m.rows)
 			}
 			if c, r := testutilGrid(t, m).Size(); c != cols || r != m.rows {
 				t.Fatalf("%d cols: the terminal holds %dx%d, want %dx%d", cols, c, r, cols, m.rows)
 			}
-			if col := caretCol(); !inRoom(col) {
-				t.Fatalf("%d cols: caret column %d is outside the room", cols, col)
-			}
 		}
-		checkRow()
+		checkBlock()
 
-		// Walk the caret to the head and back to the tail: it stays on the row
-		// at every position, so a long line never hides the caret. The walk is
-		// counted in runes, which is what the caret indexes.
+		// Walk the caret to the head and back to the tail: it stays in the
+		// block at every position, so a long line never hides the caret. The
+		// walk is counted in runes, which is what the caret indexes.
 		runes := len([]rune(line))
 		for i := 0; i < runes; i++ {
 			m.key(tui.Key{Name: "left"})
-			checkRow()
+			checkBlock()
 		}
 		if m.caret != 0 {
 			t.Fatalf("%d cols: walking left left the caret at %d", cols, m.caret)
 		}
 		for i := 0; i < runes; i++ {
 			m.key(tui.Key{Name: "right"})
-			checkRow()
+			checkBlock()
 		}
 		if m.caret != runes {
 			t.Fatalf("%d cols: walking right left the caret at %d", cols, m.caret)
 		}
 
 		// ctrl+a puts the caret at the head and a typed rune inserts there, so
-		// the window paints the start of the line again.
+		// the block paints the start of the line again.
 		m.key(tui.Key{Name: "ctrl+a"})
 		m.key(tui.Key{Name: "z"})
 		if m.caret != 1 || string(m.prompt) != "z"+line {
 			t.Fatalf("%d cols: the head insert made %q caret %d", cols, string(m.prompt), m.caret)
 		}
-		checkRow()
+		checkBlock()
+		l = m.layoutOf()
 		grid := testutilGrid(t, m)
 		if got := grid.Cell(l.margin+2, l.prompt).Content; got != "z" {
-			t.Fatalf("%d cols: the window does not start at the line: cell holds %q", cols, got)
+			t.Fatalf("%d cols: the block does not start at the line: cell holds %q", cols, got)
 		}
 		if grid.Cell(l.margin+3, l.prompt).Style.Attrs&vt.Reverse == 0 {
 			t.Fatalf("%d cols: the caret is not after the inserted rune", cols)
 		}
+	}
+}
+
+// TestPromptBlockShrinksOnBackspace pins the other direction: deleting runes
+// drops the rows the line no longer needs, and never grows the block.
+func TestPromptBlockShrinksOnBackspace(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 40, 12
+	room := promptRoom(m.layoutOf().width)
+	line := strings.Repeat("x", 3*room+5)
+	m.setInput(line, len([]rune(line)))
+	if got := m.layoutOf().promptRows; got != 4 {
+		t.Fatalf("a line past three rooms takes %d rows, want four", got)
+	}
+	last := 4
+	for i := 0; i < len(line); i++ {
+		m.key(tui.Key{Name: "backspace"})
+		got := m.layoutOf().promptRows
+		if got > last {
+			t.Fatalf("backspace %d grew the block from %d to %d rows", i+1, last, got)
+		}
+		last = got
+		caretInBlock(t, m)
+	}
+	if last != 1 {
+		t.Fatalf("the empty line keeps %d rows, want one", last)
+	}
+	if len(m.prompt) != 0 || m.caret != 0 {
+		t.Fatalf("the deletes left %q caret %d", string(m.prompt), m.caret)
+	}
+}
+
+// TestPromptBlockWindowsPastEightRows pins the cap: a line of ten rows keeps an
+// eight-row block, the head scrolls off, and the caret's row is painted.
+func TestPromptBlockWindowsPastEightRows(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 40, 16
+	room := promptRoom(m.layoutOf().width)
+	line := "HEAD" + strings.Repeat("x", 9*room-4)
+	m.setInput(line, len([]rune(line)))
+	l := m.layoutOf()
+
+	if l.promptRows != promptMaxRows {
+		t.Fatalf("the block is %d rows, want the cap of %d", l.promptRows, promptMaxRows)
+	}
+	if got := l.prompt + l.promptRows - 1; got != m.rows-2 {
+		t.Fatalf("the block ends at row %d, want %d", got, m.rows-2)
+	}
+	row, _ := caretInBlock(t, m)
+	if row != l.prompt+l.promptRows-1 {
+		t.Fatalf("the caret is on block row %d, want the last of %d", row-l.prompt, l.promptRows)
+	}
+	// The head has scrolled off: the line's opening word is not on the block,
+	// and no row of the block carries the rail glyph that opens the line.
+	lines := strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")
+	block := strings.Join(lines[l.prompt:l.prompt+l.promptRows], "\n")
+	if strings.Contains(block, "HEAD") {
+		t.Fatalf("the block still paints the head of the line:\n%s", block)
+	}
+	// The glyph opens the line's first row, so its absence says the rows above
+	// this one are off the block.
+	if strings.HasPrefix(lines[l.prompt][l.margin:], th.Glyphs.WorkspaceBar) {
+		t.Fatalf("the block's first row opens with the glyph, so the head has not scrolled")
+	}
+	frameIsWholeRows(t, m)
+
+	// A shorter line keeps its head and shows the glyph.
+	m.setInput("short", len([]rune("short")))
+	l = m.layoutOf()
+	if l.promptRows != 1 {
+		t.Fatalf("a short line takes %d rows, want one", l.promptRows)
+	}
+	lines = strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")
+	if !strings.HasPrefix(lines[l.prompt][l.margin:], th.Glyphs.WorkspaceBar) {
+		t.Fatalf("a short line's only row carries no rail glyph")
+	}
+}
+
+// TestPromptBlockKeepsAWideRuneWhole pins the edge case: a wide rune that would
+// straddle the row's end starts the next row, so both of its cells are painted
+// in one row and the caret lands after them.
+func TestPromptBlockKeepsAWideRuneWhole(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 40, 12
+	room := promptRoom(m.layoutOf().width)
+	// One cell left on the first row: the wide rune cannot take it.
+	line := strings.Repeat("x", room-1) + "日"
+	typeLine(m, line)
+	l := m.layoutOf()
+	if l.promptRows != 2 {
+		t.Fatalf("the line takes %d rows, want the rune on a row of its own", l.promptRows)
+	}
+	grid := testutilGrid(t, m)
+	for i, x := range []int{l.margin + 2, l.margin + 3} {
+		if got := grid.Cell(x, l.prompt+1).Content; got != "日" {
+			t.Fatalf("the rune's cell %d paints %q, want the whole rune", i, got)
+		}
+	}
+	if got := grid.Cell(l.margin+2, l.prompt).Content; got != "x" {
+		t.Fatalf("the first row carries %q, want the last x", got)
+	}
+	if last := grid.Cell(l.margin+l.width-1, l.prompt).Content; last == "日" {
+		t.Fatalf("the rune straddles the first row's end")
+	}
+	row, col := caretInBlock(t, m)
+	if row != l.prompt+1 || col != l.margin+4 {
+		t.Fatalf("the caret is at (%d,%d), want (%d,%d)", row, col, l.prompt+1, l.margin+4)
+	}
+}
+
+// TestPromptBlockRowShape pins the block's rows: the glyph opens the line and
+// two cells of indent open every row after it, so the text starts at one column
+// on all of them, and each row is ground to the content width.
+func TestPromptBlockRowShape(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 40, 12
+	room := promptRoom(m.layoutOf().width)
+	line := strings.Repeat("x", room+5)
+	typeLine(m, line)
+	l := m.layoutOf()
+	if l.promptRows != 2 {
+		t.Fatalf("the block is %d rows, want two", l.promptRows)
+	}
+	grid := testutilGrid(t, m)
+
+	if got := grid.Cell(l.margin, l.prompt).Content; got != th.Glyphs.WorkspaceBar {
+		t.Fatalf("the line's first row opens with %q, want the rail glyph %q", got, th.Glyphs.WorkspaceBar)
+	}
+	for y := l.prompt; y < l.prompt+l.promptRows; y++ {
+		for x := l.margin; x < l.margin+2; x++ {
+			want := " "
+			if y == l.prompt && x == l.margin {
+				want = th.Glyphs.WorkspaceBar
+			}
+			if got := grid.Cell(x, y).Content; got != want {
+				t.Errorf("row %d cell %d is %q, want %q", y-l.prompt, x-l.margin, got, want)
+			}
+		}
+		// The text runs from the same column on every row, and the last cell
+		// before the right margin is the row's own ground.
+		if got := grid.Cell(l.margin+2, y).Content; got != "x" {
+			t.Errorf("row %d starts its text with %q, want the line", y-l.prompt, got)
+		}
+		if grid.Cell(l.margin+l.width-1, y).Style.Attrs&vt.Reverse != 0 {
+			t.Errorf("row %d ends with the caret", y-l.prompt)
+		}
+	}
+	// The continuation row holds the tail and the caret sits after it.
+	if got := grid.Cell(l.margin+2+4, l.prompt+1).Content; got != "x" {
+		t.Errorf("the continuation row's last rune is %q, want the line's tail", got)
+	}
+	if row, col := caretInBlock(t, m); row != l.prompt+1 || col != l.margin+2+5 {
+		t.Fatalf("the caret is at (%d,%d), want (%d,%d)", row, col, l.prompt+1, l.margin+7)
+	}
+}
+
+// TestPromptBlockGivesTheLayoutItsRoom pins the frame's arithmetic: the block's
+// last row is pinned two rows above the foot, the strip sits above the block,
+// the rule above the strip, and the body keeps what is left.
+func TestPromptBlockGivesTheLayoutItsRoom(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 40, 12
+	room := promptRoom(m.layoutOf().width)
+	empty := m.layoutOf()
+
+	// One row of growth spends one body row.
+	typeLine(m, strings.Repeat("x", room))
+	l := m.layoutOf()
+	if l.promptRows != 2 {
+		t.Fatalf("the block is %d rows, want two", l.promptRows)
+	}
+	if got := l.prompt + l.promptRows - 1; got != m.rows-2 {
+		t.Fatalf("the block ends at row %d, want %d", got, m.rows-2)
+	}
+	if got := empty.bodyRows - l.bodyRows; got != 1 {
+		t.Fatalf("the body lost %d rows, want the one the block took", got)
+	}
+
+	// An attachment puts its strip between the rule and the block.
+	m.images = []string{"/tmp/sin-images/main/image-1.png"}
+	l = m.layoutOf()
+	if l.strip != l.prompt-1 {
+		t.Fatalf("the strip is at row %d, want the row above the block %d", l.strip, l.prompt-1)
+	}
+	if l.rule != l.strip-1 {
+		t.Fatalf("the rule is at row %d, want the row above the strip %d", l.rule, l.strip-1)
+	}
+	if got := l.prompt + l.promptRows - 1; got != m.rows-2 {
+		t.Fatalf("the block ends at row %d with the strip open, want %d", got, m.rows-2)
+	}
+	frameIsWholeRows(t, m)
+}
+
+// TestPromptBlockDropsWholeRowsInAShortFrame pins the short frame: the block
+// gives up rows whole and never clips one, the strip and the rule drop whole
+// before the block does, and the frame still fills the pane.
+func TestPromptBlockDropsWholeRowsInAShortFrame(t *testing.T) {
+	for _, size := range [][2]int{{40, 12}, {40, 6}, {40, 4}, {40, 3}, {40, 2}, {20, 4}, {8, 4}} {
+		m := newModel("main")
+		m.cols, m.rows = size[0], size[1]
+		m.images = []string{"/tmp/sin-images/main/image-1.png"}
+		room := max(promptRoom(m.layoutOf().width), 1)
+		line := strings.Repeat("x", 6*room)
+		m.setInput(line, len([]rune(line)))
+		l := m.layoutOf()
+
+		frameIsWholeRows(t, m)
+		if l.prompt < 0 {
+			continue
+		}
+		if l.promptRows < 1 || l.promptRows > promptMaxRows {
+			t.Fatalf("%dx%d: the block is %d rows", size[0], size[1], l.promptRows)
+		}
+		if got := l.prompt + l.promptRows - 1; got != m.rows-2 {
+			t.Fatalf("%dx%d: the block ends at row %d, want %d", size[0], size[1], got, m.rows-2)
+		}
+		// Two rows hold the header and the block and nothing else, the way they
+		// held the header and the single prompt row.
+		minTop := l.header + 1
+		if m.rows < 3 {
+			minTop = l.header
+		}
+		if l.prompt < minTop {
+			t.Fatalf("%dx%d: the block starts at row %d, above %d", size[0], size[1], l.prompt, minTop)
+		}
+		if l.strip >= 0 && l.strip != l.prompt-1 {
+			t.Fatalf("%dx%d: the strip is at row %d, want the row above the block", size[0], size[1], l.strip)
+		}
+		if l.rule >= 0 && l.rule != l.prompt-1 && l.rule != l.strip-1 {
+			t.Fatalf("%dx%d: the rule is at row %d, neither above the block nor above the strip", size[0], size[1], l.rule)
+		}
+		if size[1] <= 4 && (l.strip >= 0 || l.rule >= 0) {
+			t.Fatalf("%dx%d: a frame this short kept the strip %d or the rule %d", size[0], size[1], l.strip, l.rule)
+		}
+		caretInBlock(t, m)
 	}
 }
 

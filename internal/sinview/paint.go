@@ -41,18 +41,19 @@ type rowRun struct {
 }
 
 // layout is the frame's geometry. The header is pinned to the top, the footer,
-// prompt and rule to the bottom, and the body takes what is left. A frame too
-// short for a piece drops it whole rather than clipping it mid-glyph.
+// prompt block and rule to the bottom, and the body takes what is left. A frame
+// too short for a piece drops it whole rather than clipping it mid-glyph.
 type layout struct {
-	header   int
-	bodyTop  int
-	bodyRows int
-	rule     int // -1 when the frame has no room for it
-	strip    int // -1 when no images are attached
-	prompt   int // -1 when the frame has no room for it
-	footer   int // -1 when the frame has no room for it
-	margin   int
-	width    int
+	header     int
+	bodyTop    int
+	bodyRows   int
+	rule       int // -1 when the frame has no room for it
+	strip      int // -1 when no images are attached
+	prompt     int // the prompt block's first row, -1 when the frame has no room for it
+	promptRows int // the block's rows: one or more whenever prompt is set
+	footer     int // -1 when the frame has no room for it
+	margin     int
+	width      int
 }
 
 // layoutOf fits the five pieces into cols by rows. One cell of margin each side
@@ -67,8 +68,14 @@ func (m *model) layoutOf() layout {
 	if m.rows >= 3 {
 		l.footer = m.rows - 1
 	}
+	// The prompt is a block of one to eight rows whose last row is pinned where
+	// the single prompt row was, two rows above the pane's foot. The block takes
+	// its room first, because the line decides how many rows it needs; the body
+	// gets what the block, the strip and the rule leave.
 	if m.rows >= 2 {
-		l.prompt = m.rows - 2
+		bottom := m.rows - 2
+		l.promptRows = max(min(m.promptHeight(l.width), max(bottom-l.header, 1)), 1)
+		l.prompt = bottom - l.promptRows + 1
 	}
 	// The bottom block grows up from the prompt: the attachment strip first,
 	// then the rule, which needs one body row between the header and itself.
@@ -118,7 +125,12 @@ func (m *model) frame() []rowRun {
 		rows[l.strip] = rowRun{segs: m.stripRow(l), caret: -1}
 	}
 	if l.prompt >= 0 {
-		rows[l.prompt] = m.promptRow(l)
+		for i, r := range m.promptRowsOf(l) {
+			y := l.prompt + i
+			if y >= 0 && y < len(rows) {
+				rows[y] = r
+			}
+		}
 	}
 	if l.footer >= 0 {
 		rows[l.footer] = rowRun{segs: m.footerRow(l), caret: -1}
@@ -785,86 +797,168 @@ func (m *model) ruleRow(l layout) []segment.Seg {
 	}})
 }
 
-// promptRow is the prompt line: the rail glyph, one space, the line, and the
-// caret cell. The caret is a reverse-video cell, painted by fill because the
-// segment vocabulary has no reverse attribute. The window and the caret column
-// are measured in cells, so a wide rune before the caret moves it two columns.
-func (m *model) promptRow(l layout) rowRun {
-	room := max(l.width-2, 0)
-	if room == 0 {
-		// Two cells hold the rail and its space and nothing else, and one cell
-		// holds neither: the row is ground alone.
-		return rowRun{segs: m.row(l, []segment.Seg{ground(l.width)}), caret: -1}
-	}
-	before, caretCh, after, caretOffset := promptWindow(m.prompt, m.caret, room)
-	shown := caretOffset + cells.Cells(caretCh) + cells.Cells(after)
-	pad := strings.Repeat(" ", max(room-shown, 0))
+// promptMaxRows caps the prompt block. A line with more rows than this keeps
+// the block at eight and windows over the line, so a pasted wall of text cannot
+// bury the conversation.
+const promptMaxRows = 8
 
-	plain := segment.Seg{FG: th.Palette.RailText, BG: th.Palette.RailBG}
+// promptRoom is the cells of text a prompt row holds: the content width less
+// the rail glyph and its space, which every row spends on the line's indent.
+func promptRoom(width int) int {
+	return max(width-2, 0)
+}
+
+// promptRow is one row of the prompt block: the runes of the line it holds, as
+// indexes into the line. An empty range at the end of the line is the row a
+// caret past the last cell sits on.
+type promptRow struct {
+	start, end int
+}
+
+// promptRuneCells is the cells one rune of the line paints. ASCII is one cell
+// and is asked for every rune of every frame, so it is answered without a
+// lookup.
+func promptRuneCells(r rune) int {
+	if r < utf8.RuneSelf {
+		return 1
+	}
+	return cells.Cells(string(r))
+}
+
+// promptFit is the line as the block paints it: the row each part of the line
+// lands on, and the row and column the caret lands on. The column is counted in
+// cells from the row's first text cell.
+type promptFit struct {
+	rows     []promptRow
+	caretRow int
+	caretCol int
+}
+
+// promptFitOf wraps the line to the room by cells, so the caret maps one to one
+// onto a row and a column. A row holds at most room cells of text; a wide rune
+// that does not fit what is left of the row starts the next one, so its two
+// cells are never split, and a cluster wider than the whole room takes a row of
+// its own. A caret at the end of a row that is already full needs a cell of its
+// own, so the block grows one empty row and the caret sits on it. An empty line
+// is one row.
+func promptFitOf(prompt []rune, caret, room int) promptFit {
+	if room < 1 {
+		return promptFit{rows: []promptRow{{0, 0}}}
+	}
+	rows := []promptRow{}
+	start, used := 0, 0
+	for i, r := range prompt {
+		w := promptRuneCells(r)
+		if used+w > room && i > start {
+			rows = append(rows, promptRow{start, i})
+			start, used = i, 0
+		}
+		used += w
+	}
+	rows = append(rows, promptRow{start, len(prompt)})
+
+	caret = min(max(caret, 0), len(prompt))
+	// A caret that ends a row starts the next one, so only the last row can
+	// hold a caret at its own end.
+	row := len(rows) - 1
+	for i, r := range rows[:len(rows)-1] {
+		if caret < r.end {
+			row = i
+			break
+		}
+	}
+	col := cells.Cells(string(prompt[rows[row].start:caret]))
+	if col == room && caret == len(prompt) {
+		rows = append(rows, promptRow{caret, caret})
+		return promptFit{rows: rows, caretRow: len(rows) - 1, caretCol: 0}
+	}
+	// A cluster wider than the room paints clipped, so the caret marks its row
+	// rather than running past it.
+	return promptFit{rows: rows, caretRow: row, caretCol: min(col, room-1)}
+}
+
+// promptHeight is the block's height at width: the line's rows, capped at
+// promptMaxRows.
+func (m *model) promptHeight(width int) int {
+	return min(len(promptFitOf(m.prompt, m.caret, promptRoom(width)).rows), promptMaxRows)
+}
+
+// promptRowsOf lays the prompt block: one row per wrapped row of the line, the
+// rail glyph opening the line and two cells of indent on the rows after it, the
+// row's text, the caret as reverse video where it lands, and the row's ground
+// to the content width. Past promptMaxRows the block keeps its rows and windows
+// over the line, so the row the caret is on is always painted.
+func (m *model) promptRowsOf(l layout) []rowRun {
+	room := promptRoom(l.width)
+	height := max(l.promptRows, 1)
+	out := make([]rowRun, 0, height)
+	if room < 1 {
+		// Too narrow for the indent and nothing else: the rows are ground alone.
+		for i := 0; i < height; i++ {
+			out = append(out, rowRun{segs: m.row(l, []segment.Seg{ground(l.width)}), caret: -1})
+		}
+		return out
+	}
+	fit := promptFitOf(m.prompt, m.caret, room)
+	start := min(max(fit.caretRow-height+1, 0), max(len(fit.rows)-height, 0))
+	for i := 0; i < height; i++ {
+		out = append(out, m.promptBlockRow(l, fit, start+i, room))
+	}
+	return out
+}
+
+// promptBlockRow paints one row of the block: the indent, the row's text, the
+// caret cell where the caret lands, and the ground to the content width. It is
+// handed the line's row at index at, which the window chose.
+func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
+	fg, bg := th.Palette.RailText, th.Palette.RailBG
+	run := func(text string) segment.Seg {
+		return segment.Seg{Text: text, FG: fg, BG: bg}
+	}
 	runs := []segment.Seg{}
 	if l.margin > 0 {
 		runs = append(runs, m.marginSeg())
 	}
-	runs = append(runs, segment.Seg{
-		Text: th.Glyphs.WorkspaceBar,
-		FG:   th.Palette.BarAccent,
-		BG:   th.Palette.RailBG,
-	})
-	space := plain
-	space.Text = " "
-	runs = append(runs, space)
-	if before != "" {
-		pre := plain
-		pre.Text = before
-		runs = append(runs, pre)
+	// The rail glyph opens the line. Every row after it is indented by its two
+	// cells, so each row's text starts at one column and the caret has one place
+	// to be.
+	glyph := segment.Seg{Text: strings.Repeat(" ", 2), FG: bg, BG: bg}
+	if at == 0 {
+		glyph = segment.Seg{Text: th.Glyphs.WorkspaceBar + " ", FG: th.Palette.BarAccent, BG: bg}
 	}
-	caretSeg := plain
-	caretSeg.Text = caretCh
-	runs = append(runs, caretSeg)
-	if after != "" {
-		post := plain
-		post.Text = after
-		runs = append(runs, post)
+	runs = append(runs, glyph)
+
+	row := fit.rows[at]
+	caretCol := -1
+	text := ""
+	if at == fit.caretRow {
+		caretAt := min(max(m.caret, row.start), row.end)
+		before := string(m.prompt[row.start:caretAt])
+		caretCh := " "
+		after := ""
+		if caretAt < row.end {
+			caretCh = string(m.prompt[caretAt])
+			after = string(m.prompt[caretAt+1 : row.end])
+		}
+		if cells.Cells(caretCh) > room {
+			caretCh = " "
+		}
+		before = cells.ClipTail(before, max(room-cells.Cells(caretCh), 0))
+		after = cells.Clip(after, max(room-cells.Cells(before)-cells.Cells(caretCh), 0))
+		caretCol = l.margin + 2 + cells.Cells(before)
+		text = before + caretCh + after
+		runs = append(runs, run(before), run(caretCh), run(after))
+	} else {
+		text = cells.Clip(string(m.prompt[row.start:row.end]), room)
+		runs = append(runs, run(text))
 	}
-	if pad != "" {
-		tail := plain
-		tail.Text = pad
-		runs = append(runs, tail)
+	if pad := room - cells.Cells(text); pad > 0 {
+		runs = append(runs, run(strings.Repeat(" ", pad)))
 	}
 	if l.margin > 0 {
 		runs = append(runs, m.marginSeg())
 	}
-	caretCol := l.margin + 2 + caretOffset
 	return rowRun{segs: runs, caret: caretCol}
-}
-
-// promptWindow is the line as the room sees it: the text before the caret that
-// fits, the cluster under the caret, the text after it, and the caret's column
-// inside the room. The caret is always inside the window, so a wide rune before
-// it never pushes the caret off the row.
-func promptWindow(prompt []rune, caret, room int) (before, caretCh, after string, caretOffset int) {
-	caret = min(max(caret, 0), len(prompt))
-	caretCh = " "
-	if caret < len(prompt) {
-		caretCh = string(prompt[caret])
-	}
-	if cells.Cells(caretCh) > room {
-		// A cluster wider than the room cannot sit in it; the caret still marks
-		// the spot.
-		caretCh = " "
-	}
-	head := string(prompt[:caret])
-	tail := ""
-	if caret < len(prompt) {
-		tail = string(prompt[caret+1:])
-	}
-	caretCells := cells.Cells(caretCh)
-	headCells := cells.Cells(head)
-	start := max(headCells+caretCells-room, 0)
-	before = cells.ClipTail(head, headCells-start)
-	caretOffset = cells.Cells(before)
-	after = cells.Clip(tail, max(room-caretOffset-caretCells, 0))
-	return before, caretCh, after, caretOffset
 }
 
 // stripRow is the attachment strip above the prompt: what is waiting to be sent,
