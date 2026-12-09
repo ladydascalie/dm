@@ -38,6 +38,7 @@ func runSinVerb(root string, args []string) error {
 			Config:  c.configPrint,
 			Tools:   c.toolsPrint,
 			Skills:  c.skillsPrint,
+			MCP:     c.mcpPrint,
 		},
 	})
 	if code != 0 {

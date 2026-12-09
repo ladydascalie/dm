@@ -133,7 +133,7 @@ var flagDefaults = map[string]string{
 	"live": "false", "stale": "false", "shelf": "false",
 	"interval": "1s", "once": "false", "no-wait": "false", "task": "",
 	"p": "", "prompt": "false", "stats": "false", "config": "false",
-	"tools": "false", "skills": "false", "rounds": "",
+	"tools": "false", "skills": "false", "mcp": "false", "rounds": "",
 }
 
 // TestFlagDefaultsSurvivePerVerbRegistration proves the per-verb sets keep
@@ -180,7 +180,7 @@ var fieldFlag = map[string]string{
 	"live": "live", "stale": "stale",
 	"interval": "interval", "once": "once", "noWait": "no-wait",
 	"oneShot": "p", "rounds": "rounds", "promptReport": "prompt", "statsPrint": "stats",
-	"configPrint": "config", "toolsPrint": "tools", "skillsPrint": "skills",
+	"configPrint": "config", "toolsPrint": "tools", "skillsPrint": "skills", "mcpPrint": "mcp",
 }
 
 // cmdFlagsMethods are the methods the walk recurses into. parse is missing on

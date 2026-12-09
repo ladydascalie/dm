@@ -142,6 +142,9 @@ type fileSettings struct {
 	TurnLimit *int
 	Rounds    *int
 	Runtime   string
+	// MCPFile and MCPConfig move the two MCP files a run reads.
+	MCPFile   string
+	MCPConfig string
 }
 
 // LoadConfig resolves the config: the file, then the environment, then the
@@ -266,7 +269,7 @@ func parseSettings(src string) (fileSettings, error) {
 			return fs, refusal(t.Line, "expected a node name, got %q", t.Value)
 		}
 		switch t.Value {
-		case "model", "budget", "turn-limit", "rounds", "runtime":
+		case "model", "budget", "turn-limit", "rounds", "runtime", "mcp-file", "mcp-config":
 		default:
 			return fs, refusal(t.Line, "unknown node %q", t.Value)
 		}
@@ -301,6 +304,16 @@ func parseSettings(src string) (fileSettings, error) {
 // count is an integer of at least one.
 func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 	switch name {
+	case "mcp-file", "mcp-config":
+		if v.Kind != kdl.String {
+			return refusal(v.Line, "%s wants a string, got %q", name, v.Value)
+		}
+		if name == "mcp-file" {
+			fs.MCPFile = v.Value
+		} else {
+			fs.MCPConfig = v.Value
+		}
+		return nil
 	case "model", "runtime":
 		if v.Kind != kdl.String {
 			return refusal(v.Line, "%s wants a string, got %q", name, v.Value)

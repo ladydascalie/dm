@@ -28,11 +28,13 @@ type Headless struct {
 	Tools bool
 	// Skills is --skills: list discovery.
 	Skills bool
+	// MCP is --mcp: list pi's servers and sin's MCP selection.
+	MCP bool
 }
 
 // Active reports whether a headless switch was set.
 func (h Headless) Active() bool {
-	return h.OneShot != "" || h.Prompt || h.Stats || h.Config || h.Tools || h.Skills
+	return h.OneShot != "" || h.Prompt || h.Stats || h.Config || h.Tools || h.Skills || h.MCP
 }
 
 // runHeadless answers one headless request. Only -p needs a key: the reports
@@ -70,6 +72,11 @@ func runHeadless(ctx context.Context, o Options, id string) int {
 			Prompts: &prompts,
 		}, id) {
 			fmt.Fprintln(o.ErrOut, "sin: tool", note)
+		}
+	case o.Headless.MCP:
+		if err := sin.ReportMCP(o.Out); err != nil {
+			fmt.Fprintf(o.ErrOut, "sin: %v\n", err)
+			return 1
 		}
 	case o.Headless.Stats:
 		return runStats(o, cfg, id)
