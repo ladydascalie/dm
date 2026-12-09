@@ -79,7 +79,13 @@ func DialMCPHTTP(ctx context.Context, s MCPServer) (MCPClient, error) {
 		log:     mcpLog{path: filepath.Join(stateHome(), "sin", "mcp.log")},
 		client:  &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()},
 	}
-	if err := c.connect(ctx); err != nil {
+	connectTimeout := resolved.ConnectTimeout
+	if connectTimeout <= 0 {
+		connectTimeout = timeout
+	}
+	hctx, cancelHandshake := context.WithTimeout(ctx, connectTimeout)
+	defer cancelHandshake()
+	if err := c.connect(hctx); err != nil {
 		_ = c.Close()
 		return nil, err
 	}

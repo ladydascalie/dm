@@ -165,9 +165,17 @@ func DialMCPStdio(ctx context.Context, s MCPServer) (MCPClient, error) {
 			"version": version.Version,
 		},
 	}
+	// The handshake has its own deadline: a server that never answers must not
+	// hold the tool surface, and the connection's context still outlives it.
+	connectTimeout := s.ConnectTimeout
+	if connectTimeout <= 0 {
+		connectTimeout = timeout
+	}
+	hctx, cancelHandshake := context.WithTimeout(ctx, connectTimeout)
+	defer cancelHandshake()
 	// The reply's own protocol version is not inspected: the calls sin makes
 	// are common to every revision the server may answer with.
-	if err := c.call(ctx, "initialize", params, nil); err != nil {
+	if err := c.call(hctx, "initialize", params, nil); err != nil {
 		// A handshake that never answered must not leave the child behind.
 		_ = c.Close()
 		return nil, err

@@ -119,6 +119,9 @@ func runOneShot(ctx context.Context, o Options, cfg sin.Config, cfgErr error, id
 	defer func() { _ = log.Close() }()
 
 	a := openOneShot(cfg, log, o)
+	reportToolNotes(o.ErrOut, a)
+	// The turn's tool surface holds MCP connections; the pipe ends with them.
+	defer a.Close()
 	// A one-shot has no pane to carry its status, so the box is the only way a
 	// fleet learns it finished. The status frame goes nowhere: the pipe holds
 	// the answer.

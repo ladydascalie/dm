@@ -212,6 +212,55 @@ func TestHistoryRecallsAndRestoresTheDraft(t *testing.T) {
 	}
 }
 
+// closingChat is a loop that owns resources: it records that the view closed it.
+type closingChat struct {
+	fakeChat
+	closed int
+}
+
+// Close records one release.
+func (c *closingChat) Close() { c.closed++ }
+
+// TestSwitchClosesTheOldLoop proves a replaced loop's connections are released.
+// An MCP server process would otherwise outlive the session it served.
+func TestSwitchClosesTheOldLoop(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "main", userRecord("earlier"))
+	writeLog(t, dir, "work", userRecord("from work"))
+	m := newModel("main")
+	m.state = dir
+	first, second := &closingChat{}, &closingChat{}
+	m.open = func(id string) (*sin.Session, chat, error) {
+		log, err := sin.OpenSession(dir, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if id == "work" {
+			return log, second, nil
+		}
+		return log, first, nil
+	}
+	log, agent, err := m.open("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.log, m.agent, m.session = log, agent, "main"
+	// The opened log is closed by the switch, and the new one by the test.
+	m.switchSession("work")
+	if first.closed != 1 {
+		t.Errorf("the old loop closed %d times, want 1", first.closed)
+	}
+	if second.closed != 0 {
+		t.Errorf("the live loop was closed %d times, want 0", second.closed)
+	}
+	if m.agent != second {
+		t.Error("the view did not move to the new loop")
+	}
+	if m.log != nil {
+		_ = m.log.Close()
+	}
+}
+
 // TestSlashCommands pins the text commands: /new names a session, /session
 // moves to one or lists them, and /timeline opens the timetable.
 func TestSlashCommands(t *testing.T) {

@@ -194,12 +194,17 @@ func Run(ctx context.Context, o Options) int {
 	}
 	m.log, m.agent = log, agent
 	m.hist = log.History()
+	// One startup line per tool-surface complaint, before the screen paints.
+	reportToolNotes(o.ErrOut, agent)
 
 	code := tui.Run(ctx, os.Stdin, o.Out, o.ErrOut, tickRate(o.Interval), &live{m: m, mu: mu})
 
 	// A turn still in flight is nobody's once the screen is gone. Join it before
 	// the log is closed, so no write lands in a closed file.
 	m.shutdown()
+	if c, ok := m.agent.(closer); ok {
+		c.Close()
+	}
 	if m.log != nil {
 		_ = m.log.Close()
 	}

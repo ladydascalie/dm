@@ -40,6 +40,11 @@ type MCPServer struct {
 	Headers     map[string]string
 	Timeout     time.Duration
 	Description string
+	// ConnectTimeout bounds the handshake only. Zero uses Timeout. It is
+	// sin's own build rule, not a field mcp.json carries, so a slow server
+	// cannot delay the tool surface and a connected one keeps its request
+	// timeout.
+	ConnectTimeout time.Duration
 }
 
 // Transport names the wire a server's definition selects.

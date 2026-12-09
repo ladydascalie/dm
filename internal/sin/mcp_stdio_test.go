@@ -107,6 +107,10 @@ func mcpHelperMain() int {
 				fmt.Fprintln(os.Stderr, "list params:", err)
 				return 1
 			}
+			if mode == "toolsurface" {
+				reply(out, req.ID, map[string]any{"tools": mcpHelperTools()})
+				continue
+			}
 			if params.Cursor == "" {
 				reply(out, req.ID, map[string]any{
 					"tools": []map[string]any{{
@@ -170,6 +174,14 @@ func mcpHelperCall(out *bufio.Writer, id, raw json.RawMessage, mode string) (cod
 		reply(out, id, map[string]any{"content": []map[string]any{{"type": "text", "text": args.Text}}})
 	case "image":
 		reply(out, id, map[string]any{"content": []map[string]any{{"type": "image", "mimeType": "image/png", "data": "aGk="}}})
+	case "read_thing":
+		var args struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(params.Arguments, &args)
+		reply(out, id, map[string]any{
+			"content": []map[string]any{{"type": "text", "text": "read " + args.ID}},
+		})
 	case "fail":
 		reply(out, id, map[string]any{
 			"isError": true,
@@ -189,6 +201,25 @@ func mcpHelperCall(out *bufio.Writer, id, raw json.RawMessage, mode string) (cod
 		return 3, true
 	}
 	return 0, false
+}
+
+// mcpHelperTools is the tool surface a registry build registers: a plain tool,
+// a name that needs sanitising, an image and a refusal.
+func mcpHelperTools() []map[string]any {
+	return []map[string]any{
+		{
+			"name":        "read_thing",
+			"description": "Read a thing.",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"id": map[string]any{"type": "string", "description": "Thing id."}},
+				"required":   []string{"id"},
+			},
+		},
+		{"name": "weird/name.v2", "description": "A name that needs sanitising.", "inputSchema": map[string]any{"type": "object"}},
+		{"name": "image", "description": "Return an image.", "inputSchema": map[string]any{"type": "object"}},
+		{"name": "fail", "description": "Always fails.", "inputSchema": map[string]any{"type": "object"}},
+	}
 }
 
 // reply writes one JSON-RPC result.
