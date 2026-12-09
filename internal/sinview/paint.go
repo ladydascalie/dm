@@ -553,7 +553,7 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 				pad()
 			case "assistant":
 				if strings.TrimSpace(r.Msg.Content) != "" {
-					if md, ok := m.answerRows(width, r.Msg.Content, blank); ok {
+					if md, ok := m.answerRows(width, r.Msg.Content); ok {
 						rows = append(rows, md...)
 						blank = strings.TrimSpace(plainRow(md[len(md)-1])) == ""
 					} else {
@@ -610,26 +610,17 @@ func (m *model) textRows(text string, width int, fg theme.RGB) [][]segment.Seg {
 // markdown needs the whole answer: a half-arrived one parsed on every chunk
 // would flicker between punctuation and paint. ok is false when the renderer
 // yields no row for text that is not blank, so the caller keeps the plain rows.
-// blankAbove says the row before the answer is already ground, so a heading that
-// opens the answer does not buy a second blank row.
-func (m *model) answerRows(width int, text string, blankAbove bool) ([][]segment.Seg, bool) {
+//
+// The rows carry their own block spacing, including the blank above a heading,
+// so this paints every row as it comes and never inserts ground of its own.
+func (m *model) answerRows(width int, text string) ([][]segment.Seg, bool) {
 	mdRows := markdown.Rows(text, width)
 	if len(mdRows) == 0 {
 		return nil, false
 	}
 	out := make([][]segment.Seg, 0, len(mdRows))
-	blank := blankAbove
 	for _, row := range mdRows {
-		if !blank && rowHasRole(row, markdown.Heading) {
-			// A heading opens a block: the blank row above it is the air the
-			// transcript puts around a turn, kept here so a heading does not sit
-			// against the paragraph before it.
-			out = append(out, m.ground(width))
-			blank = true
-		}
-		segs := m.answerRow(width, row)
-		out = append(out, segs)
-		blank = strings.TrimSpace(plainRow(segs)) == ""
+		out = append(out, m.answerRow(width, row))
 	}
 	return out, true
 }
@@ -651,9 +642,9 @@ func (m *model) answerRow(width int, row markdown.Row) []segment.Seg {
 }
 
 // answerSeg paints one span in sin's own palette: prose in the rail text, the
-// weight and slant the terminal already understands, code and headings in the
-// accent, and the quiet parts dim. No role takes a background: the answer sits
-// on the rail ground.
+// weight and slant the terminal already understands, code and the top two
+// heading levels in the accent, the third level and the quiet parts dim. No
+// role takes a background: the answer sits on the rail ground.
 func answerSeg(span markdown.Span) segment.Seg {
 	seg := segment.Seg{Text: span.Text, FG: th.Palette.RailText, BG: th.Palette.RailBG}
 	switch span.Role {
@@ -663,7 +654,15 @@ func answerSeg(span markdown.Span) segment.Seg {
 		seg.Italic = true
 	case markdown.Code:
 		seg.FG = th.Palette.BarAccent
-	case markdown.Heading:
+	case markdown.Heading1:
+		seg.FG = th.Palette.BarAccent
+		seg.Bold = true
+	case markdown.Heading2:
+		seg.FG = th.Palette.BarAccent
+	case markdown.Heading3:
+		seg.FG = th.Palette.RailDim
+		seg.Bold = true
+	case markdown.TableHeader:
 		seg.FG = th.Palette.BarAccent
 		seg.Bold = true
 	case markdown.Bullet, markdown.Quote, markdown.Rule:
@@ -686,17 +685,6 @@ func fenceLabelColour() theme.RGB {
 func mixRGB(from, to theme.RGB, rot float64) theme.RGB {
 	blend := func(a, b int) int { return int(float64(a) + (float64(b)-float64(a))*rot) }
 	return theme.RGB{R: blend(from.R, to.R), G: blend(from.G, to.G), B: blend(from.B, to.B)}
-}
-
-// rowHasRole reports whether a markdown row carries role anywhere, so a
-// heading in a quote is found as well as one at the row's head.
-func rowHasRole(row markdown.Row, role markdown.Role) bool {
-	for _, span := range row {
-		if span.Role == role {
-			return true
-		}
-	}
-	return false
 }
 
 // plainRow is a row's text, for the blank check between turns.
