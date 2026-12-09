@@ -133,9 +133,12 @@ func (m *model) body(l layout) [][]segment.Seg {
 		return nil
 	}
 	var rows [][]segment.Seg
-	if m.panel != nil {
+	switch {
+	case m.panel != nil:
 		rows = m.panelRows(l)
-	} else {
+	case m.pickerOpen():
+		rows = m.pickerBody(l)
+	default:
 		rows = append([][]segment.Seg{}, m.transcript(l.width)...)
 		rows = append(rows, m.liveRows(l.width)...)
 		rows = window(rows, l.bodyRows, l.width, &m.offset)
@@ -215,6 +218,66 @@ func (m *model) panelRows(l layout) [][]segment.Seg {
 		}})
 	}
 	return out
+}
+
+// pickerBody lays the picker under the conversation. The list owns the lower
+// rows and the conversation keeps the ones above it, so a command being picked
+// never covers what the operator just read. The panel, when one is open, keeps
+// the body to itself.
+func (m *model) pickerBody(l layout) [][]segment.Seg {
+	list := m.pickerRows(l)
+	n := min(len(list), l.bodyRows)
+	var rows [][]segment.Seg
+	if above := l.bodyRows - n; above > 0 {
+		conv := append([][]segment.Seg{}, m.transcript(l.width)...)
+		conv = append(conv, m.liveRows(l.width)...)
+		rows = window(conv, above, l.width, &m.offset)
+	}
+	// A list longer than the body keeps its head, because the best matches are
+	// at the top and the selection is reset to the first of them.
+	return append(rows, list[:n]...)
+}
+
+// pickerRows paints the commands the filter keeps, in ranked order. The
+// selected row is read as the model last settled it; a query typed since then
+// puts the selection back on the first row without writing the model, because
+// paint is not a place that changes state.
+func (m *model) pickerRows(l layout) [][]segment.Seg {
+	matches := m.pickerMatches()
+	sel := 0
+	if len(matches) > 0 {
+		sel = m.pick
+		if m.pickerQuery() != m.pickQuery {
+			sel = 0
+		}
+		sel = min(max(sel, 0), len(matches)-1)
+	}
+	out := make([][]segment.Seg, 0, len(matches))
+	for i, at := range matches {
+		out = append(out, m.pickerRow(l.width, commandTable[at], i == sel))
+	}
+	return out
+}
+
+// pickerRow paints one command row: the name, then its hint, padded to the
+// content width so the focus ground fills the row. The selected row takes the
+// focus ground and the accent name; the hint stays dim on both.
+func (m *model) pickerRow(width int, entry commandEntry, selected bool) []segment.Seg {
+	bg := th.Palette.RailBG
+	nameFG := th.Palette.RailText
+	if selected {
+		bg = th.Palette.RailFocusBG
+		nameFG = th.Palette.BarAccent
+	}
+	segs := []segment.Seg{{Text: entry.Name, FG: nameFG, BG: bg}}
+	if entry.Hint != "" {
+		segs = append(segs, segment.Seg{Text: "  " + entry.Hint, FG: th.Palette.RailDim, BG: bg})
+	}
+	segs = segment.ClipSegs(segs, max(width, 0))
+	if pad := width - segment.SegCells(segs); pad > 0 {
+		segs = append(segs, segment.Seg{Text: strings.Repeat(" ", pad), FG: bg, BG: bg})
+	}
+	return segs
 }
 
 // transcript is the conversation read from the log: user turns as focus bands,
@@ -737,23 +800,45 @@ func (m *model) stripRow(l layout) []segment.Seg {
 	return m.row(l, segs)
 }
 
+// conversation reports whether the transcript or the live turn has a row. The
+// footer spends its width on the scroll hint only when there is one.
+func (m *model) conversation() bool {
+	l := m.layoutOf()
+	return len(m.transcript(l.width))+len(m.liveRows(l.width)) > 0
+}
+
 // footerRow is the key hint bar with the status pinned right: a notice, the
 // busy spinner, or the bill.
 func (m *model) footerRow(l layout) []segment.Seg {
+	// The bar sheds whole hints from the tail, so the order is also the drop
+	// order: the keys a common width must hold come first, and the ones a wide
+	// bar has room for follow.
+	hints := []hintbar.Hint{
+		{Keys: []string{"enter"}, Label: "send"},
+		{Keys: []string{"esc"}, Label: "cancel"},
+		{Keys: []string{"ctrl+c"}, Label: "quit"},
+	}
+	// The four scroll keys are one hint: at a common width the bar fits the
+	// whole set together or drops it, and a bar that showed pagination but not
+	// the ends would teach half the movement. An empty session has no rows to
+	// move through, so the hint arrives with the conversation.
+	if m.conversation() {
+		hints = append(hints, hintbar.Hint{Keys: []string{"pgup", "pgdown", "home", "end"}, Label: "scroll"})
+	}
+	// The picker has no key to press: the slash opens it as it is typed. The
+	// hint names it on an empty line, where a slash starts a command, and not
+	// in the middle of a word.
+	if len(m.prompt) == 0 {
+		hints = append(hints, hintbar.Hint{Keys: []string{"/"}, Label: "commands"})
+	}
+	hints = append(hints,
+		hintbar.Hint{Keys: []string{"ctrl+g"}, Label: "editor"},
+		hintbar.Hint{Keys: []string{"ctrl+v"}, Label: "image"},
+		hintbar.Hint{Keys: []string{"ctrl+t"}, Label: "thinking"},
+		hintbar.Hint{Keys: []string{"ctrl+o"}, Label: "tools"},
+	)
 	bar := hintbar.Bar{
-		Hints: []hintbar.Hint{
-			{Keys: []string{"enter"}, Label: "send"},
-			{Keys: []string{"esc"}, Label: "cancel"},
-			{Keys: []string{"ctrl+c"}, Label: "quit"},
-			// The four scroll keys are one hint: at a common width the bar fits
-			// the whole set together or drops it, and a bar that showed pagination
-			// but not the ends would teach half the movement.
-			{Keys: []string{"pgup", "pgdown", "home", "end"}, Label: "scroll"},
-			{Keys: []string{"ctrl+g"}, Label: "editor"},
-			{Keys: []string{"ctrl+v"}, Label: "image"},
-			{Keys: []string{"ctrl+t"}, Label: "thinking"},
-			{Keys: []string{"ctrl+o"}, Label: "tools"},
-		},
+		Hints: hints,
 		Right: m.statusSegs(),
 	}
 	segs := segment.ClipSegs(bar.Segments(l.width, th), l.width)
