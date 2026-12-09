@@ -334,6 +334,72 @@ func TestDevShelfSendsOneSplitRequest(t *testing.T) {
 	}
 }
 
+// TestDevShelfCarriesTheGroup proves --group rides the split as the pane's
+// shelf group, the flag is not passed to the command the pane runs, and an
+// explicit -- still lets --group be a command word.
+func TestDevShelfCarriesTheGroup(t *testing.T) {
+	t.Setenv("DM_SESSION", "main")
+	t.Setenv("DM_PANE", "w1p2")
+	var got wire.Msg
+	startFakeServer(t, "main", func(_ net.Conn, req wire.Msg) (wire.Msg, bool) {
+		got = req
+		return wire.Msg{OK: true, Res: json.RawMessage(`{"pane":"w1p9"}`)}, true
+	})
+	captureStdout(t, func() {
+		if err := Run([]string{"dev", "--shelf", "--group", "sin", "sleep", "1"}); err != nil {
+			t.Fatalf("dm dev --shelf --group sin: %v", err)
+		}
+	})
+	if got.Action != "split" || !got.Shelf || got.Group != "sin" {
+		t.Fatalf("dm dev --shelf --group sin sent %+v, want a shelf split in group sin", got)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{exe, "dev", "sleep", "1"}
+	if strings.Join(got.Argv, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("argv = %v, want %v: the group is the split's, not the command's", got.Argv, want)
+	}
+
+	// An explicit -- ends the shelf's own flags, so a command word may be
+	// --group itself.
+	captureStdout(t, func() {
+		if err := Run([]string{"dev", "--shelf", "--", "--group"}); err != nil {
+			t.Fatalf("dm dev --shelf -- --group: %v", err)
+		}
+	})
+	if got.Group != "" {
+		t.Fatalf("an escaped --group sent group %q, want the default group", got.Group)
+	}
+
+	// A group with no name is refused before any split.
+	if err := Run([]string{"dev", "--shelf", "--group"}); err == nil || !strings.Contains(err.Error(), "needs a name") {
+		t.Fatalf("dm dev --shelf --group = %v, want the name refusal", err)
+	}
+}
+
+// TestDevShelfWithoutTheFlagKeepsTheDefaultGroup proves an absent --group means
+// no group: the split carries the empty name, the default group the shelf
+// paints as its own rows.
+func TestDevShelfWithoutTheFlagKeepsTheDefaultGroup(t *testing.T) {
+	t.Setenv("DM_SESSION", "main")
+	t.Setenv("DM_PANE", "w1p2")
+	var got wire.Msg
+	startFakeServer(t, "main", func(_ net.Conn, req wire.Msg) (wire.Msg, bool) {
+		got = req
+		return wire.Msg{OK: true, Res: json.RawMessage(`{"pane":"w1p9"}`)}, true
+	})
+	captureStdout(t, func() {
+		if err := Run([]string{"dev", "--shelf", "sleep", "1"}); err != nil {
+			t.Fatalf("dm dev --shelf: %v", err)
+		}
+	})
+	if got.Group != "" {
+		t.Fatalf("dm dev --shelf without --group sent group %q, want the default group", got.Group)
+	}
+}
+
 // TestDevPaneNameTruncatesOnARuneBoundary proves a long command reaches the
 // server inside the name cap: the cut lands between runes, so the name stays
 // valid UTF-8 and the split is never refused for a command that runs.

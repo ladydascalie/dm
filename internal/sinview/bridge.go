@@ -23,6 +23,10 @@ import (
 	"dm/internal/sin"
 )
 
+// sinShelfGroup is the shelf group sin's panes join, so the sidebar keeps them
+// under one subheader and out of the operator's dev runs.
+const sinShelfGroup = "sin"
+
 // dmRunner is sin's Runner over dm's CLI: a command leaves as text written into
 // a shelf pane, and the pane owns the shell, the environment and the
 // scrollback. sin keeps one shelf pane per session, so the operator can scroll
@@ -34,6 +38,11 @@ type dmRunner struct {
 	root    string
 	log     *sin.Session
 	reclaim bool
+	// group is the shelf group every pane this runner creates joins. The live
+	// session sets it, so its shell and the code bridge share one subheader
+	// away from the operator's dev runs. Empty is the default group, which the
+	// report runner keeps: a report is not the operator's sin.
+	group string
 }
 
 // newRunner picks where commands run. Outside a dm pane there is no session to
@@ -48,6 +57,7 @@ func newRunner(cfg sin.Config, log *sin.Session) sin.Runner {
 		name:    "sin-" + log.ID(),
 		root:    cfg.Workspace,
 		log:     log,
+		group:   sinShelfGroup,
 	}
 	// The pane id lives in the log, because the log is the only state sin has.
 	if id := log.LastNote("pane"); id != "" && r.alive(id) {
@@ -111,7 +121,12 @@ func (r *dmRunner) Exec(ctx context.Context, cmdline string) (string, int, error
 // once. It registers with dm dev, so the run carries its repo, worktree and
 // branch, and `dm dev ls` finds it later.
 func (r *dmRunner) Shelf(ctx context.Context, cmdline string) (string, error) {
-	out, err := dmCLI(ctx, r.root, "dev", "--shelf", "sh", "-lc", cmdline)
+	args := []string{"dev", "--shelf"}
+	if r.group != "" {
+		args = append(args, "--group", r.group)
+	}
+	args = append(args, "sh", "-lc", cmdline)
+	out, err := dmCLI(ctx, r.root, args...)
 	if err != nil {
 		return "", fmt.Errorf("%s", strings.TrimSpace(out))
 	}
@@ -136,6 +151,9 @@ func (r *dmRunner) ensure(ctx context.Context) error {
 				"dir":    "right",
 				"shelf":  true,
 				"cwd":    r.root,
+			}
+			if r.group != "" {
+				req["group"] = r.group
 			}
 			if target != "" {
 				req["target"] = target

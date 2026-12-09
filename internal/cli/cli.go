@@ -437,6 +437,11 @@ func (c *cmdFlags) registerDev(name, desc string) bool {
 		// pane carries it ahead of the command. The set carries it so a
 		// declared flag always registers.
 		c.fs.String("task", "", desc)
+	case "group":
+		// The group flag is read before the parse, in devShelf: it follows
+		// --shelf and names the shelf group the new pane joins. The set
+		// carries it so a declared flag always registers.
+		c.fs.String("group", "", desc)
 	default:
 		return false
 	}

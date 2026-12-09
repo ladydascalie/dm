@@ -249,6 +249,11 @@ a stopped run reads stopped (`internal/dev/store.go#WaitFree`).
 the window's tree and adds it to the shelf in the same locked section, before
 the pane's PTY is ensured.
 
+The same request carries `wire.Msg.Group`, the shelf group the pane joins
+(`internal/cli/cli_dev.go#devShelf`). `--group <name>` names it; absent is the
+empty name, the default group. The rail draws one subheader per group, so the
+dev run sits under its own rows.
+
 The same request carries `splitSpec.name`, checked with `checkName` before the
 lock so a bad name creates no pane. It lands on the pane's state as
 `PaneState.Name` in the locked section, so the pane is named from its first
