@@ -1,0 +1,74 @@
+#!/bin/sh
+# ved-insert: insert whole lines above or below a unique match, through ved.
+# A SIN tool is a program: --describe declares it, stdin carries the arguments.
+set -eu
+
+if [ "${1:-}" = "--describe" ]; then
+	cat <<'JSON'
+{
+  "description": "Insert whole lines above or below the line holding the unique match of pattern in a file, in a live nvim server for this workspace, and write it. Lines arrive verbatim, indentation included: autoindent and expandtab never apply, which is why this exists instead of an o or O motion. Refuses when pattern matches zero or several times. Prints where the lines landed.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "File to edit, relative to the workspace"
+      },
+      "pattern": {
+        "type": "string",
+        "description": "Vim search pattern that must match exactly once"
+      },
+      "where": {
+        "type": "string",
+        "enum": ["above", "below"],
+        "description": "Insert above or below the matching line"
+      },
+      "lines": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Lines to insert, verbatim, in order. An empty string inserts a blank line"
+      }
+    },
+    "required": ["path", "pattern", "where", "lines"]
+  }
+}
+JSON
+	exit 0
+fi
+
+object=$(cat)
+path=$(printf '%s' "$object" | jq -r '.path // empty')
+pattern=$(printf '%s' "$object" | jq -r '.pattern // empty')
+where=$(printf '%s' "$object" | jq -r '.where // empty')
+
+if [ -z "$path" ] || [ -z "$pattern" ]; then
+	echo "error: path and pattern are required"
+	exit 1
+fi
+if [ "$where" != above ] && [ "$where" != below ]; then
+	echo "error: where must be above or below"
+	exit 1
+fi
+
+count=$(printf '%s' "$object" | jq '(.lines // []) | if type != "array" then error("lines must be an array") else length end')
+if [ "$count" -eq 0 ]; then
+	echo "error: lines is required"
+	exit 1
+fi
+
+# The socket is named after the working directory, so the server that answers
+# here is the one for this workspace. Start it when nothing answers.
+if ! ved status >/dev/null 2>&1; then
+	ved start >/dev/null 2>&1 || {
+		echo "error: ved start failed"
+		exit 1
+	}
+fi
+
+# ved insert takes the lines as positional arguments, so the array has to become
+# argv. jq emits each line NUL-terminated and xargs -0 execs ved with that argv
+# directly: no shell string is ever built from model input. Empty lines survive
+# as empty arguments, which is what a blank line is.
+printf '%s' "$object" |
+	jq -j '(.lines // [])[] | . + "\u0000"' |
+	xargs -0 ved insert "$path" "$pattern" "$where"

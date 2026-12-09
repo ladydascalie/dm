@@ -22,14 +22,16 @@ type toolSpec struct {
 }
 
 type registry struct {
-	root    string
-	fns     map[string]toolSpec
-	sh      Runner
-	shelf   ShelfRunner
-	asker   Asker
-	hooks   Hooks
-	skills  map[string]Skill
-	session string
+	root     string
+	fns      map[string]toolSpec
+	sh       Runner
+	shelf    ShelfRunner
+	asker    Asker
+	hooks    Hooks
+	skills   map[string]Skill
+	session  string
+	toolsDir string
+	notes    []string
 }
 
 // toolsConfig groups what a registry needs, so the constructor signature does
@@ -41,6 +43,9 @@ type toolsConfig struct {
 	hooks   Hooks
 	skills  map[string]Skill
 	session string
+	// toolsDir is where the shipped wrappers are materialized. Empty means
+	// ship nothing, which is what a test with no state directory wants.
+	toolsDir string
 }
 
 func newRegistry(c toolsConfig) *registry {
@@ -53,13 +58,21 @@ func newRegistry(c toolsConfig) *registry {
 		hooks = NopHooks{}
 	}
 	r := &registry{
-		root:    c.root,
-		fns:     map[string]toolSpec{},
-		sh:      sh,
-		asker:   c.asker,
-		hooks:   hooks,
-		skills:  c.skills,
-		session: c.session,
+		root:     c.root,
+		fns:      map[string]toolSpec{},
+		sh:       sh,
+		asker:    c.asker,
+		hooks:    hooks,
+		skills:   c.skills,
+		session:  c.session,
+		toolsDir: c.toolsDir,
+	}
+	// Registry build is the one place the shipped wrappers are written, and
+	// they go to state, never to the operator's config directory.
+	if c.toolsDir != "" {
+		if err := InstallKit(c.toolsDir); err != nil {
+			r.notes = append(r.notes, "kit: "+err.Error())
+		}
 	}
 	r.add("read", "Read a file. Lines are numbered.", object(map[string]any{
 		"path":   strProp("Workspace-relative path."),
