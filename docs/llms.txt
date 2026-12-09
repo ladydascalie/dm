@@ -151,6 +151,7 @@ Under `--json`: `dm form open` {"id":"f1"}; `dm form list` {"forms":[{...}]}; `d
 | `ratio` | split ratio, 0 to 1 |
 | `nofocus` | do not move focus to the new pane |
 | `shelf` | split: leave the new pane on the shelf |
+| `group` | split: the shelf group the new pane joins, shown as a subheader in the sidebar |
 | `layout` | select-layout: even-horizontal, even-vertical, main-horizontal, main-vertical or tiled; next cycles the stored preset forward |
 | `on` | synchronize-panes: true or false; absent toggles |
 | `float` | float-open and float-close: the client-chosen float id |
@@ -562,5 +563,5 @@ dm msg wait --key build --state done --timeout 10m
 - `dm kill` stops a session's server. The panes keep running; attach again and they are there.
 - `dm purge` removes dead sessions whose panes are gone. Add `--dry-run` to see the list first.
 - `dm reset` discards a session and its panes for a full restart. It needs `--force`; `--all` resets every session.
-- `toggle-fold` takes a workspace id, a window id, or `project:<name>` to fold a whole project group.
+- `toggle-fold` takes a workspace id, a window id, `project:<name>` to fold a whole project group, `shelf` for the sidebar's shelf section, or `shelfgroup:<name>` for one shelf group, where a bare `shelfgroup:` names the default group.
 - A bare word is a session name: `dm work` attaches to `work`, it does not run a command called `work`.

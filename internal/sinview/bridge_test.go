@@ -59,6 +59,100 @@ func TestNewRunnerPicksTheSeam(t *testing.T) {
 	}
 }
 
+// TestSessionPaneJoinsTheSinGroup pins the split that creates sin's session
+// shell, the pane the code bridge shares: it carries the sin group, so the
+// rail draws it under its own subheader rather than among the dev rows.
+func TestSessionPaneJoinsTheSinGroup(t *testing.T) {
+	dir := fakeDM(t, `
+case "$1" in
+  exec) printf '%s' "$2" > "$DM_TEST_DIR/action"; echo '{"pane":"w1p9"}';;
+esac
+`)
+	t.Setenv("DM_TEST_DIR", dir)
+	t.Setenv("DM_PANE", "")
+	r := &dmRunner{session: "s1", name: "sin-x", root: "/work", group: sinShelfGroup}
+	if err := r.ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r.pane != "w1p9" {
+		t.Fatalf("pane = %q, want the split's answer", r.pane)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "action"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"group":"sin"`) {
+		t.Fatalf("split request = %s, want the sin group", b)
+	}
+	if !strings.Contains(string(b), `"shelf":true`) {
+		t.Fatalf("split request = %s, want the shelf mark", b)
+	}
+}
+
+// TestReportRunnerKeepsTheDefaultGroup pins the report runner's place: it
+// creates no pane in sin's group, so a report never mingles with the
+// operator's sin.
+func TestReportRunnerKeepsTheDefaultGroup(t *testing.T) {
+	dir := fakeDM(t, `
+case "$1" in
+  exec) printf '%s' "$2" > "$DM_TEST_DIR/action"; echo '{"pane":"w1p9"}';;
+esac
+`)
+	t.Setenv("DM_TEST_DIR", dir)
+	t.Setenv("DM_PANE", "")
+	r := &dmRunner{session: "s1", name: "sin-report", root: "/work"}
+	if err := r.ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "action"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "group") {
+		t.Fatalf("report split request = %s, want no group", b)
+	}
+}
+
+// TestShelfRunCarriesTheSinGroup pins the dev call behind the shelf tool: the
+// live runner names sin, and the report runner leaves the pane ungrouped.
+func TestShelfRunCarriesTheSinGroup(t *testing.T) {
+	dir := fakeDM(t, `
+printf '%s\n' "$@" > "$DM_TEST_DIR/args"
+echo w1p9
+`)
+	t.Setenv("DM_TEST_DIR", dir)
+	root := t.TempDir()
+	r := &dmRunner{session: "s1", name: "sin-x", root: root, group: sinShelfGroup}
+	if _, err := r.Shelf(context.Background(), "go run ."); err != nil {
+		t.Fatal(err)
+	}
+	got := readLines(t, filepath.Join(dir, "args"))
+	want := []string{"dev", "--shelf", "--group", "sin", "sh", "-lc", "go run ."}
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("shelf argv = %q, want %q", got, want)
+	}
+
+	r = &dmRunner{session: "s1", name: "sin-report", root: root}
+	if _, err := r.Shelf(context.Background(), "go run ."); err != nil {
+		t.Fatal(err)
+	}
+	got = readLines(t, filepath.Join(dir, "args"))
+	want = []string{"dev", "--shelf", "sh", "-lc", "go run ."}
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("report shelf argv = %q, want %q", got, want)
+	}
+}
+
+// readLines reads one line per element, without the trailing empty line.
+func readLines(t *testing.T, path string) []string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+}
+
 // TestStatusAndPostAreInertWithoutAPane pins the guards: a run outside dm
 // writes no escape and posts no box entry.
 func TestStatusAndPostAreInertWithoutAPane(t *testing.T) {

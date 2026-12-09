@@ -142,6 +142,78 @@ func TestAllPaneShelfRoundTrip(t *testing.T) {
 	}
 }
 
+// TestShelfGroupWire proves a split's group and a shelved pane's group ride the
+// wire, that an ungrouped pane leaves the key out, and that a group absent from
+// the fold map takes the default: the unnamed group unfolded and a named group
+// folded.
+func TestShelfGroupWire(t *testing.T) {
+	b, err := json.Marshal(wire.Msg{Type: "req", Action: "split", Shelf: true, Group: "sin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m wire.Msg
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Shelf || m.Group != "sin" {
+		t.Fatalf("split round trip = %+v, want the group kept", m)
+	}
+	b, err = json.Marshal(wire.PaneInfo{ID: "w1p1", Shelf: true, Group: "sin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p wire.PaneInfo
+	if err := json.Unmarshal(b, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Group != "sin" {
+		t.Fatalf("pane round trip = %+v, want the group kept", p)
+	}
+	b, err = json.Marshal(wire.PaneInfo{ID: "w1p1", Shelf: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte(`"group"`)) {
+		t.Fatalf("an ungrouped pane carries the group key: %s", b)
+	}
+
+	folds := map[string]bool{"dev": false}
+	tests := []struct {
+		group string
+		want  bool
+	}{
+		{"", false},
+		{"sin", true},
+		{"dev", false},
+	}
+	for _, tc := range tests {
+		if got := wire.ShelfGroupIsFolded(folds, tc.group); got != tc.want {
+			t.Fatalf("ShelfGroupIsFolded(%q) = %v, want %v", tc.group, got, tc.want)
+		}
+	}
+	if got := wire.ShelfGroupIsFolded(nil, "sin"); !got {
+		t.Fatal("a named group with no fold map answers unfolded")
+	}
+	if got := wire.ShelfGroupIsFolded(nil, ""); got {
+		t.Fatal("the default group with no fold map answers folded")
+	}
+	if got := wire.ShelfGroupTarget("sin"); got != "shelfgroup:sin" {
+		t.Fatalf("ShelfGroupTarget = %q, want shelfgroup:sin", got)
+	}
+	if got := wire.ShelfGroupTarget(""); got != "shelfgroup:" {
+		t.Fatalf("ShelfGroupTarget of the default group = %q, want the bare prefix", got)
+	}
+
+	// A snapshot with no fold map leaves the key out.
+	b, err = json.Marshal(wire.Snapshot{Session: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte("shelfGroupFolded")) {
+		t.Fatalf("an unfolded shelf carries the key: %s", b)
+	}
+}
+
 // TestTermColoursRoundTrip proves the detected pair survives the framing with
 // its exact strings, and that an unset pair leaves both keys out of the JSON.
 func TestTermColoursRoundTrip(t *testing.T) {

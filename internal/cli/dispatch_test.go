@@ -592,6 +592,51 @@ func TestListTableCarriesAShelvedPane(t *testing.T) {
 	}
 }
 
+// TestListShowsTheShelfGroup proves the shelf row names the group its pane
+// sits in, the windowed rows carry no group, and --json passes the group
+// through in the snapshot. A shelved pane the All slice also lists prints once.
+func TestListShowsTheShelfGroup(t *testing.T) {
+	startFakeServer(t, "main", okHandler(`{"snapshot":{"session":"main","all":[
+		{"id":"w1p1","workspace":"s1","workspaceName":"main","window":"w1","windowName":"one","focus":true},
+		{"id":"w1p2","shelf":true,"group":"sin","name":"bash"}],
+		"panes":[
+		{"id":"w1p1","rect":{"X":0,"Y":0,"W":10,"H":5}},
+		{"id":"w1p2","name":"bash","status":"working","shelf":true,"group":"sin"}]}}`))
+	out := testutil.CaptureStdout(t, func() {
+		if err := Run([]string{"list"}); err != nil {
+			t.Fatalf("dm list: %v", err)
+		}
+	})
+	if !strings.Contains(out, "GROUP") {
+		t.Fatalf("dm list has no group column: %q", out)
+	}
+	line := ""
+	count := 0
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "w1p2") {
+			line = l
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("dm list printed the shelved pane %d times: %q", count, out)
+	}
+	for _, want := range []string{"shelf", "sin"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("shelf row %q misses %q", line, want)
+		}
+	}
+
+	out = testutil.CaptureStdout(t, func() {
+		if err := Run([]string{"list", "--json"}); err != nil {
+			t.Fatalf("dm list --json: %v", err)
+		}
+	})
+	if !strings.Contains(out, `"group":"sin"`) {
+		t.Fatalf("dm list --json lost the shelf group: %q", out)
+	}
+}
+
 // TestListJSONKeepsTheShelvedPaneInTheSnapshot proves --json still passes the
 // snapshot through, so a script reads the shelf from the panes it already
 // parses.

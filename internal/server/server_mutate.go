@@ -15,6 +15,9 @@ func (s *server) toggleFold(id string) (bool, error) {
 	if name, ok := strings.CutPrefix(id, wire.ProjectTargetPrefix); ok {
 		return s.toggleProjectFold(name)
 	}
+	if name, ok := strings.CutPrefix(id, wire.ShelfGroupTargetPrefix); ok {
+		return s.toggleShelfGroupFold(name)
+	}
 	if id == wire.ShelfFoldTarget {
 		// The shelf section folds like a window: the flag hides its rows and
 		// survives a restart with the rest of the state.
@@ -44,6 +47,29 @@ func (s *server) toggleFold(id string) (bool, error) {
 		}
 	}
 	return false, fmt.Errorf("no window or workspace %q", id)
+}
+
+// toggleShelfGroupFold flips one shelf group's rail fold and persists it. The
+// name after the prefix is the group's, and the bare prefix names the default
+// group, whose name is the empty string. The fold starts from the wire's
+// default, so the first press on a named group unfolds it and the first press
+// on the default group folds it. The reply carries the new open state, the same
+// answer every other fold gives.
+func (s *server) toggleShelfGroupFold(group string) (bool, error) {
+	if err := checkGroup(group); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st.ShelfGroupFolded == nil {
+		s.st.ShelfGroupFolded = map[string]bool{}
+	}
+	folded := !wire.ShelfGroupIsFolded(s.st.ShelfGroupFolded, group)
+	s.st.ShelfGroupFolded[group] = folded
+	if err := s.st.Save(); err != nil {
+		return false, err
+	}
+	return !folded, nil
 }
 
 // toggleProjectFold flips a project's rail fold state and persists it. A

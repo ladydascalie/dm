@@ -266,6 +266,8 @@ func RailRow(th theme.Theme, it RailItem, w int, compact bool, set theme.GlyphSe
 		left, right = railRowPane(th, it, w, compact, set)
 	case ShelfHeader:
 		left, right = railRowShelfHeader(th, it, compact, set)
+	case ShelfGroupHeader:
+		left, right = railRowShelfGroupHeader(th, it, compact)
 	case Shelf:
 		left, right = railRowShelf(th, it, w, compact, set)
 	}
@@ -411,6 +413,30 @@ func railRowShelfHeader(th theme.Theme, it RailItem, compact bool, set theme.Gly
 		right = []segment.Seg{{Text: strconv.Itoa(it.Count), FG: p.RailDim}}
 	}
 	return left, right
+}
+
+// railRowShelfGroupHeader is one shelf group's subheader: two cells of indent,
+// the caret, a space, the group's name and its member count in brackets, so a
+// folded group still says how many rows it hides. The thin rail paints no
+// section header, so it paints no subheader either.
+func railRowShelfGroupHeader(th theme.Theme, it RailItem, compact bool) (left, right []segment.Seg) {
+	if compact {
+		return nil, nil
+	}
+	p, g := th.Palette, th.Glyphs
+	base := p.RailWindow
+	caret := g.FoldOpen
+	if it.Folded {
+		caret = g.FoldClosed
+	}
+	left = []segment.Seg{
+		{Text: "  ", FG: base},
+		{Text: caret, FG: base},
+		{Text: " ", FG: base},
+		{Text: it.Text, FG: base},
+		{Text: " (" + strconv.Itoa(it.Count) + ")", FG: p.RailDim},
+	}
+	return left, nil
 }
 
 // railRowShelf is a shelved pane's row. In the thin rail it takes the thin row's

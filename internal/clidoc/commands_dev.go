@@ -12,6 +12,7 @@ var devCommands = []cliCommand{
 		summary: "run a command and register it under its repo, worktree and branch",
 		flags: []cliFlag{
 			{"shelf", "", "run the command in its own shelved pane"},
+			{"group", "name", "with --shelf: the shelf group the pane joins"},
 			{"task", "name", "the declared task this run belongs to, ahead of the command"},
 		},
 		example: `dm dev go run .`,

@@ -73,6 +73,10 @@ func runDevVerb(root string, args []string) error {
 // devShelfFlag is the word that runs the command in its own shelved pane.
 const devShelfFlag = "--shelf"
 
+// devGroupFlag puts the shelved pane in a named shelf group, so the sidebar
+// draws it under that group's own subheader. Absent means the default group.
+const devGroupFlag = "--group"
+
 // devTaskFlag is the word a declared task's pane carries ahead of its command.
 const devTaskFlag = "--task"
 
@@ -89,6 +93,10 @@ func devShelf(root string, args []string) error {
 	pane := os.Getenv("DM_PANE")
 	if session == "" || pane == "" {
 		return fmt.Errorf("dev --shelf: DM_SESSION and DM_PANE must be set: the shelf is a session surface")
+	}
+	group, args, err := devShelfGroup(args)
+	if err != nil {
+		return err
 	}
 	// An explicit -- strips the escape, so a command whose first word is
 	// --shelf still starts, the way `dm dev --` runs a subverb word.
@@ -108,7 +116,7 @@ func devShelf(root string, args []string) error {
 	m, err := transport.RPCAt(root, session, wire.Msg{
 		Action: "split", Target: pane, Dir: "right",
 		Name:  devPaneName(cwd, args),
-		Shelf: true, NoFocus: true, Argv: argv,
+		Shelf: true, NoFocus: true, Argv: argv, Group: group,
 	})
 	if err != nil {
 		return err
@@ -122,6 +130,24 @@ func devShelf(root string, args []string) error {
 	_ = json.Unmarshal(m.Res, &res)
 	fmt.Println(res.Pane)
 	return nil
+}
+
+// devShelfGroup peels the shelf group's flags off the front of the command,
+// the way an explicit -- ends them. A group needs its name, and a group named
+// nowhere leaves the pane in the default group.
+func devShelfGroup(args []string) (string, []string, error) {
+	group := ""
+	for len(args) > 0 && args[0] != "--" {
+		if args[0] != devGroupFlag {
+			break
+		}
+		if len(args) < 2 || args[1] == "" {
+			return "", nil, fmt.Errorf("dev --shelf --group needs a name")
+		}
+		group = args[1]
+		args = args[2:]
+	}
+	return group, args, nil
 }
 
 // maxDevPaneName caps the name a shelved dev pane carries. It matches the
