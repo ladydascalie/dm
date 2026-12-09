@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"dm/internal/kdl"
 )
 
 // DefaultModel is what a config with no model runs on.
@@ -52,13 +54,21 @@ type Config struct {
 	Runtime string
 }
 
-// fileSettings is what ~/.config/sin/config.json may set. Env wins over it, so
-// a one-off run never needs an edit.
+// configName is the settings file inside sin's config dir. KDL replaced the
+// old JSON file, which is no longer read.
+const configName = "config.kdl"
+
+// staleConfigName is the JSON file sin used to read. It is named on stderr when
+// it is the only settings file present, and never parsed.
+const staleConfigName = "config.json"
+
+// fileSettings is what Dir/config.kdl may set. Env wins over it, so a one-off
+// run never needs an edit.
 type fileSettings struct {
-	Model     string `json:"model"`
-	Budget    *int   `json:"budget"`
-	TurnLimit *int   `json:"turn_limit"`
-	Runtime   string `json:"runtime"`
+	Model     string
+	Budget    *int
+	TurnLimit *int
+	Runtime   string
 }
 
 // LoadConfig resolves the config: the file, then the environment, then the
@@ -79,15 +89,15 @@ func LoadConfig() (Config, error) {
 
 	fs, err := readSettings(dir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "sin: config.json: %v\n", err)
+		return c, err
 	}
 	if fs.Model != "" {
 		c.Model = fs.Model
 	}
-	if fs.Budget != nil && *fs.Budget >= 0 {
+	if fs.Budget != nil {
 		c.Budget = *fs.Budget
 	}
-	if fs.TurnLimit != nil && *fs.TurnLimit >= 0 {
+	if fs.TurnLimit != nil {
 		c.TurnLimit = *fs.TurnLimit
 		turnSet = true
 	}
@@ -133,19 +143,106 @@ func LoadConfig() (Config, error) {
 	return c, nil
 }
 
-// readSettings reads ~/.config/sin/config.json. A missing file is zero
-// settings, not an error.
+// readSettings reads Dir/config.kdl. A missing file is zero settings, not an
+// error. A stale config.json beside it is named once, and never read: when the
+// KDL file is absent the loader warns and keeps the defaults, and when the KDL
+// file is present it says nothing. A malformed file is an error naming the path.
 func readSettings(dir string) (fileSettings, error) {
-	var fs fileSettings
-	b, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	path := filepath.Join(dir, configName)
+	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fs, nil
+			if fileExists(filepath.Join(dir, staleConfigName)) {
+				fmt.Fprintf(os.Stderr, "sin: %s is no longer read; settings live in %s\n", staleConfigName, configName)
+			}
+			return fileSettings{}, nil
 		}
+		return fileSettings{}, fmt.Errorf("%s: %w", path, err)
+	}
+	fs, err := parseSettings(string(b))
+	if err != nil {
+		return fileSettings{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return fs, nil
+}
+
+// parseSettings reads the KDL settings shape: one node per line, a kebab-case
+// name and one value. Comments and blank lines are the scanner's business. An
+// unknown node, a repeated node and an ill-typed value are refused with the
+// line.
+func parseSettings(src string) (fileSettings, error) {
+	var fs fileSettings
+	toks, err := kdl.Scan(src)
+	if err != nil {
 		return fs, err
 	}
-	err = json.Unmarshal(b, &fs)
-	return fs, err
+	// seen holds the nodes the file already set, so a repeat is named at the
+	// line the second one sits on.
+	seen := make(map[string]bool, 4)
+	for i := 0; i < len(toks); {
+		t := toks[i]
+		if t.Kind == kdl.EOF {
+			break
+		}
+		if t.Kind != kdl.Ident || !t.Bol {
+			return fs, fmt.Errorf("line %d: expected a node name, got %q", t.Line, t.Value)
+		}
+		switch t.Value {
+		case "model", "budget", "turn-limit", "runtime":
+		default:
+			return fs, fmt.Errorf("line %d: unknown node %q", t.Line, t.Value)
+		}
+		if seen[t.Value] {
+			return fs, fmt.Errorf("line %d: %s is set twice", t.Line, t.Value)
+		}
+		seen[t.Value] = true
+
+		var vals []kdl.Token
+		for i++; i < len(toks); i++ {
+			v := toks[i]
+			if v.Kind == kdl.EOF || v.Bol || v.Kind == kdl.RBrace {
+				break
+			}
+			if v.Kind == kdl.LBrace {
+				return fs, fmt.Errorf("line %d: %s takes no block", t.Line, t.Value)
+			}
+			vals = append(vals, v)
+		}
+		if len(vals) != 1 {
+			return fs, fmt.Errorf("line %d: %s takes one value", t.Line, t.Value)
+		}
+		if err := setSetting(&fs, t.Value, vals[0]); err != nil {
+			return fs, err
+		}
+	}
+	return fs, nil
+}
+
+// setSetting assigns one node's value. A model and a runtime are strings; a
+// budget and a turn limit are non-negative integers, quoted or bare.
+func setSetting(fs *fileSettings, name string, v kdl.Token) error {
+	switch name {
+	case "model", "runtime":
+		if v.Kind != kdl.String {
+			return fmt.Errorf("line %d: %s wants a string, got %q", v.Line, name, v.Value)
+		}
+		if name == "model" {
+			fs.Model = v.Value
+		} else {
+			fs.Runtime = v.Value
+		}
+		return nil
+	}
+	n, err := strconv.Atoi(v.Value)
+	if err != nil || n < 0 {
+		return fmt.Errorf("line %d: %s wants a non-negative integer, got %q", v.Line, name, v.Value)
+	}
+	if name == "budget" {
+		fs.Budget = &n
+	} else {
+		fs.TurnLimit = &n
+	}
+	return nil
 }
 
 // apiKey resolves the OpenRouter key: env first, then sin's own config, then

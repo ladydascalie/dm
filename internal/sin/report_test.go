@@ -24,7 +24,7 @@ func TestReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The config file is present, the key is not: a report must not need one.
-	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte("{}"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, configName), []byte("budget 32000\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,7 +76,7 @@ func TestReports(t *testing.T) {
 				"budget   32000 tok",
 				fmt.Sprintf("turn cap %d tok", maxRounds*32000),
 				"dir      " + dir,
-				line("config", filepath.Join(dir, "config.json"), "present"),
+				line("config", filepath.Join(dir, configName), "present"),
 				line("prompt", filepath.Join(dir, "system.md"), "absent"),
 				line("embedded", "prompts/system.md", "present"),
 				line("fold", "prompts/fold.md", "present"),
