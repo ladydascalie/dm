@@ -740,7 +740,7 @@ func TestShelfChipClickFocusesTheMember(t *testing.T) {
 	feed(tui, "\x02F")
 	drainSummon(t, tui, got)
 
-	segs, chips := tui.shelfStrip()
+	segs, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
 	if len(chips) != 2 {
 		t.Fatalf("chips = %+v, want one per member", chips)
 	}
@@ -821,7 +821,7 @@ func TestShelfChipDoubleClickRenamesTheMember(t *testing.T) {
 	drainSummon(t, tui, got)
 
 	r := tui.shelf.float.Rect
-	_, chips := tui.shelfStrip()
+	_, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
 	if len(chips) < 2 {
 		t.Fatalf("chips = %+v, want one per member", chips)
 	}
@@ -933,7 +933,7 @@ func TestShelfMouseBytesReachTheShelf(t *testing.T) {
 	drainSummon(t, tui, got)
 
 	r := tui.shelf.float.Rect
-	_, chips := tui.shelfStrip()
+	_, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
 	if len(chips) < 2 {
 		t.Fatalf("chips = %+v, want one per member", chips)
 	}

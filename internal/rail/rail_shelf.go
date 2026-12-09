@@ -27,54 +27,55 @@ func ShelfPanes(snap *wire.Snapshot) []wire.PaneInfo {
 	return out
 }
 
-// shelfGroup is one shelf group: the name a split gave its members, empty for
+// ShelfGroup is one shelf group: the name a split gave its members, empty for
 // the default group, and the members in shelf order.
-type shelfGroup struct {
-	name  string
-	panes []wire.PaneInfo
+type ShelfGroup struct {
+	Name  string
+	Panes []wire.PaneInfo
 }
 
-// shelfGroups splits a shelf into its groups: the default group first, then the
+// ShelfGroups splits a shelf into its groups: the default group first, then the
 // named groups in name order, each member keeping shelf order. A group with no
-// members is not listed, so the rail never draws a header that folds nothing.
-func shelfGroups(shelf []wire.PaneInfo) []shelfGroup {
-	var groups []shelfGroup
+// members is not listed, so a painter never draws a header that folds nothing.
+// The rail's subheaders and the shelf float's chip strip read this one order.
+func ShelfGroups(shelf []wire.PaneInfo) []ShelfGroup {
+	var groups []ShelfGroup
 	at := map[string]int{}
 	for _, p := range shelf {
 		i, ok := at[p.Group]
 		if !ok {
 			i = len(groups)
 			at[p.Group] = i
-			groups = append(groups, shelfGroup{name: p.Group})
+			groups = append(groups, ShelfGroup{Name: p.Group})
 		}
-		groups[i].panes = append(groups[i].panes, p)
+		groups[i].Panes = append(groups[i].Panes, p)
 	}
 	// The default group leads, the named ones follow in name order. The sort is
 	// stable so members keep shelf order inside their group.
 	sort.SliceStable(groups, func(i, j int) bool {
-		if groups[i].name == "" || groups[j].name == "" {
-			return groups[i].name == ""
+		if groups[i].Name == "" || groups[j].Name == "" {
+			return groups[i].Name == ""
 		}
-		return groups[i].name < groups[j].name
+		return groups[i].Name < groups[j].Name
 	})
 	return groups
 }
 
-// shelfGroupName is the label the rail paints for a group: its name, or the
+// ShelfGroupLabel is the label a painter gives a group: its name, or the
 // default group's name for the unnamed one.
-func shelfGroupName(name string) string {
+func ShelfGroupLabel(name string) string {
 	if name == "" {
 		return defaultShelfGroupName
 	}
 	return name
 }
 
-// shelfGroupNamed reports whether the shelf holds a group a split named. The
-// default group's subheader appears only then, so a shelf with no named group
-// draws exactly the rows it drew before groups existed.
-func shelfGroupNamed(groups []shelfGroup) bool {
+// ShelfGroupNamed reports whether the shelf holds a group a split named. The
+// default group is drawn only then, so a shelf with no named group reads
+// exactly the rows and chips it had before groups existed.
+func ShelfGroupNamed(groups []ShelfGroup) bool {
 	for _, gr := range groups {
-		if gr.name != "" {
+		if gr.Name != "" {
 			return true
 		}
 	}
@@ -99,25 +100,25 @@ func railShelfRows(g *railGroup, snap *wire.Snapshot) []RailItem {
 	if snap.ShelfFolded {
 		return out
 	}
-	groups := shelfGroups(shelf)
+	groups := ShelfGroups(shelf)
 	// One group is the shelf as it always was: its member rows sit straight
 	// under the section header, with no subheader to name the only group.
-	if !shelfGroupNamed(groups) {
+	if !ShelfGroupNamed(groups) {
 		for i, p := range shelf {
 			out = append(out, shelfMemberRow(g, p, i, snap))
 		}
 		return out
 	}
 	for _, gr := range groups {
-		folded := wire.ShelfGroupIsFolded(snap.ShelfGroupFolded, gr.name)
+		folded := wire.ShelfGroupIsFolded(snap.ShelfGroupFolded, gr.Name)
 		out = append(out, RailItem{
-			Kind: ShelfGroupHeader, Text: shelfGroupName(gr.name), Group: gr.name,
-			Count: len(gr.panes), Folded: folded,
+			Kind: ShelfGroupHeader, Text: ShelfGroupLabel(gr.Name), Group: gr.Name,
+			Count: len(gr.Panes), Folded: folded,
 		})
 		if folded {
 			continue
 		}
-		for _, p := range gr.panes {
+		for _, p := range gr.Panes {
 			// The active index counts the shelf slice, not the group.
 			out = append(out, shelfMemberRow(g, p, shelfIndexOf(shelf, p.ID), snap))
 		}
