@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"dm/internal/cells"
+	"dm/internal/palette"
 	"dm/internal/segment"
 	"dm/internal/sin"
 	"dm/internal/tui"
@@ -63,6 +64,13 @@ type model struct {
 	// prompt is the line being typed; caret is an index into it.
 	prompt []rune
 	caret  int
+
+	// pick is the command picker's selected row, an index into the rows the
+	// filter keeps. pickQuery is the query it was chosen for, so a changed
+	// query puts the selection back on the best match. The picker has no open
+	// flag: the line decides whether it exists.
+	pick      int
+	pickQuery string
 
 	// images are the local paths attached to the next turn, in the order they
 	// were pasted. editPath is the temp file an editor owns, empty when none
@@ -168,6 +176,33 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 	if m.panel != nil {
 		m.panel = nil
 		return nil
+	}
+
+	// The picker is open while the line is a command being typed. It owns the
+	// three keys a list needs; everything else is the prompt's, so typing, the
+	// backspace that closes it and the esc that clears the line all behave as
+	// they do without it.
+	if m.pickerOpen() {
+		rows := m.settlePick()
+		switch k.Name {
+		case "up":
+			if m.pick > 0 {
+				m.pick--
+			}
+			return nil
+		case "down":
+			if m.pick < len(rows)-1 {
+				m.pick++
+			}
+			return nil
+		case "enter":
+			if len(rows) > 0 {
+				m.runPick(commandTable[rows[m.pick]])
+				return m.enter()
+			}
+		}
+	} else {
+		m.pick, m.pickQuery = 0, ""
 	}
 
 	switch k.Name {
@@ -499,24 +534,118 @@ func (m *model) shutdown() {
 	}
 }
 
-// command turns one line into the command it names. It is text over the
-// session and the timetable, not a picker: the view has no second surface.
+// commandEntry is one command the prompt understands: the name it is typed and
+// dispatched by, the hint the picker shows, and whether it takes an argument.
+type commandEntry struct {
+	Name string
+	Hint string
+	Arg  bool
+}
+
+// commandTable is the one place a command is named. The picker lists it and
+// command dispatches it, so a command cannot exist for one and not the other.
+var commandTable = []commandEntry{
+	{Name: "/new", Hint: "start a session, or open the named one", Arg: true},
+	{Name: "/session", Hint: "switch to a session, or list them", Arg: true},
+	{Name: "/timeline", Hint: "show the session's timetable"},
+}
+
+// commandAliases are the names that dispatch a table entry without listing it.
+// /sessions is the plural the operator's fingers already know.
+var commandAliases = map[string]string{"/sessions": "/session"}
+
+// lookupCommand finds the table entry a typed name dispatches, following an
+// alias when the name is one.
+func lookupCommand(name string) (commandEntry, bool) {
+	if canon, ok := commandAliases[name]; ok {
+		name = canon
+	}
+	for _, c := range commandTable {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return commandEntry{}, false
+}
+
+// pickerOptions is the table as the palette's filter takes it: the name it
+// matches on and the hint it shows.
+func pickerOptions() []palette.Command {
+	out := make([]palette.Command, len(commandTable))
+	for i, c := range commandTable {
+		out[i] = palette.Command{Name: c.Name, Hint: c.Hint, Action: c.Name}
+	}
+	return out
+}
+
+// command turns one line into the command it names. The first word is the
+// command and the rest its argument; the table is the list of names that
+// exist, so the picker and the line share one vocabulary.
 func (m *model) command(text string) []tui.Cmd {
-	switch {
-	case text == "/timeline":
-		m.showTimeline()
-	case text == "/new":
-		m.newSession("")
-	case strings.HasPrefix(text, "/new "):
-		m.newSession(strings.TrimSpace(strings.TrimPrefix(text, "/new ")))
-	case text == "/session" || text == "/sessions":
-		m.showSessions()
-	case strings.HasPrefix(text, "/session "):
-		m.switchSession(strings.TrimSpace(strings.TrimPrefix(text, "/session ")))
-	default:
+	name, arg := text, ""
+	if i := strings.IndexByte(text, ' '); i >= 0 {
+		name, arg = text[:i], strings.TrimSpace(text[i+1:])
+	}
+	entry, ok := lookupCommand(name)
+	if !ok || (arg != "" && !entry.Arg) {
 		m.notice, m.noticeErr = "unknown command: "+text, true
+		return nil
+	}
+	switch entry.Name {
+	case "/new":
+		m.newSession(arg)
+	case "/session":
+		if arg == "" {
+			m.showSessions()
+		} else {
+			m.switchSession(arg)
+		}
+	case "/timeline":
+		m.showTimeline()
 	}
 	return nil
+}
+
+// pickerOpen says the picker exists. It is derived, never a flag: the line is
+// non-empty, starts with the slash and holds no space, because a space starts
+// the argument and the line is not a command name any more.
+func (m *model) pickerOpen() bool {
+	line := string(m.prompt)
+	return len(line) > 0 && strings.HasPrefix(line, "/") && !strings.Contains(line, " ")
+}
+
+// pickerQuery is the line after the slash, which is what the filter ranks.
+func (m *model) pickerQuery() string {
+	return strings.TrimPrefix(string(m.prompt), "/")
+}
+
+// pickerMatches is the table filtered against the query: indexes into
+// commandTable, best match first and the table order for an empty query.
+func (m *model) pickerMatches() []int {
+	return palette.Filter(pickerOptions(), m.pickerQuery())
+}
+
+// settlePick records the selection for the query the line holds now, so a
+// changed query starts again on the best match and a shorter list keeps the
+// cursor inside it. The rows come back for the caller to use.
+func (m *model) settlePick() []int {
+	rows := m.pickerMatches()
+	q := m.pickerQuery()
+	if q != m.pickQuery {
+		m.pick, m.pickQuery = 0, q
+	}
+	if len(rows) == 0 {
+		m.pick = 0
+	} else {
+		m.pick = min(max(m.pick, 0), len(rows)-1)
+	}
+	return rows
+}
+
+// runPick puts the highlighted command on the line, so enter takes the same
+// path a typed command takes: one dispatch, one history entry, one notice.
+func (m *model) runPick(entry commandEntry) {
+	m.setInput(entry.Name, len([]rune(entry.Name)))
 }
 
 // showTimeline puts the timetable over the transcript until the next key.
