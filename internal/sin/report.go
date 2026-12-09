@@ -149,6 +149,7 @@ func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
 	if cfg.State != "" {
 		toolsDir = filepath.Join(cfg.State, "tools")
 	}
+	mcp, mcpNote := mcpForBuild(o.MCP)
 	r := newRegistry(toolsConfig{
 		root:     cfg.Workspace,
 		sh:       runner,
@@ -157,10 +158,15 @@ func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
 		skills:   prompts.SkillMap(),
 		session:  session,
 		toolsDir: toolsDir,
+		mcp:      mcp,
+		mcpNote:  mcpNote,
 		// The same runtime a live agent passes, so the run tool described by
 		// the listing names the default the config row names.
 		runtime: cfg.Runtime,
 	})
+	// The listing connected the selected servers, so it closes them before it
+	// returns: a report must leave no server process running.
+	defer r.closeMCP()
 	env := o.Env
 	if env == nil {
 		env = os.Getenv

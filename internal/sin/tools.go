@@ -34,6 +34,11 @@ type registry struct {
 	// runtime is the interpreter the run tool names. Empty means auto.
 	runtime string
 	notes   []string
+	// mcpClients is one live connection per connected server, keyed by name,
+	// and mcpCtx is their lifetime: close cancels it, so the children go.
+	mcpClients map[string]MCPClient
+	mcpCtx     context.Context
+	mcpCancel  context.CancelFunc
 }
 
 // toolsConfig groups what a registry needs, so the constructor signature does
@@ -50,6 +55,10 @@ type toolsConfig struct {
 	toolsDir string
 	// runtime is the configured interpreter. Empty means auto.
 	runtime string
+	// mcp is the selection to connect. Nil builds no MCP tools.
+	mcp *MCPConfig
+	// mcpNote is a refused MCP file, kept so the startup line says why.
+	mcpNote string
 }
 
 func newRegistry(c toolsConfig) *registry {
@@ -62,15 +71,16 @@ func newRegistry(c toolsConfig) *registry {
 		hooks = NopHooks{}
 	}
 	r := &registry{
-		root:     c.root,
-		fns:      map[string]toolSpec{},
-		sh:       sh,
-		asker:    c.asker,
-		hooks:    hooks,
-		skills:   c.skills,
-		session:  c.session,
-		toolsDir: c.toolsDir,
-		runtime:  c.runtime,
+		root:       c.root,
+		fns:        map[string]toolSpec{},
+		sh:         sh,
+		asker:      c.asker,
+		hooks:      hooks,
+		skills:     c.skills,
+		session:    c.session,
+		toolsDir:   c.toolsDir,
+		runtime:    c.runtime,
+		mcpClients: map[string]MCPClient{},
 	}
 	// Registry build is the one place the shipped wrappers are written, and
 	// they go to state, never to the operator's config directory.
@@ -78,6 +88,14 @@ func newRegistry(c toolsConfig) *registry {
 		if err := InstallKit(c.toolsDir); err != nil {
 			r.notes = append(r.notes, "kit: "+err.Error())
 		}
+	}
+	if c.mcpNote != "" {
+		r.notes = append(r.notes, c.mcpNote)
+	}
+	// The build connects, so the declarations are on the surface before the
+	// model's first request.
+	if c.mcp != nil {
+		r.connectMCP(*c.mcp)
 	}
 	r.add("read", "Read a file. Lines are numbered.", object(map[string]any{
 		"path":   strProp("Workspace-relative path."),
