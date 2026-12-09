@@ -8,6 +8,8 @@ package sinview
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,6 +30,31 @@ import (
 // the request turns into content parts.
 type chat interface {
 	TurnTyped(ctx context.Context, input, typed string, images []string) error
+}
+
+// closer is a loop that owns resources: the agent's MCP connections. The view
+// closes a loop it replaces and the one the screen ends with, so no MCP server
+// process outlives its session.
+type closer interface {
+	Close()
+}
+
+// noted is a loop with something to say about its tool surface: a tool that
+// failed to declare or a server that would not start.
+type noted interface {
+	ToolNotes() []string
+}
+
+// reportToolNotes writes the tool surface's complaints once, where a startup
+// line belongs. A note nobody prints is a failure nobody sees.
+func reportToolNotes(w io.Writer, c chat) {
+	n, ok := c.(noted)
+	if !ok {
+		return
+	}
+	for _, note := range n.ToolNotes() {
+		fmt.Fprintf(w, "sin: tool %s\n", note)
+	}
 }
 
 // turnDone is what a finished turn hands back to the loop.
@@ -732,6 +759,9 @@ func (m *model) switchSession(id string) {
 	if err != nil {
 		m.notice, m.noticeErr = "session: "+err.Error(), true
 		return
+	}
+	if c, ok := m.agent.(closer); ok {
+		c.Close()
 	}
 	if m.log != nil {
 		_ = m.log.Close()

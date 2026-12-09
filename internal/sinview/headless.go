@@ -28,11 +28,22 @@ type Headless struct {
 	Tools bool
 	// Skills is --skills: list discovery.
 	Skills bool
+	// MCP is --mcp: list pi's servers and sin's MCP selection.
+	MCP bool
+	// MCPCall is --mcp-call: one tool call through one server, no model.
+	MCPCall *MCPCall
+}
+
+// MCPCall is one debug call: the server, the tool and its arguments object.
+type MCPCall struct {
+	Server string
+	Tool   string
+	Args   string
 }
 
 // Active reports whether a headless switch was set.
 func (h Headless) Active() bool {
-	return h.OneShot != "" || h.Prompt || h.Stats || h.Config || h.Tools || h.Skills
+	return h.OneShot != "" || h.Prompt || h.Stats || h.Config || h.Tools || h.Skills || h.MCP || h.MCPCall != nil
 }
 
 // runHeadless answers one headless request. Only -p needs a key: the reports
@@ -71,10 +82,32 @@ func runHeadless(ctx context.Context, o Options, id string) int {
 		}, id) {
 			fmt.Fprintln(o.ErrOut, "sin: tool", note)
 		}
+	case o.Headless.MCPCall != nil:
+		return runMCPCall(ctx, o, *o.Headless.MCPCall)
+	case o.Headless.MCP:
+		if err := sin.ReportMCP(o.Out); err != nil {
+			fmt.Fprintf(o.ErrOut, "sin: %v\n", err)
+			return 1
+		}
 	case o.Headless.Stats:
 		return runStats(o, cfg, id)
 	default:
 		return runOneShot(ctx, o, cfg, cfgErr, id)
+	}
+	return 0
+}
+
+// runMCPCall answers one debug call: the text on stdout, the refusal on stderr
+// and a non-zero exit, so a shell test can trust it.
+func runMCPCall(ctx context.Context, o Options, call MCPCall) int {
+	m, err := sin.LoadMCP()
+	if err != nil {
+		fmt.Fprintf(o.ErrOut, "sin: %v\n", err)
+		return 1
+	}
+	if err := sin.MCPCall(ctx, o.Out, m, call.Server, call.Tool, call.Args); err != nil {
+		fmt.Fprintf(o.ErrOut, "sin: %v\n", err)
+		return 1
 	}
 	return 0
 }
@@ -112,6 +145,9 @@ func runOneShot(ctx context.Context, o Options, cfg sin.Config, cfgErr error, id
 	defer func() { _ = log.Close() }()
 
 	a := openOneShot(cfg, log, o)
+	reportToolNotes(o.ErrOut, a)
+	// The turn's tool surface holds MCP connections; the pipe ends with them.
+	defer a.Close()
 	// A one-shot has no pane to carry its status, so the box is the only way a
 	// fleet learns it finished. The status frame goes nowhere: the pipe holds
 	// the answer.

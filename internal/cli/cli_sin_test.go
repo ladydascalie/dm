@@ -144,6 +144,30 @@ func TestSinHeadlessFlags(t *testing.T) {
 	}
 }
 
+// TestSinMCPCallShape pins the debug door's parse: three positionals, and a
+// refusal that names the shape when fewer arrive. The call itself is proved in
+// internal/sin, which owns the transport.
+func TestSinMCPCallShape(t *testing.T) {
+	sinWork(t)
+	if err := Run([]string{"sin", "--mcp-call", "grafana"}); err == nil {
+		t.Fatal("dm sin --mcp-call with one word = nil, want a refusal")
+	} else if !strings.Contains(err.Error(), "wants a server, a tool and a JSON object") {
+		t.Fatalf("short shape = %v", err)
+	}
+	out := testutil.CaptureStdout(t, func() {
+		err := Run([]string{"sin", "--mcp-call", "nosuch", "tool", "{}"})
+		if err == nil {
+			t.Fatal("dm sin --mcp-call for an unknown server = nil, want an exit")
+		}
+		if !strings.Contains(err.Error(), "exited 1") {
+			t.Fatalf("unknown server = %v, want the door's exit", err)
+		}
+	})
+	if out != "" {
+		t.Fatalf("stdout = %q, want nothing", out)
+	}
+}
+
 // TestSinOneShotNeedsAKey pins the split by need: the reports answer with no
 // key, and -p, which opens the model, refuses without one.
 func TestSinOneShotNeedsAKey(t *testing.T) {

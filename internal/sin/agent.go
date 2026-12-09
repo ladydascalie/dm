@@ -84,6 +84,9 @@ type Options struct {
 	// Env is what external tools are discovered from. Nil means the process
 	// environment, so a test can say "none".
 	Env func(string) string
+	// MCP overrides the MCP selection the tool surface connects. Nil reads
+	// pi's mcp.json and sin's mcp.kdl.
+	MCP *MCPConfig
 }
 
 // NewAgent wires one session: the log, the tools confined to the workspace, and
@@ -123,6 +126,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		limit:   cfg.TurnLimit,
 		rounds:  rounds,
 	}
+	mcp, mcpNote := mcpForBuild(o.MCP)
 	a.tools = newRegistry(toolsConfig{
 		root:     cfg.Workspace,
 		sh:       runner,
@@ -132,6 +136,8 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		session:  log.ID(),
 		toolsDir: toolsDir,
 		runtime:  cfg.Runtime,
+		mcp:      mcp,
+		mcpNote:  mcpNote,
 	})
 	env := o.Env
 	if env == nil {
@@ -158,6 +164,10 @@ func (a *Agent) Key() string { return a.client.Key }
 
 // Budget is the prompt size at which the loop folds the conversation.
 func (a *Agent) Budget() int { return a.budget }
+
+// Close releases the tool surface's connections. A session that ends without
+// it leaves an MCP server process running.
+func (a *Agent) Close() { a.tools.closeMCP() }
 
 // Tools is every registered tool, so a view can list them.
 func (a *Agent) Tools() []Tool { return a.tools.list() }
