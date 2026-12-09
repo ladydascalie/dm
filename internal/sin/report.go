@@ -29,7 +29,11 @@ func ReportConfig(w io.Writer, cfg Config) {
 		fmt.Fprintf(w, "%-8s %s\n", "key from", cfg.KeyFrom)
 	}
 	presence(w, "agents", filepath.Join(homeDir(), ".agents", "AGENTS.md"))
+	// Two tool homes, named apart: the operator's own directory, which sin
+	// only ever reads, and the shipped set dm materializes into state. The
+	// shipped row stays absent until a registry build installs the kit.
 	presence(w, "tools", filepath.Join(cfg.Dir, "tools"))
+	presence(w, "shipped", filepath.Join(cfg.State, "tools"))
 	presence(w, "state", cfg.State)
 }
 
@@ -101,13 +105,21 @@ func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
 	if hooks == nil {
 		hooks = NopHooks{}
 	}
+	// The same toolsDir a live agent passes, so the build installs the shipped
+	// wrappers before discovery runs. State is regenerable; a config with no
+	// state directory ships nothing.
+	toolsDir := ""
+	if cfg.State != "" {
+		toolsDir = filepath.Join(cfg.State, "tools")
+	}
 	r := newRegistry(toolsConfig{
-		root:    cfg.Workspace,
-		sh:      runner,
-		asker:   o.Asker,
-		hooks:   hooks,
-		skills:  prompts.SkillMap(),
-		session: session,
+		root:     cfg.Workspace,
+		sh:       runner,
+		asker:    o.Asker,
+		hooks:    hooks,
+		skills:   prompts.SkillMap(),
+		session:  session,
+		toolsDir: toolsDir,
 	})
 	env := o.Env
 	if env == nil {

@@ -81,6 +81,7 @@ func TestReports(t *testing.T) {
 				line("key", filepath.Join(dir, "key"), "absent"),
 				line("agents", filepath.Join(home, ".agents", "AGENTS.md"), "absent"),
 				line("tools", filepath.Join(dir, "tools"), "absent"),
+				line("shipped", filepath.Join(cfg.State, "tools"), "absent"),
 				line("state", cfg.State, "absent"),
 			},
 			not: []string{"key from"},
@@ -147,5 +148,53 @@ func TestReports(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestReportShippedTools pins the seam a live agent has: a report build must
+// install the embedded wrappers into <state>/tools, exactly where the agent
+// does, and discovery must then find all five. Before the build, the shipped
+// row in --config reads absent, so the operator can see the install happen.
+func TestReportShippedTools(t *testing.T) {
+	home := t.TempDir()
+	cfg := Config{
+		Model:     "test/model",
+		Dir:       filepath.Join(home, ".config", "sin"),
+		State:     t.TempDir(),
+		Workspace: t.TempDir(),
+	}
+	shipped := filepath.Join(cfg.State, "tools")
+	row := func(state string) string {
+		return fmt.Sprintf("%-8s %-40s %s", "shipped", shipped, state)
+	}
+
+	configOut := func() string {
+		var b bytes.Buffer
+		ReportConfig(&b, cfg)
+		return b.String()
+	}
+	if out := configOut(); !strings.Contains(out, row("absent")) {
+		t.Errorf("shipped row before the build:\n%s", out)
+	}
+
+	var b bytes.Buffer
+	notes := ReportTools(&b, cfg, Options{Env: func(string) string { return "" }}, "main")
+	if len(notes) != 0 {
+		t.Errorf("ReportTools notes %q, want none", notes)
+	}
+	out := b.String()
+	for _, name := range []string{"mem", "plan", "ved-edit", "ved-insert", "ved-sub"} {
+		origin := "sin-tool-" + name
+		want := fmt.Sprintf("%-10s %s", name, origin)
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+
+	if out := configOut(); !strings.Contains(out, row("present")) {
+		t.Errorf("shipped row after the build:\n%s", out)
+	}
+	if _, err := os.Stat(shipped); err != nil {
+		t.Errorf("shipped dir: %v", err)
 	}
 }
