@@ -1,0 +1,58 @@
+#!/bin/sh
+# ved-edit: a text edit placed by pattern, through ved's unique-match primitive.
+# A SIN tool is a program: --describe declares it, stdin carries the arguments.
+set -eu
+
+if [ "${1:-}" = "--describe" ]; then
+	cat <<'JSON'
+{
+  "description": "Edit a file at the unique match of pattern, in a live nvim server for this workspace, and write it. The cursor sits at the start of the match, then motion runs as normal-mode keys and text is typed after it: motion ciw with text 'names' renames the matched word. Refuses when pattern matches zero or several times. Prints the changed line, so the reply is the verification.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "File to edit, relative to the workspace"
+      },
+      "pattern": {
+        "type": "string",
+        "description": "Vim search pattern that must match exactly once"
+      },
+      "motion": {
+        "type": "string",
+        "description": "Normal-mode motion run from the match, for example ciw or cc"
+      },
+      "text": {
+        "type": "string",
+        "description": "Text typed after the motion; no ESC or newline. Use ved-insert for whole lines"
+      }
+    },
+    "required": ["path", "pattern", "motion", "text"]
+  }
+}
+JSON
+	exit 0
+fi
+
+# stdin is a pipe, so read it once and hand the object to jq from memory.
+object=$(cat)
+path=$(printf '%s' "$object" | jq -r '.path // empty')
+pattern=$(printf '%s' "$object" | jq -r '.pattern // empty')
+motion=$(printf '%s' "$object" | jq -r '.motion // empty')
+text=$(printf '%s' "$object" | jq -r '.text // empty')
+
+if [ -z "$path" ] || [ -z "$pattern" ] || [ -z "$motion" ]; then
+	echo "error: path, pattern and motion are required"
+	exit 1
+fi
+
+# The socket is named after the working directory, so the server that answers
+# here is the one for this workspace. Start it when nothing answers.
+if ! ved status >/dev/null 2>&1; then
+	ved start >/dev/null 2>&1 || {
+		echo "error: ved start failed"
+		exit 1
+	}
+fi
+
+exec ved e "$path" "$pattern" "$motion" "$text"

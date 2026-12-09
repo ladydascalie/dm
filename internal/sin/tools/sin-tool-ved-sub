@@ -1,0 +1,52 @@
+#!/bin/sh
+# ved-sub: substitute every match in a file, through ved.
+# A SIN tool is a program: --describe declares it, stdin carries the arguments.
+set -eu
+
+if [ "${1:-}" = "--describe" ]; then
+	cat <<'JSON'
+{
+  "description": "Replace every match of pattern in a file with replacement, in a live nvim server for this workspace, and write it. This is the right tool for a rename that hits many lines; ved-edit refuses a pattern that matches more than once. Prints the substitute report.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "File to edit, relative to the workspace"
+      },
+      "pattern": {
+        "type": "string",
+        "description": "Vim search pattern to replace"
+      },
+      "replacement": {
+        "type": "string",
+        "description": "Replacement text; catches follow the pattern's groups"
+      }
+    },
+    "required": ["path", "pattern", "replacement"]
+  }
+}
+JSON
+	exit 0
+fi
+
+object=$(cat)
+path=$(printf '%s' "$object" | jq -r '.path // empty')
+pattern=$(printf '%s' "$object" | jq -r '.pattern // empty')
+replacement=$(printf '%s' "$object" | jq -r '.replacement // empty')
+
+if [ -z "$path" ] || [ -z "$pattern" ]; then
+	echo "error: path and pattern are required"
+	exit 1
+fi
+
+# The socket is named after the working directory, so the server that answers
+# here is the one for this workspace. Start it when nothing answers.
+if ! ved status >/dev/null 2>&1; then
+	ved start >/dev/null 2>&1 || {
+		echo "error: ved start failed"
+		exit 1
+	}
+fi
+
+exec ved sub "$path" "$pattern" "$replacement"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -97,6 +98,13 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		prompts = *o.Prompts
 	}
 
+	// State is regenerable, so the shipped wrappers live there. A config with
+	// no state directory ships nothing rather than writing into the workspace.
+	toolsDir := ""
+	if cfg.State != "" {
+		toolsDir = filepath.Join(cfg.State, "tools")
+	}
+
 	a := &Agent{
 		client:  NewClient(cfg),
 		log:     log,
@@ -106,12 +114,13 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		limit:   cfg.TurnLimit,
 	}
 	a.tools = newRegistry(toolsConfig{
-		root:    cfg.Workspace,
-		sh:      runner,
-		asker:   o.Asker,
-		hooks:   hooks,
-		skills:  prompts.SkillMap(),
-		session: log.ID(),
+		root:     cfg.Workspace,
+		sh:       runner,
+		asker:    o.Asker,
+		hooks:    hooks,
+		skills:   prompts.SkillMap(),
+		session:  log.ID(),
+		toolsDir: toolsDir,
 	})
 	env := o.Env
 	if env == nil {

@@ -1,0 +1,33 @@
+#!/bin/sh
+# plan: the planner and dispatcher, reached through dm plan (alias dungeon).
+set -eu
+
+if [ "${1:-}" = "--describe" ]; then
+	cat <<'JSON'
+{
+  "description": "Run the dm plan CLI, the planner and dispatcher. status reports units, minions and their panes; check validates a plan; next settles a finished unit and reports what to do; init writes a starter plan; set records a unit or minion status. Run it in a repo with a .dungeon/plan.kdl, or init one.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "args": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Arguments passed to dm plan, one element each, for example [\"status\"] or [\"set\", \"unit-1\", \"done\", \"--note\", \"a phrase with spaces\"]"
+      }
+    },
+    "required": ["args"]
+  }
+}
+JSON
+	exit 0
+fi
+
+object=$(cat)
+
+# argv, not a shell string: a phrase stays one argument. jq emits each element
+# NUL-terminated and xargs -0 execs `dm plan` with that argv directly.
+if ! printf '%s' "$object" | jq -e '(.args? | type) == "array" and (.args | length) > 0' >/dev/null; then
+	echo "error: args must be a non-empty array"
+	exit 1
+fi
+printf '%s' "$object" | jq -j '.args[] | . + "\u0000"' | xargs -0 dm plan

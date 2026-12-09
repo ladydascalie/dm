@@ -1,0 +1,34 @@
+#!/bin/sh
+# mem: the durable memory store, reached through its own CLI.
+# A SIN tool is just a program: --describe declares it, stdin carries args.
+set -eu
+
+if [ "${1:-}" = "--describe" ]; then
+	cat <<'JSON'
+{
+  "description": "Run the mem CLI against the durable memory store. find <terms> recalls every fact matching all terms; show <id|slug> reads one; add --tier <tier> --slug <slug> <fact> records one; scratch lists open follow-ups. Returns prose.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "args": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Arguments passed to mem, one element each, for example [\"find\", \"hunk baton\"] or [\"scratch\"]"
+      }
+    },
+    "required": ["args"]
+  }
+}
+JSON
+	exit 0
+fi
+
+object=$(cat)
+
+# argv, not a shell string: a phrase stays one argument. jq emits each element
+# NUL-terminated and xargs -0 execs mem with that argv directly.
+if ! printf '%s' "$object" | jq -e '(.args? | type) == "array" and (.args | length) > 0' >/dev/null; then
+	echo "error: args must be a non-empty array"
+	exit 1
+fi
+printf '%s' "$object" | jq -j '.args[] | . + "\u0000"' | xargs -0 mem
