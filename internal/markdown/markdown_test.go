@@ -3,6 +3,8 @@ package markdown
 import (
 	"strings"
 	"testing"
+
+	"dm/internal/cells"
 )
 
 // rowText joins a row's spans so a test reads the line the reader sees.
@@ -479,6 +481,149 @@ func TestRawHTMLIsText(t *testing.T) {
 			if s.Role != Text {
 				t.Errorf("raw HTML span role = %v", s.Role)
 			}
+		}
+	}
+}
+
+// leadSpaces is how many cells of indentation a row opens with.
+func leadSpaces(row Row) int {
+	text := rowText(row)
+	return len(text) - len(strings.TrimLeft(text, " "))
+}
+
+// TestListItemHang proves a wrapped continuation starts under the item's own
+// text: a bullet's marker is two cells, `1. ` is three and `10. ` is four.
+func TestListItemHang(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"ordered", "1. an ordered item with a tail long enough to wrap at forty\n", 3},
+		{"two digit", "10. an ordered item with a tail long enough to wrap at forty\n", 4},
+		{"bullet", "- a bullet item with a tail long enough to wrap at forty\n", 2},
+	}
+	for _, c := range cases {
+		rows := Rows(c.src, 40)
+		if len(rows) < 2 {
+			t.Fatalf("%s: want a wrapped row, rows = %q", c.name, allText(rows))
+		}
+		for i, row := range rows[1:] {
+			if got := leadSpaces(row); got != c.want {
+				t.Errorf("%s: continuation %d hangs at %d, want %d: %q", c.name, i, got, c.want, rowText(row))
+			}
+		}
+	}
+}
+
+// TestNestedItemHangsInsideItsLevel proves a nested item hangs at its parent's
+// marker width, not at an absolute two cells, and that its own wrap hangs one
+// marker further in again.
+func TestNestedItemHangsInsideItsLevel(t *testing.T) {
+	t.Parallel()
+	src := "1. parent text that is long enough to wrap at forty columns\n" +
+		"   1. nested text that is long enough to wrap at forty too\n"
+	rows := Rows(src, 40)
+	nested := -1
+	for i, row := range rows {
+		text := strings.TrimLeft(rowText(row), " ")
+		if strings.HasPrefix(text, "1. nested") && leadSpaces(row) == 3 {
+			nested = i
+		}
+	}
+	if nested < 0 {
+		t.Fatalf("no nested item at three cells: %q", allText(rows))
+	}
+	if nested+1 >= len(rows) {
+		t.Fatalf("nested item did not wrap: %q", allText(rows))
+	}
+	if got := leadSpaces(rows[nested+1]); got != 6 {
+		t.Errorf("nested continuation hangs at %d, want 6: %q", got, rowText(rows[nested+1]))
+	}
+}
+
+// TestQuoteBlankCarriesThePrefix proves a blank row between two paragraphs of
+// one quote keeps the quote's prefix, so the quote never breaks in two.
+func TestQuoteBlankCarriesThePrefix(t *testing.T) {
+	t.Parallel()
+	rows := Rows("> first paragraph.\n>\n> second paragraph.\n", 80)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %q", allText(rows))
+	}
+	for i, row := range rows {
+		if got := spansWithRole(row, Quote); len(got) != 1 || got[0] != "│ " {
+			t.Errorf("row %d carries quote prefix %q: %q", i, got, rowText(row))
+		}
+	}
+	if got := rowText(rows[1]); got != "│ " {
+		t.Errorf("separator = %q, want the quote prefix alone", got)
+	}
+}
+
+// TestNestedQuoteBlankCarriesBothPrefixes proves a blank row inside a nested
+// quote carries one prefix per level it sits under.
+func TestNestedQuoteBlankCarriesBothPrefixes(t *testing.T) {
+	t.Parallel()
+	rows := Rows("> > first paragraph.\n> >\n> > second paragraph.\n", 80)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %q", allText(rows))
+	}
+	if got := spansWithRole(rows[1], Quote); len(got) != 1 || got[0] != "│ │ " {
+		t.Errorf("separator = %q, want both prefixes", rowText(rows[1]))
+	}
+}
+
+// TestTableCellElides proves a cell the column cannot hold ends in the
+// ellipsis, and its row still paints exactly the width it was given.
+func TestTableCellElides(t *testing.T) {
+	t.Parallel()
+	rows := Rows("| header |\n| --- |\n| a cell value that will not fit the row |\n", 20)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %q", allText(rows))
+	}
+	cell := rowText(rows[2])
+	if !strings.HasSuffix(cell, cells.Ellipsis) {
+		t.Errorf("clipped cell = %q, want the ellipsis at the end", cell)
+	}
+	if got := spansCells(rows[2]); got != 20 {
+		t.Errorf("clipped row is %d cells, want 20: %q", got, cell)
+	}
+}
+
+// TestTableElidedCellKeepsColumnsAligned proves a column after an elided cell
+// still starts where it would have, so a numbers column stays aligned.
+func TestTableElidedCellKeepsColumnsAligned(t *testing.T) {
+	t.Parallel()
+	src := "| kind | value |\n| --- | --- |\n| averyverylongkind | 12 |\n"
+	rows := Rows(src, 20)
+	data := rowText(rows[2])
+	if !strings.HasSuffix(strings.Fields(data)[0], cells.Ellipsis) {
+		t.Fatalf("first cell was not elided: %q", data)
+	}
+	if !strings.HasSuffix(data, " 12") {
+		t.Errorf("numbers column lost its place: %q", data)
+	}
+	if got := cells.Cells(data[:strings.Index(data, "12")]); got != 15 {
+		t.Errorf("numbers column starts at %d, want 15: %q", got, data)
+	}
+}
+
+// TestTableDropsTrailingColumn proves a width that cannot hold every column
+// drops the trailing one instead of wrapping the table out of its width, and
+// the kept columns still fit exactly.
+func TestTableDropsTrailingColumn(t *testing.T) {
+	t.Parallel()
+	rows := Rows("| aaa | bbb | ccc |\n| --- | --- | --- |\n| aaa | bbb | ccc |\n", 6)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %q", allText(rows))
+	}
+	if text := allText(rows); strings.Contains(text, "ccc") {
+		t.Errorf("the dropped column still painted: %q", text)
+	}
+	for i, row := range rows {
+		if got := spansCells(row); got > 6 {
+			t.Errorf("row %d is %d cells, want at most 6: %q", i, got, rowText(row))
 		}
 	}
 }
