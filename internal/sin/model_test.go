@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -237,5 +238,107 @@ func TestMeterLineReadsUsageRecords(t *testing.T) {
 	last, cost, calls := SessionUsage(recs)
 	if last != 12000 || cost != 0.003 || calls != 2 {
 		t.Fatalf("sessionUsage = %d %v %d", last, cost, calls)
+	}
+}
+
+// toolRound is one assistant record that asked for a tool, which is the unit
+// the loop counts as a round.
+func toolRound(id string) Record {
+	return Record{Kind: "msg", Msg: &Message{
+		Role:      "assistant",
+		ToolCalls: []ToolCall{{ID: id, Function: FunctionCall{Name: "read", Arguments: "{}"}}},
+	}}
+}
+
+// twoTurnLog is a transcript with two turns: the older one cost a cent across
+// three tool rounds, and the open one has spent 0.00410 across seven.
+func twoTurnLog() []Record {
+	recs := []Record{
+		{Kind: "msg", Msg: &Message{Role: "user", Content: "first"}},
+		toolRound("1"),
+		toolRound("2"),
+		toolRound("3"),
+		{Kind: "usage", Usage: &Usage{PromptTokens: 8000, CompletionTokens: 100, Cost: 0.01379}},
+		{Kind: "msg", Msg: &Message{Role: "user", Content: "second"}},
+	}
+	for i := range 7 {
+		recs = append(recs, toolRound(fmt.Sprintf("open-%d", i)))
+	}
+	// A plain answer and a handoff spend tokens without asking for a tool, so
+	// neither is a round.
+	recs = append(recs,
+		Record{Kind: "msg", Msg: &Message{Role: "assistant", Content: "the answer"}},
+		Record{Kind: "usage", Usage: &Usage{PromptTokens: 13440, CompletionTokens: 200, Cost: 0.00410}},
+	)
+	return recs
+}
+
+// TestTurnMeterReadsTheOpenTurn proves the meter counts the turn after the last
+// operator line alone: the session bill keeps every turn, the turn segment takes
+// the open one, and only assistant records that asked for a tool are rounds.
+func TestTurnMeterReadsTheOpenTurn(t *testing.T) {
+	recs := twoTurnLog()
+
+	full := "13k ctx · $0.01789 · turn $0.00410 · r7 · 42% of 32k"
+	got := TurnMeter(recs, 32000, 80)
+	if got != full {
+		t.Fatalf("meter = %q, want %q", got, full)
+	}
+	if strings.Contains(got, "0.01379") {
+		t.Fatalf("meter = %q, want only the open turn's cost", got)
+	}
+
+	// The row folds, it does not grow: 40 columns drops the turn segment before
+	// the cost or the share, and one column short of the full row drops the
+	// round count before the turn cost.
+	narrow := TurnMeter(recs, 32000, 40)
+	if want := MeterLine(recs, 32000); narrow != want {
+		t.Fatalf("meter at 40 = %q, want the plain bill %q", narrow, want)
+	}
+	short := len(full) - len(" · r7")
+	noRounds := TurnMeter(recs, 32000, short)
+	if want := "13k ctx · $0.01789 · turn $0.00410 · 42% of 32k"; noRounds != want {
+		t.Fatalf("meter at %d = %q, want %q", short, noRounds, want)
+	}
+	for _, w := range []int{40, 80} {
+		if row := TurnMeter(recs, 32000, w); len(row) > w {
+			t.Fatalf("meter at %d is %d cells: %q", w, len(row), row)
+		}
+	}
+	// Width zero is no fold, for a caller with no pane.
+	if got := TurnMeter(recs, 32000, 0); got != full {
+		t.Fatalf("meter with no width = %q, want %q", got, full)
+	}
+}
+
+// TestTurnMeterWithoutSpendShowsTheBill proves an open turn that has not called
+// the model says nothing of its own: the session bill is the whole truth, not a
+// zero turn cost.
+func TestTurnMeterWithoutSpendShowsTheBill(t *testing.T) {
+	recs := []Record{
+		{Kind: "msg", Msg: &Message{Role: "user", Content: "first"}},
+		{Kind: "usage", Usage: &Usage{PromptTokens: 12000, CompletionTokens: 100, Cost: 0.002}},
+		{Kind: "msg", Msg: &Message{Role: "user", Content: "second"}},
+	}
+	got := TurnMeter(recs, 32000, 80)
+	if want := MeterLine(recs, 32000); got != want {
+		t.Fatalf("meter = %q, want the plain bill %q", got, want)
+	}
+	if strings.Contains(got, "turn ") {
+		t.Fatalf("meter = %q, want no turn segment before the turn spends", got)
+	}
+}
+
+// TestTurnMeterWithoutAnOperatorLine proves a log with no prompt has no open
+// turn: the meter is the bill MeterLine prints.
+func TestTurnMeterWithoutAnOperatorLine(t *testing.T) {
+	recs := []Record{
+		{Kind: "usage", Usage: &Usage{PromptTokens: 900, CompletionTokens: 10, Cost: 0.001}},
+	}
+	if got, want := TurnMeter(recs, 32000, 80), MeterLine(recs, 32000); got != want {
+		t.Fatalf("meter = %q, want %q", got, want)
+	}
+	if got := TurnMeter(nil, 32000, 80); got != "" {
+		t.Fatalf("no usage rendered %q", got)
 	}
 }

@@ -175,18 +175,111 @@ func SessionUsage(recs []Record) (lastPrompt int, cost float64, calls int) {
 // MeterLine is the line printed after a turn: the last prompt, the session's
 // bill so far, and the share of the budget that prompt used.
 func MeterLine(recs []Record, budget int) string {
-	last, cost, calls := SessionUsage(recs)
-	if calls == 0 {
+	head, share, ok := meterParts(recs, budget)
+	if !ok {
 		return ""
 	}
-	share := "no budget"
+	// Compact enough that the whole status fits one row in a narrow pane:
+	// the last prompt, the session cost, the share of the budget.
+	return head + " · " + share
+}
+
+// meterParts is the bill's two halves: the last prompt with the session cost,
+// and the share of the budget that prompt used. A log with no usage has neither.
+func meterParts(recs []Record, budget int) (head, share string, ok bool) {
+	last, cost, calls := SessionUsage(recs)
+	if calls == 0 {
+		return "", "", false
+	}
+	share = "no budget"
 	if budget > 0 {
 		// Short enough not to wrap in a narrow pane: the meter is a glance.
 		share = fmt.Sprintf("%d%% of %s", last*100/budget, ContextSize(budget))
 	}
-	// Compact enough that the whole status fits one row in a narrow pane:
-	// the last prompt, the session cost, the share of the budget.
-	return fmt.Sprintf("%s ctx · $%.5f · %s", compact(last), cost, share)
+	return fmt.Sprintf("%s ctx · $%.5f", compact(last), cost), share, true
+}
+
+// TurnMeter is the bill with the open turn folded in: the turn's own cost, the
+// tool rounds it has run, and the session's share of the budget. The turn
+// starts at the last operator line, so an earlier turn's spend stays in the
+// session's bill and out of the turn's segment. A log with no operator line has
+// no open turn, and the row is the plain bill.
+//
+// The row folds rather than grows, because it is pinned on the header and a
+// narrow pane clips what does not fit. The round count goes first, then the
+// turn's cost, then the share of the budget: the session bill is the last thing
+// to go. Width zero means no fold, for a caller that has no pane.
+func TurnMeter(recs []Record, budget, width int) string {
+	head, share, ok := meterParts(recs, budget)
+	if !ok {
+		return ""
+	}
+	bill := head + " · " + share
+
+	start := lastOperatorLine(recs)
+	if start < 0 {
+		return bill
+	}
+	cost, rounds, spent := turnSpend(recs[start:])
+	if !spent {
+		// The turn has not called the model yet, so a zero turn cost would be
+		// noise: the session bill is the whole truth until it spends.
+		return bill
+	}
+
+	row := head + fmt.Sprintf(" · turn $%.5f", cost)
+	if rounds > 0 {
+		row += fmt.Sprintf(" · r%d", rounds)
+	}
+	row += " · " + share
+	if width <= 0 || len(row) <= width {
+		return row
+	}
+	// Drop the round count first: it is the turn's shape, not its bill.
+	if rounds > 0 {
+		if row = head + fmt.Sprintf(" · turn $%.5f · %s", cost, share); len(row) <= width {
+			return row
+		}
+	}
+	if len(bill) <= width {
+		return bill
+	}
+	// Narrower than the bill: the prompt and the measured cost are the last
+	// thing the row can say, and the pane clips it beyond that.
+	return head
+}
+
+// lastOperatorLine is where the open turn starts: the index of the last
+// operator line, or -1 when the log holds none.
+func lastOperatorLine(recs []Record) int {
+	for i := len(recs) - 1; i >= 0; i-- {
+		if r := recs[i]; r.Kind == "msg" && r.Msg != nil && r.Msg.Role == "user" {
+			return i
+		}
+	}
+	return -1
+}
+
+// turnSpend is what one turn has spent so far: the cost of its usage records,
+// the assistant records that asked for tools, and whether it has called the
+// model at all. A round is one assistant record that asked for tools, so a
+// plain answer or a handoff adds cost without adding a round.
+func turnSpend(recs []Record) (cost float64, rounds int, spent bool) {
+	for _, r := range recs {
+		switch r.Kind {
+		case "usage":
+			if r.Usage == nil {
+				continue
+			}
+			cost += r.Usage.Cost
+			spent = true
+		case "msg":
+			if r.Msg != nil && r.Msg.Role == "assistant" && len(r.Msg.ToolCalls) > 0 {
+				rounds++
+			}
+		}
+	}
+	return cost, rounds, spent
 }
 
 // compact is a token count short enough for a status row: 812, 4.9k, 1.2M.
