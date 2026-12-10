@@ -61,7 +61,7 @@ type dmToolArgs struct {
 // addDM registers the dm tool. A host with no door registers nothing: a tool
 // that cannot reach dm is worse than an absent one.
 func (r *registry) addDM() {
-	r.add("dm", "dm panes: pane-read, pane-write, pane-status, pane-list, pane-wait, split, focus. dm box: box-post, box-list, box-wait. For another dm verb, run bash dm llms.", object(map[string]any{
+	r.add("dm", "dm panes: pane-read, pane-write, pane-status, pane-list, pane-wait, split, focus. dm box: box-post, box-list, box-wait. Prefer this over the dm CLI; another verb, run dm llms.", object(map[string]any{
 		"action": map[string]any{
 			"type":        "string",
 			"enum":        dmVerbs,

@@ -63,7 +63,7 @@ type boxWatchRead struct {
 // addBoxWatch registers the box watch. It is registered only beside the dm
 // door, because it is a read loop over dm's box and nothing else.
 func (r *registry) addBoxWatch() {
-	r.add("box_watch", "Read dm box entries posted by dungeon lanes since the last call, and block when nothing is queued. After a done or error event, run `dungeon next`.", object(map[string]any{
+	r.add("box_watch", "Read dm box entries posted by dungeon lanes since the last call, and block when nothing is queued. A parent calls this between rounds. After a done or error event, run `dungeon next`.", object(map[string]any{
 		"prefix":  strProp("Box key prefix. Default lane/, where dungeon lanes post."),
 		"state":   strProp("Only entries in this state: note, working, blocked, done or error."),
 		"timeout": intProp("Seconds to block when nothing is queued. Default 60."),
