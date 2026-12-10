@@ -180,6 +180,11 @@ func TestFindings(t *testing.T) {
 			want: []Code{EIntegratorAccept},
 		},
 		{
+			name: "an unknown harness",
+			plan: edit(t, "concurrency: 3\n", "concurrency: 3\nharness: deno\n"),
+			want: []Code{EUnknownHarness},
+		},
+		{
 			name: "no encounter",
 			plan: edit(t, "encounter: fix-auth-timeouts\n", ""),
 			want: []Code{ENoEncounter},
@@ -190,6 +195,26 @@ func TestFindings(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			wantCodes(t, Validate(c.plan), c.want...)
 		})
+	}
+}
+
+// Both harnesses a plan may name are clean, and the finding for a name outside
+// the enum says what is accepted.
+func TestHarnessIsPiOrSin(t *testing.T) {
+	for _, name := range []string{"pi", "sin"} {
+		p := edit(t, "concurrency: 3\n", "concurrency: 3\nharness: "+name+"\n")
+		if f := Validate(p); len(f) != 0 {
+			t.Fatalf("harness %q: unexpected findings: %v", name, f)
+		}
+	}
+	p := edit(t, "concurrency: 3\n", "concurrency: 3\nharness: deno\n")
+	f := Validate(p)
+	wantCodes(t, f, EUnknownHarness)
+	if !strings.Contains(f[0].Message, "pi, sin") {
+		t.Fatalf("the message should name what is accepted: %q", f[0].Message)
+	}
+	if f[0].Path != "harness" {
+		t.Fatalf("path: got %q, want harness", f[0].Path)
 	}
 }
 

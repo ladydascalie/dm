@@ -2,6 +2,7 @@ package plan
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ base "main"
 project "billing"
 concurrency 3
 split "down"
+harness "sin"
 
 minion "scout" {
     role "scout"
@@ -98,6 +100,7 @@ base: main
 project: billing
 concurrency: 3
 split: down
+harness: sin
 minions:
   - {id: scout, role: scout}
   - {id: w1, role: worker, worktree: fix-auth-w1, pane: alpha, tools: "read, bash"}
@@ -151,6 +154,7 @@ func kdlPlanModel() Plan {
 		Project:     "billing",
 		Concurrency: 3,
 		Split:       "down",
+		Harness:     "sin",
 		Minions: []Minion{
 			{ID: "scout", Role: "scout"},
 			{ID: "w1", Role: "worker", Worktree: "fix-auth-w1", Pane: "alpha", Tools: "read, bash"},
@@ -336,6 +340,37 @@ unit "fanout" {
 	}
 }
 
+func TestDecodeKDLHarness(t *testing.T) {
+	const src = `encounter "x"
+harness "sin"
+minion "w1" {
+    role "worker"
+    worktree "w1"
+}
+`
+	if p := decodeKDLOK(t, src); p.Harness != HarnessSin {
+		t.Fatalf("harness: got %q, want %q", p.Harness, HarnessSin)
+	}
+}
+
+// A plan that names no harness runs in pi. The field stays empty so detection
+// can tell an explicit pi from an absent one, and the default is what the
+// launcher reads.
+func TestDecodeKDLHarnessDefaultsToPi(t *testing.T) {
+	const src = `encounter "x"
+minion "s" {
+    role "scout"
+}
+`
+	p := decodeKDLOK(t, src)
+	if p.Harness != "" {
+		t.Fatalf("harness: got %q, want empty", p.Harness)
+	}
+	if got := p.HarnessOrDefault(); got != HarnessPi {
+		t.Fatalf("harness default: got %q, want %q", got, HarnessPi)
+	}
+}
+
 func TestDecodeKDLLoop(t *testing.T) {
 	const src = `encounter "x"
 minion "w1" {
@@ -460,6 +495,12 @@ func TestDecodeKDLRefusals(t *testing.T) {
 			src:  "encounter \"x\"\nminon \"w1\"\n",
 			line: 2,
 			want: "minon",
+		},
+		{
+			name: "the unknown node message lists the plan header fields",
+			src:  "minon \"w1\"\n",
+			line: 1,
+			want: "harness",
 		},
 		{
 			name: "unknown field on a unit",
@@ -596,5 +637,38 @@ func TestDecodeKDLRefusals(t *testing.T) {
 				t.Fatalf("error should name %q: %v", c.want, err)
 			}
 		})
+	}
+}
+
+// A YAML plan that names a harness converts to the same node in KDL, so the
+// field survives the move to plan.kdl.
+func TestConvertCarriesHarness(t *testing.T) {
+	const src = `encounter: enc
+harness: sin
+minions:
+  - {id: w1, role: worker, worktree: w1}
+units:
+  - id: A
+    minion: w1
+    paths: [src/**]
+    goal: Do the thing.
+`
+	kdlPath, err := Convert(writeConvertFixture(t, src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(kdlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `harness "sin"`) {
+		t.Fatalf("the converted plan has no harness node:\n%s", data)
+	}
+	p, findings, err := DecodeFile(kdlPath)
+	if err != nil || len(findings) > 0 {
+		t.Fatalf("the converted plan does not read: %v %v", err, findings)
+	}
+	if p.Harness != HarnessSin {
+		t.Fatalf("harness: got %q, want %q", p.Harness, HarnessSin)
 	}
 }

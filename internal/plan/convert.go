@@ -296,6 +296,7 @@ func normalizePlan(p Plan) Plan {
 	p.Base = trimOneNewline(p.Base)
 	p.Project = trimOneNewline(p.Project)
 	p.Split = trimOneNewline(p.Split)
+	p.Harness = trimOneNewline(p.Harness)
 	if len(p.Minions) == 0 {
 		p.Minions = nil
 	}
@@ -427,7 +428,7 @@ func renderKDLPlan(doc *yaml.Node) ([]byte, error) {
 // top writes one top-level field of the plan.
 func (r *kdlRender) top(key, value *yaml.Node) error {
 	switch key.Value {
-	case "encounter", "repo", "base", "project", "split":
+	case "encounter", "repo", "base", "project", "split", "harness":
 		return r.scalar(key, value, key.Value, 0)
 	case "concurrency":
 		return r.number(key, value, key.Value, 0)

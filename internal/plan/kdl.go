@@ -99,9 +99,11 @@ func decodeKDLPlan(nodes []kdl.Node) (Plan, error) {
 			p.Concurrency, err = intValue(n)
 		case "split":
 			err = setString(n, &p.Split)
+		case "harness":
+			err = setString(n, &p.Harness)
 		default:
 			return Plan{}, lineError(n.Line,
-				"unknown node %q: a plan declares version, encounter, repo, base, project, concurrency, split, minion, unit and loop", n.Name)
+				"unknown node %q: a plan declares version, encounter, repo, base, project, concurrency, split, harness, minion, unit and loop", n.Name)
 		}
 		if err != nil {
 			return Plan{}, err
