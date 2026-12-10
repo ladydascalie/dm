@@ -87,6 +87,49 @@ jq -r '.command'
 	}
 }
 
+// shelfFake is a runner that can also start a command in a pane, so a test can
+// reach the shelf tool without a host.
+type shelfFake struct{ pane string }
+
+func (f shelfFake) Exec(context.Context, string) (string, int, error) { return "ok", 0, nil }
+func (f shelfFake) Shelf(context.Context, string) (string, error)     { return f.pane, nil }
+
+// TestBackgroundRunSaysOutputIsNotReturned pins the background flag: it hands
+// back a pane, and the model has to be told the output is not in it, or it
+// reaches for a file next.
+func TestBackgroundRunSaysOutputIsNotReturned(t *testing.T) {
+	r := newRegistry(toolsConfig{root: t.TempDir(), sh: shelfFake{pane: "w1p9"}, session: "s1"})
+	got := r.run(context.Background(), "bash", `{"command":"sleep 60","background":true}`)
+	if !strings.Contains(got, "w1p9") {
+		t.Fatalf("background result = %q, want the pane", got)
+	}
+	if !strings.Contains(got, "no output is returned") {
+		t.Fatalf("background result = %q, want it to say the output does not come back", got)
+	}
+}
+
+// TestBackgroundRunNeedsAPane pins the refusal: a host that cannot own a pane
+// runs the command in the foreground or not at all, and says which.
+func TestBackgroundRunNeedsAPane(t *testing.T) {
+	r := testRegistry(t.TempDir())
+	got := r.run(context.Background(), "bash", `{"command":"sleep 60","background":true}`)
+	if !strings.HasPrefix(got, "error:") || !strings.Contains(got, "foreground") {
+		t.Fatalf("background result = %q, want a refusal naming the foreground", got)
+	}
+}
+
+// TestShelfIsNotItsOwnTool pins the merge: one door for a command, so the model
+// cannot run a foreground command through the background one and then read a
+// file for the output.
+func TestShelfIsNotItsOwnTool(t *testing.T) {
+	r := newRegistry(toolsConfig{root: t.TempDir(), sh: shelfFake{pane: "w1p9"}, session: "s1"})
+	for _, name := range r.names() {
+		if name == "shelf" {
+			t.Fatal("shelf is registered as a tool; a background command belongs on bash")
+		}
+	}
+}
+
 // scratchRegistry is a registry with a state root, so its session owns a
 // scratch directory, and the path that directory has.
 func scratchRegistry(t *testing.T) (*registry, string) {

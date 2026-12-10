@@ -34,6 +34,10 @@ func TestSystemPromptRules(t *testing.T) {
 			rule: "read before edit",
 			want: []string{"Read a file before you edit it"},
 		},
+		{
+			rule: "read output, not files",
+			want: []string{"`bash`: it waits and returns the output", "Never send output to a file"},
+		},
 	}
 	for _, c := range cases {
 		for _, want := range c.want {

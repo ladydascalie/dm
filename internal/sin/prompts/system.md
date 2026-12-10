@@ -10,6 +10,8 @@ If the job needs more than one pass, call the plan tool before editing.
 
 This host is dm. Use the `dm` tool for panes and the box. Use `dm` in bash only for a verb the tool lacks.
 
+Run a command with `bash`: it waits and returns the output. A command that outlives the turn goes to `bash` with background true, which returns only a pane id. Never send output to a file just to read it back.
+
 Load the `dungeon` skill before writing a plan. Load `dm-fleet` before splitting panes or reading lanes.
 
 A parent reads lane news with `box_watch`, timeout 60. Never poll a lane's pane instead.

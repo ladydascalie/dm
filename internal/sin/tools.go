@@ -175,8 +175,9 @@ func newRegistry(c toolsConfig) *registry {
 		"new":  strProp("Replacement text."),
 	}, "path", "old", "new"), r.edit)
 
-	r.add("bash", "Run a shell command in the workspace. A shell's own file writes are not guarded by the read record.", object(map[string]any{
-		"command": strProp("Command, run with /bin/sh."),
+	r.add("bash", "Run a shell command. By default it waits and returns the output and exit code, which is the door for any command you need to read. background true starts it in its own pane and returns only the pane id, for work that outlives the turn. A shell's own file writes are not guarded by the read record.", object(map[string]any{
+		"command":    strProp("Command, run with /bin/sh."),
+		"background": map[string]any{"type": "boolean", "description": "Start it in its own pane and return the pane id at once instead of waiting."},
 	}, "command"), r.bash)
 
 	r.addRun()
@@ -200,11 +201,11 @@ func newRegistry(c toolsConfig) *registry {
 		}, "name"), r.loadSkillTool)
 	}
 
+	// A background command needs a runner that can own a pane. The flag on bash
+	// stays declared either way, so a host without one refuses with a sentence
+	// rather than hiding the parameter from a model that just read about it.
 	if sr, ok := sh.(ShelfRunner); ok {
 		r.shelf = sr
-		r.add("shelf", "Start a command in its own shelf run. Returns a pane id.", object(map[string]any{
-			"command": strProp("Command, run with /bin/sh -lc."),
-		}, "command"), r.shelfTool)
 	}
 
 	// The dm door reaches every pane, the layout and the box. A host with no
@@ -456,7 +457,8 @@ func (r *registry) recordFile(path string, content []byte) {
 
 func (r *registry) bash(ctx context.Context, raw json.RawMessage) string {
 	var a struct {
-		Command string `json:"command"`
+		Command    string `json:"command"`
+		Background bool   `json:"background"`
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return "error: " + err.Error()
@@ -467,6 +469,20 @@ func (r *registry) bash(ctx context.Context, raw json.RawMessage) string {
 
 	ctx, cancel := context.WithTimeout(ctx, 300*time.Second)
 	defer cancel()
+
+	// One door for a command, because a second one was misused for anything a
+	// model wanted to run: a background call returns no output, so the model
+	// redirected to a file and read it back.
+	if a.Background {
+		if r.shelf == nil {
+			return "error: this host cannot run a background command; run it in the foreground"
+		}
+		pane, err := r.shelf.Shelf(ctx, a.Command)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		return fmt.Sprintf("started in pane %s (background: no output is returned)", pane)
+	}
 
 	out, code, err := r.sh.Exec(ctx, a.Command)
 	if err != nil {
@@ -546,27 +562,6 @@ func (r *registry) askTool(ctx context.Context, raw json.RawMessage) string {
 		return "error: " + strings.TrimSpace(err.Error())
 	}
 	return answer
-}
-
-func (r *registry) shelfTool(ctx context.Context, raw json.RawMessage) string {
-	var a struct {
-		Command string `json:"command"`
-	}
-	if err := json.Unmarshal(raw, &a); err != nil {
-		return "error: " + err.Error()
-	}
-	if strings.TrimSpace(a.Command) == "" {
-		return "error: command is empty"
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-
-	pane, err := r.shelf.Shelf(ctx, a.Command)
-	if err != nil {
-		return "error: " + err.Error()
-	}
-	return fmt.Sprintf("running in pane %s", pane)
 }
 
 // resolve anchors a path to the workspace and refuses to leave it. An absolute

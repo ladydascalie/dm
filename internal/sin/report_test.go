@@ -123,8 +123,8 @@ func TestReports(t *testing.T) {
 				fmt.Sprintf("%-34s %-9s %s", "skill", "direct", "builtin"),
 				fmt.Sprintf("%-34s %-9s %s", "write", "direct", "builtin"),
 			},
-			// A registry with no host and no shelf runner has neither tool.
-			not: []string{"ask", "shelf"},
+			// A registry with no host has no ask tool and no background command.
+			not: []string{"ask"},
 		},
 		{
 			name: "a set door lists the dm tool by name and origin",
