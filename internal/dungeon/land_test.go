@@ -228,6 +228,7 @@ units:
     accept: test -f a.txt
   - id: C
     minion: w1
+    deps: [A]
     paths: [c.txt]
     goal: Second change.
     accept: test -f c.txt
@@ -288,6 +289,7 @@ units:
     accept: test -f b.txt
   - id: C
     minion: w1
+    deps: [A]
     paths: [c.txt]
     goal: Third change.
     accept: test -f c.txt

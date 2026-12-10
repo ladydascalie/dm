@@ -499,6 +499,10 @@ func TestUnifiedDiffGroupsHunks(t *testing.T) {
 
 // depEditPlan takes deps in both KDL forms. The plan it names is written beside
 // it, so a cross-plan dep resolves.
+//
+// The three units write one worktree, so they hold an order: local-one, then
+// block-unit, then flow-unit. Without it the plan names two unordered writers
+// on w1 and no loader accepts it.
 const depEditPlan = `version 1
 
 encounter "cross"
@@ -521,6 +525,7 @@ unit "block-unit" {
 unit "flow-unit" {
     minion "w1"
     deps "local-one"
+    deps "block-unit"
     paths "b/**"
     goal "Flow deps."
 }
