@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"dm/internal/palette"
 	"dm/internal/sin"
 )
 
@@ -96,8 +97,8 @@ func firstLine(text string) string {
 	return ""
 }
 
-// openResume fills the picker and shows it. quitOnEsc is the startup door,
-// where esc leaves sin rather than returning to the frame.
+// openResume fills the picker and shows it. At the startup door nothing is open
+// yet, so esc leaves sin; under /session it only closes the list.
 func (m *model) openResume(quitOnEsc bool) {
 	m.resume = sessionPicks(m.state, m.session)
 	m.resumeOpen = true
@@ -116,24 +117,38 @@ func (m *model) closeResume() {
 	m.setInput("", 0)
 }
 
-// resumeMatches is the picker's list under the line typed so far: the id or the
-// opening line, case-insensitively, in the newest-first order the root read.
-func (m *model) resumeMatches() []sessionPick {
-	q := strings.ToLower(strings.TrimSpace(string(m.prompt)))
-	if q == "" {
-		return m.resume
-	}
-	out := make([]sessionPick, 0, len(m.resume))
+// resumeOptions is the list as the palette's fuzzy filter takes it: the
+// opening line is the name, the id and its facts are the hint.
+func (m *model) resumeOptions() []palette.Command {
+	out := make([]palette.Command, 0, len(m.resume))
 	for _, p := range m.resume {
-		if strings.Contains(strings.ToLower(p.id), q) || strings.Contains(strings.ToLower(p.line), q) {
-			out = append(out, p)
+		name := p.line
+		if name == "" {
+			name = "(no turn yet)"
 		}
+		out = append(out, palette.Command{Name: name, Hint: resumeHint(p)})
 	}
 	return out
 }
 
+// resumeHint is the facts beside an opening line: the id, the age, the size and
+// whether this is the session already open.
+func resumeHint(p sessionPick) string {
+	meta := p.id + "  " + p.mod.Format("01-02 15:04") + "  " + sizeBytes(int(p.size))
+	if p.current {
+		meta += "  current"
+	}
+	return meta
+}
+
+// resumeMatches is the rows the fuzzy filter keeps, as indexes into m.resume,
+// best match first.
+func (m *model) resumeMatches() []int {
+	return palette.Filter(m.resumeOptions(), string(m.prompt))
+}
+
 // resumeSelOf is the selected row, clamped to the list the filter keeps.
-func (m *model) resumeSelOf(rows []sessionPick) int {
+func (m *model) resumeSelOf(rows []int) int {
 	if len(rows) == 0 {
 		return 0
 	}
@@ -147,16 +162,13 @@ func (m *model) openPicked() {
 	if len(rows) == 0 {
 		return
 	}
-	id := rows[m.resumeSelOf(rows)].id
-	startup := m.resumeQuit
+	id := m.resume[rows[m.resumeSelOf(rows)]].id
 	m.closeResume()
-	if id != m.session {
+	if id != m.session || m.log == nil {
 		m.switchSession(id)
 		return
 	}
-	if startup {
-		m.notice, m.noticeErr = "session "+id, false
-	}
+	m.notice, m.noticeErr = "session "+id, false
 }
 
 // deletePicked removes one log. The open session is not the picker's to delete:
@@ -166,7 +178,7 @@ func (m *model) deletePicked() {
 	if len(rows) == 0 {
 		return
 	}
-	p := rows[m.resumeSelOf(rows)]
+	p := m.resume[rows[m.resumeSelOf(rows)]]
 	if p.current {
 		m.notice, m.noticeErr = "cannot delete the open session", true
 		return

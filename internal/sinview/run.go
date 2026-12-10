@@ -195,20 +195,22 @@ func Run(ctx context.Context, o Options) int {
 	}
 	m.open = open
 
-	log, agent, err := open(id)
-	if err != nil {
-		fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
-		return 1
-	}
-	m.log, m.agent = log, agent
-	m.hist = log.History()
-	// One startup line per tool-surface complaint, before the screen paints.
-	reportToolNotes(o.ErrOut, agent)
+	// --resume is a door before the frame: the picker is the first screen and
+	// no log is opened until the operator chooses, so the list is never painted
+	// over a conversation that was already resumed.
 	if o.Resume {
-		// -r is a door, not a setting: the picker is the first thing the
-		// screen shows, and esc leaves rather than returning to a frame the
-		// operator never asked for.
+		m.session = ""
 		m.openResume(true)
+	} else {
+		log, agent, err := open(id)
+		if err != nil {
+			fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
+			return 1
+		}
+		m.log, m.agent = log, agent
+		m.hist = log.History()
+		// One startup line per tool-surface complaint, before the screen paints.
+		reportToolNotes(o.ErrOut, agent)
 	}
 
 	code := tui.Run(ctx, os.Stdin, o.Out, o.ErrOut, tickRate(o.Interval), &live{m: m, mu: mu})

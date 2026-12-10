@@ -310,15 +310,15 @@ func (m *model) pickerListRows(width int, matches []int, sel int) [][]segment.Se
 
 // resumeRows paints the session picker: one row per log the filter keeps, or
 // one dim row when it keeps none, so the list never collapses while the
-// operator types. A log with no turn yet says so.
-func (m *model) resumeRows(width int, rows []sessionPick) [][]segment.Seg {
+// operator types. rows are indexes into m.resume, best match first.
+func (m *model) resumeRows(width int, rows []int) [][]segment.Seg {
 	if len(rows) == 0 {
 		return [][]segment.Seg{m.pickerNoteRow(width, "no session matches")}
 	}
 	sel := m.resumeSelOf(rows)
 	out := make([][]segment.Seg, 0, len(rows))
-	for i, p := range rows {
-		out = append(out, m.resumeRow(width, p, i == sel))
+	for i, at := range rows {
+		out = append(out, m.resumeRow(width, m.resume[at], i == sel))
 	}
 	return out
 }
@@ -336,10 +336,7 @@ func (m *model) resumeRow(width int, p sessionPick, selected bool) []segment.Seg
 	if line == "" {
 		line = "(no turn yet)"
 	}
-	meta := p.mod.Format("01-02 15:04") + "  " + sizeBytes(int(p.size))
-	if p.current {
-		meta += "  current"
-	}
+	meta := resumeHint(p)
 	room := max(width-pickerInset-cells.Cells(meta)-2, 4)
 	segs := []segment.Seg{
 		{Text: strings.Repeat(" ", pickerInset), BG: bg},
@@ -1163,6 +1160,11 @@ func (m *model) blockRow(width int, text string, fg theme.RGB) []segment.Seg {
 // like the right one otherwise, and its tools are rooted in it.
 func (m *model) headerRow(l layout) []segment.Seg {
 	where := " · " + m.session
+	if m.session == "" {
+		// The startup picker has no session yet; naming it "resume" says what
+		// the screen is waiting for.
+		where = " · resume"
+	}
 	if ws := workspaceLabel(m.workspace); ws != "" {
 		where += " · " + ws
 	}

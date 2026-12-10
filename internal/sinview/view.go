@@ -97,11 +97,11 @@ type model struct {
 
 	// resume is the session picker while it is open, and the row it has
 	// selected. The prompt line is its filter, so typing narrows it with keys
-	// the operator already knows. resumeQuit says esc leaves sin, because the
-	// picker is the startup door.
+	// the operator already knows.
 	resume     []sessionPick
 	resumeOpen bool
 	resumeSel  int
+	// resumeQuit says esc leaves sin, because the picker is the startup door.
 	resumeQuit bool
 
 	// pick is the command picker's selected row, an index into the rows the

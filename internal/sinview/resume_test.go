@@ -1,7 +1,8 @@
 package sinview
 
-// The resume picker: this workspace's logs, the line that opened each, a filter
-// on the prompt line, and the three keys a list needs.
+// The resume picker: this workspace's logs, the line that opened each, a fuzzy
+// filter on the prompt line, and the three keys a list needs. At the startup
+// door it is the first screen, before any log is opened.
 
 import (
 	"os"
@@ -21,6 +22,16 @@ func resumeModel(t *testing.T, dir string) *model {
 	m.state = dir
 	m.openResume(false)
 	return m
+}
+
+// picked ids of the rows the filter keeps, in ranked order.
+func pickedIDs(m *model) []string {
+	rows := m.resumeMatches()
+	out := make([]string, 0, len(rows))
+	for _, at := range rows {
+		out = append(out, m.resume[at].id)
+	}
+	return out
 }
 
 // TestResumeShowsTheOpeningLine proves a row is the conversation, not its file
@@ -57,25 +68,28 @@ func TestResumeShowsTheOpeningLine(t *testing.T) {
 	}
 }
 
-// TestResumeFiltersTheList proves the prompt line narrows the list, on the id
-// or the opening line.
+// TestResumeFiltersTheList proves the prompt line is a fuzzy filter over the
+// opening line and the id, and that an empty line keeps everything.
 func TestResumeFiltersTheList(t *testing.T) {
 	dir := t.TempDir()
 	writeLog(t, dir, "main", userRecord("fix the rail"))
 	writeLog(t, dir, "work", userRecord("review the spec"))
 	m := resumeModel(t, dir)
 
+	if got := pickedIDs(m); len(got) != 2 {
+		t.Fatalf("an empty filter keeps %v, want both", got)
+	}
 	typeLine(m, "rail")
-	if rows := m.resumeMatches(); len(rows) != 1 || rows[0].id != "main" {
-		t.Fatalf("filter rail = %+v, want main", rows)
+	if got := pickedIDs(m); len(got) != 1 || got[0] != "main" {
+		t.Fatalf("filter rail = %v, want main", got)
 	}
 	m.setInput("work", 4)
-	if rows := m.resumeMatches(); len(rows) != 1 || rows[0].id != "work" {
-		t.Fatalf("filter work = %+v, want work", rows)
+	if got := pickedIDs(m); len(got) != 1 || got[0] != "work" {
+		t.Fatalf("filter work = %v, want work", got)
 	}
-	m.setInput("nothing", 7)
-	if rows := m.resumeMatches(); len(rows) != 0 {
-		t.Fatalf("filter nothing = %+v, want none", rows)
+	m.setInput("zzz", 3)
+	if got := pickedIDs(m); len(got) != 0 {
+		t.Fatalf("filter zzz = %v, want none", got)
 	}
 }
 
@@ -114,9 +128,9 @@ func TestResumeEnterOpensTheSession(t *testing.T) {
 	}
 }
 
-// TestResumeEscapeQuitsTheStartupDoor proves -r's esc leaves sin, while the
-// /session picker's esc only closes the list.
-func TestResumeEscapeQuitsTheStartupDoor(t *testing.T) {
+// TestResumeStartupDoorQuits proves -r's esc leaves sin, while the /session
+// picker's esc only closes the list and returns to the frame.
+func TestResumeStartupDoorQuits(t *testing.T) {
 	dir := t.TempDir()
 	writeLog(t, dir, "main", userRecord("one"))
 	m := newModel("main")
@@ -125,7 +139,7 @@ func TestResumeEscapeQuitsTheStartupDoor(t *testing.T) {
 	m.openResume(true)
 	cmds := m.key(tui.Key{Name: "esc"})
 	if len(cmds) != 1 || !cmds[0].Quit {
-		t.Fatalf("-r esc returned %v, want quit", cmds)
+		t.Fatalf("the startup esc returned %v, want quit", cmds)
 	}
 
 	m.openResume(false)

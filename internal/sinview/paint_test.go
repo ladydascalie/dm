@@ -355,6 +355,11 @@ func TestHeaderNamesTheWorkspace(t *testing.T) {
 	if got := plainRow(m.headerRow(l)); strings.Contains(got, "/tmp/elsewhere") {
 		t.Fatalf("header = %q, an empty workspace must not paint one", got)
 	}
+	m.session = ""
+	m.resumeOpen = true
+	if got := plainRow(m.headerRow(l)); !strings.Contains(got, "· resume") {
+		t.Fatalf("header = %q, a picker before the choice must say resume", got)
+	}
 }
 
 // TestPromptRowHoldsTheCursor pins the caret: the prompt row carries a
