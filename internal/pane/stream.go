@@ -101,6 +101,10 @@ func (p *paneProc) publishLocked(b []byte) {
 		// counter notices an excursion that entered and left inside one chunk;
 		// the chunk-boundary mode comparison would miss it.
 		p.anchor, p.anchorSet, p.echo = 0, false, nil
+		// Entering or leaving the alternate screen starts the frame history
+		// empty: what the program showed before the excursion is not what it
+		// shows after it.
+		p.altFrames.reset()
 	}
 	if m != p.mode {
 		p.mode = m
@@ -168,8 +172,10 @@ func (p *paneProc) armFlushLocked() {
 		}
 		p.vt.Flush()
 		// The cluster the parser held is on the grid now, so it belongs in the
-		// record stream: no publish follows it to settle it.
+		// record stream and in the frame history: no publish follows it to
+		// settle either.
 		p.syncRecordsLocked()
+		p.captureFrameLocked()
 	})
 }
 
@@ -238,6 +244,9 @@ func (p *paneProc) pushPics() {
 	}
 	p.vt.Flush()
 	p.syncRecordsLocked()
+	// A program on the alternate screen paints over the grid, so the picture it
+	// settled on is the only history it has.
+	p.captureFrameLocked()
 	snap := p.vt.Snapshot()
 	seq := p.published
 	alt, mouse, paste := modeInfo(p.vt.Grid().Modes())

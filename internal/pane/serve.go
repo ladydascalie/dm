@@ -51,6 +51,8 @@ func (p *paneProc) action(sc *subConn, m wire.Msg) {
 		p.actionResize(m)
 	case "read":
 		p.actionRead(sc, m)
+	case wire.ActionAltFrames:
+		p.actionAltFrames(sc, m)
 	case "screen":
 		p.actionScreen(sc)
 	case "reflow":

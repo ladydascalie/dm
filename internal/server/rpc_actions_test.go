@@ -986,9 +986,8 @@ func TestReadAction(t *testing.T) {
 }
 
 // TestHistoryAction pins the history guards and the win: a non-positive
-// count, an unknown pane, a pane whose ring the server cannot reach and a pane
-// on the alternate screen all fail with the reason, and a real ring answers
-// with rows that fit the count.
+// count, an unknown pane and a pane whose ring the server cannot reach all fail
+// with the reason, and a real ring answers with rows that fit the count.
 func TestHistoryAction(t *testing.T) {
 	t.Parallel()
 	s, cl, conn, a, _ := rpcServer(t, "rpchistory")
@@ -1005,23 +1004,69 @@ func TestHistoryAction(t *testing.T) {
 	wantErr(t, "history", "no pane", rpcCall(t, s, cl, conn,
 		wire.Msg{Type: "req", Action: "history", Target: "w1p9", Count: 10, ID: 3}))
 
-	// A pane on the alternate screen has no scrollback to replay.
+	// A pane on the alternate screen has no line ring to replay: its scrollback
+	// is the pictures its program painted, newest rows in the order shown.
 	s.mu.Lock()
 	s.st.Panes["w1p8"] = &session.PaneState{Cols: 80, Rows: 24}
 	s.mu.Unlock()
 	talkPane(t, s.st, "w1p8", wire.Msg{
-		Type: "replay", Data: []byte("alt screen"),
+		Type: "replay", OK: true, Data: []byte("alt screen"),
+		Res:    json.RawMessage(`{"alt":true}`),
+		Frames: [][]string{{"top 14:03"}, {"top 14:04"}},
+	})
+	alt := rpcCall(t, s, cl, conn,
+		wire.Msg{Type: "req", Action: "history", Target: "w1p8", Count: 10, ID: 4})
+	if !alt.OK {
+		t.Fatalf("history of an alternate-screen pane: %s", alt.Error)
+	}
+	var altRep struct {
+		Lines []string `json:"lines"`
+	}
+	if err := json.Unmarshal(alt.Res, &altRep); err != nil {
+		t.Fatalf("decode alternate-screen history: %v", err)
+	}
+	if len(altRep.Lines) != 2 || altRep.Lines[0] != "top 14:03" || altRep.Lines[1] != "top 14:04" {
+		t.Fatalf("alternate-screen history = %v, want the two pictures in the order shown", altRep.Lines)
+	}
+	// Never more than the count asked for, and the newest rows win the room.
+	alt = rpcCall(t, s, cl, conn,
+		wire.Msg{Type: "req", Action: "history", Target: "w1p8", Count: 1, ID: 5})
+	if !alt.OK {
+		t.Fatalf("history of an alternate-screen pane: %s", alt.Error)
+	}
+	if err := json.Unmarshal(alt.Res, &altRep); err != nil {
+		t.Fatalf("decode alternate-screen history: %v", err)
+	}
+	if len(altRep.Lines) != 1 || altRep.Lines[0] != "top 14:04" {
+		t.Fatalf("a one-row alternate-screen history = %v, want the newest row", altRep.Lines)
+	}
+
+	// A pane whose program painted nothing answers empty, not an error.
+	s.mu.Lock()
+	s.st.Panes["w1p7"] = &session.PaneState{Cols: 80, Rows: 24}
+	s.mu.Unlock()
+	talkPane(t, s.st, "w1p7", wire.Msg{
+		Type: "replay", OK: true, Data: []byte("alt screen"),
 		Res: json.RawMessage(`{"alt":true}`),
 	})
-	wantErr(t, "history", "alternate screen", rpcCall(t, s, cl, conn,
-		wire.Msg{Type: "req", Action: "history", Target: "w1p8", Count: 10, ID: 4}))
+	empty := rpcCall(t, s, cl, conn,
+		wire.Msg{Type: "req", Action: "history", Target: "w1p7", Count: 10, ID: 6})
+	if !empty.OK {
+		t.Fatalf("history of a pane that painted nothing: %s", empty.Error)
+	}
+	if err := json.Unmarshal(empty.Res, &altRep); err != nil {
+		t.Fatalf("decode empty alternate-screen history: %v", err)
+	}
+	if len(altRep.Lines) != 0 {
+		t.Fatalf("history of a pane that painted nothing = %v, want no rows", altRep.Lines)
+	}
 
 	// The live pane replays its ring: the rows come back within the count.
 	s.mu.Lock()
 	s.st.Panes[a].Cols, s.st.Panes[a].Rows = 80, 24
 	s.mu.Unlock()
 	m := rpcCall(t, s, cl, conn,
-		wire.Msg{Type: "req", Action: "history", Target: a, Count: 10, ID: 5})
+		wire.Msg{Type: "req", Action: "history", Target: a, Count: 10, ID: 7})
 	if !m.OK {
 		t.Fatalf("history of a live ring: %s", m.Error)
 	}

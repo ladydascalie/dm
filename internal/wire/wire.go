@@ -173,10 +173,21 @@ type Msg struct {
 	// Offset is the replay request: the byte offset in the pane's stream to
 	// start from. It is a pointer because nil asks for the whole ring while
 	// an explicit 0 is a real offset, the pane's first byte.
-	Offset *int            `json:"offset,omitempty"`
+	Offset *int `json:"offset,omitempty"`
+	// Frames is the alt-frames reply: the pictures a program on the alternate
+	// screen painted, oldest first, each as the rows it showed with trailing
+	// blanks trimmed. A pane keeps at most its own bound of them and answers
+	// empty when the program never painted one, so a reader never has to tell
+	// an empty scrollback from a refusal.
+	Frames [][]string      `json:"frames,omitempty"`
 	St     *Status         `json:"st,omitempty"`
 	Res    json.RawMessage `json:"res,omitempty"`
 }
+
+// ActionAltFrames is the pane request that answers with the pictures a program
+// on the alternate screen painted. A pane daemon outlives the server that dials
+// it, so the name is the contract between them, and both sides read it here.
+const ActionAltFrames = "alt-frames"
 
 // ReplayRange is the slice of a pane's ring a replay reply carries.
 type ReplayRange struct {

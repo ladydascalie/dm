@@ -159,7 +159,9 @@ type paneRead struct {
 }
 
 // paneHistory replays the pane's ring into a tall terminal and returns the
-// rows immediately above the live screen, oldest first.
+// rows immediately above the live screen, oldest first. A pane on the alternate
+// screen has no ring to replay, so its scrollback comes from the pictures its
+// program painted instead.
 func (s *server) paneHistory(id string, n int) ([]string, error) {
 	if n <= 0 {
 		return nil, fmt.Errorf("history needs lines > 0")
@@ -184,7 +186,14 @@ func (s *server) paneHistory(id string, n int) ([]string, error) {
 		return nil, fmt.Errorf("no pane %q", id)
 	}
 	if rp.alt {
-		return nil, fmt.Errorf("pane %q is on the alternate screen", id)
+		// A program on the alternate screen paints over one grid, so the line
+		// ring holds nothing to replay. The pane keeps the last pictures it
+		// painted instead, and those are this pane's scrollback.
+		frames, err := s.paneAltFrames(id)
+		if err != nil {
+			return nil, fmt.Errorf("pane %q keeps no alternate-screen history: %w", id, err)
+		}
+		return altScrollback(frames, n), nil
 	}
 	rows := vt.ReplayRows(rp.data, r.W, r.H, n+r.H)
 	if len(rows) == 0 {
@@ -217,6 +226,50 @@ func (s *server) paneHistory(id string, n int) ([]string, error) {
 		out = append(out, vt.PlainRow(rows[y]))
 	}
 	return out, nil
+}
+
+// altScrollback renders a scrollback read for a pane on the alternate screen
+// from the pictures its program painted, oldest first. The newest rows are taken
+// first, so a short read never reaches back past what the program just showed,
+// and they are laid out in the order they were shown. A frame taller than the
+// room left gives its bottom rows: those sit nearest the picture that followed
+// it. The answer never carries more than n rows, and an empty history answers an
+// empty list rather than a failure.
+func altScrollback(frames [][]string, n int) []string {
+	if n <= 0 {
+		return []string{}
+	}
+	var chunks [][]string
+	room := n
+	for i := len(frames) - 1; i >= 0 && room > 0; i-- {
+		f := frames[i]
+		if len(f) > room {
+			f = f[len(f)-room:]
+		}
+		if len(f) == 0 {
+			continue
+		}
+		chunks = append(chunks, f)
+		room -= len(f)
+	}
+	out := make([]string, 0, n-room)
+	for i := len(chunks) - 1; i >= 0; i-- {
+		out = append(out, chunks[i]...)
+	}
+	return out
+}
+
+// paneAltFrames asks a pane for the pictures it painted on the alternate screen,
+// oldest first. The pane answers empty when its program never painted one.
+func (s *server) paneAltFrames(id string) ([][]string, error) {
+	m, err := paneRequest(s.st, id, wire.Msg{Type: "req", Action: wire.ActionAltFrames})
+	if err != nil {
+		return nil, err
+	}
+	if !m.OK {
+		return nil, fmt.Errorf("%s", m.Error)
+	}
+	return m.Frames, nil
 }
 
 // paneYank asks a pane for the replay rows of its last Enter, up to the prompt
