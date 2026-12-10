@@ -288,6 +288,52 @@ func TestToolBlockWithoutArgsKeepsItsShape(t *testing.T) {
 	}
 }
 
+// TestToolBlockSurfacesTheTint pins the block's own surface: every row of a
+// call, borders included, sits on the green tint, and the ground between turns
+// does not.
+func TestToolBlockSurfacesTheTint(t *testing.T) {
+	tint := blockBG()
+	if tint == th.Palette.RailBG {
+		t.Fatal("the block tint is the rail ground: a call would not read as its own surface")
+	}
+	for y, row := range blockRowsAt(40, "bash", `{"command":"ls"}`, "ok") {
+		for _, seg := range row {
+			if seg.BG != tint {
+				t.Errorf("row %d segment %q is on %+v, want the block tint %+v", y, seg.Text, seg.BG, tint)
+			}
+		}
+	}
+	m := newModel("main")
+	for _, seg := range m.ground(40) {
+		if seg.BG != th.Palette.RailBG {
+			t.Errorf("the ground is on %+v, want the rail ground", seg.BG)
+		}
+	}
+}
+
+// TestSkillReadIsOneLine pins the skill call: the body is instructions, so the
+// block is one line naming what loaded, and the body never enters the turn.
+func TestSkillReadIsOneLine(t *testing.T) {
+	body := "# dungeon\n\n" + strings.Repeat("step\n", 40)
+	rows := blockRowsAt(40, "skill", `{"name":"dungeon"}`, body)
+	if len(rows) != 1 {
+		t.Fatalf("a skill read is %d rows, want one", len(rows))
+	}
+	text := plainRow(rows[0])
+	if !strings.Contains(text, "⊕ skill dungeon") {
+		t.Errorf("the line does not name the skill: %q", text)
+	}
+	if strings.Contains(text, "step") {
+		t.Errorf("the body reached the turn: %q", text)
+	}
+	if got := segment.SegCells(rows[0]); got != 40 {
+		t.Errorf("the line is %d cells, want 40", got)
+	}
+	if rows := blockRowsAt(40, "skill", "{}", body); len(rows) != 1 || strings.TrimSpace(plainRow(rows[0])) != "⊕ skill {}" {
+		t.Errorf("an unnamed skill is %q", plainRow(rows[0]))
+	}
+}
+
 // TestPromptRowHoldsTheCursor pins the caret: the prompt row carries a
 // reverse-video cell at the caret column, and the typed text sits before it.
 func TestPromptRowHoldsTheCursor(t *testing.T) {

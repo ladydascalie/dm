@@ -943,9 +943,16 @@ func (m *model) bandRows(width int, text string, images []string) [][]segment.Se
 // tool's name, the args summary on dim rows inside the box, one padded row per
 // result line, and a closing border. A running call says so; an empty result
 // says so; a long result is capped until ctrl+o lifts the cap.
+//
+// A skill is the exception: its result is instructions, not output, so it is
+// one line naming what loaded. The body is still in the log; a box of it would
+// bury the turn it was meant to serve.
 func (m *model) blockRows(width int, name, args, result string, found bool) [][]segment.Seg {
 	if width < 4 {
 		return nil
+	}
+	if name == "skill" {
+		return m.textRows("⊕ skill "+toolSummary(args), width, th.Palette.RailDim)
 	}
 	out := [][]segment.Seg{m.blockTop(width, name)}
 	for _, line := range summaryBody(toolSummary(args), max(width-4, 1)) {
@@ -1055,8 +1062,8 @@ func sizeBytes(n int) string {
 // run of border to the far corner. Only the name belongs here: the args sit
 // inside the box, so the title never ends against cut text.
 func (m *model) blockTop(width int, name string) []segment.Seg {
-	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
-	nameSeg := segment.Seg{Text: sanitize(name, blockInset), FG: th.States["working"].Colour, BG: th.Palette.RailBG}
+	border := segment.Seg{FG: th.Palette.RailDim, BG: blockBG()}
+	nameSeg := segment.Seg{Text: sanitize(name, blockInset), FG: th.States["working"].Colour, BG: blockBG()}
 	budget := max(width-3, 0)
 	if cells.Cells(nameSeg.Text) > budget {
 		nameSeg.Text = cells.Clip(nameSeg.Text, budget)
@@ -1071,6 +1078,13 @@ func (m *model) blockTop(width int, name string) []segment.Seg {
 	end := border
 	end.Text = fill + th.Glyphs.BorderTopRight
 	return []segment.Seg{top, nameSeg, end}
+}
+
+// blockBG is the surface behind a tool block: the rail ground lifted toward
+// the palette's green, so a call reads as its own surface against an answer.
+// The amount is taste, so it is a constant here rather than a theme key.
+func blockBG() theme.RGB {
+	return mixRGB(th.Palette.RailBG, th.Accents[5], 0.14)
 }
 
 // blockLine is one body row: the vertical borders and the text padded to the
@@ -1088,21 +1102,21 @@ func (m *model) blockDimLine(width int, text string) []segment.Seg {
 // blockRow is one row between the verticals, padded to the inner width.
 func (m *model) blockRow(width int, text string, fg theme.RGB) []segment.Seg {
 	inner := max(width-4, 0)
-	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
+	border := segment.Seg{FG: th.Palette.RailDim, BG: blockBG()}
 	lead := border
 	lead.Text = th.Glyphs.BorderVertical + strings.Repeat(" ", blockInset-1)
 	tail := border
 	tail.Text = " " + th.Glyphs.BorderVertical
 	return []segment.Seg{
 		lead,
-		{Text: padTo(cells.Clip(text, inner), inner), FG: fg, BG: th.Palette.RailBG},
+		{Text: padTo(cells.Clip(text, inner), inner), FG: fg, BG: blockBG()},
 		tail,
 	}
 }
 
 // blockBottom closes the block with the horizontal run the top opened.
 func (m *model) blockBottom(width int) []segment.Seg {
-	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
+	border := segment.Seg{FG: th.Palette.RailDim, BG: blockBG()}
 	lead := border
 	lead.Text = th.Glyphs.BorderBottomLeft + strings.Repeat(th.Glyphs.BorderHorizontal, max(width-2, 0))
 	tail := border
