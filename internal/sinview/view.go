@@ -30,6 +30,12 @@ type chat interface {
 	TurnTyped(ctx context.Context, input, typed string, images []string) error
 }
 
+// promptter is a loop that can read back what every call sends: the preamble,
+// the context files and the skill advertisement as one message.
+type promptter interface {
+	Prompts() sin.Prompts
+}
+
 // folder is a loop that can rewrite its conversation into a summary. It is the
 // operator's door only: nothing calls it but the /fold command.
 type folder interface {
@@ -180,8 +186,11 @@ type model struct {
 	draftPos  int
 
 	// panel is a transient view over the session, such as the timetable or the
-	// session list. Any key dismisses it; it never enters the log.
+	// session list. Any key but a scroll key dismisses it; it never enters the log.
 	panel []string
+	// panelScroll is how many panel rows the operator scrolled up from the
+	// tail. Every command that opens a panel puts it back at the top.
+	panelScroll int
 
 	// log is the transcript's source. agent is the loop a plain line reaches.
 	// open opens another log and its loop, so /new and /session can move.
@@ -229,7 +238,25 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		return []tui.Cmd{{Quit: true}}
 	}
 
-	// The panel is a glance, not a place: the next key puts the session back.
+	// A scroll key moves a long panel instead of dismissing it. The panel is
+	// still a glance: nothing but the viewport changes, and the session stays.
+	if m.panel != nil {
+		switch k.Name {
+		case "pgup":
+			m.panelScrollBy(m.bodyRows())
+			return nil
+		case "pgdown":
+			m.panelScrollBy(-m.bodyRows())
+			return nil
+		case "home":
+			m.panelScrollBy(m.maxOffset())
+			return nil
+		case "end":
+			m.panelScrollBy(-m.maxOffset())
+			return nil
+		}
+	}
+	// The panel is a glance, not a place: any other key puts the session back.
 	if m.panel != nil {
 		m.panel = nil
 		return nil
@@ -409,10 +436,11 @@ func (m *model) bodyRows() int {
 // program the operator already scrolls.
 const wheelRows = 3
 
-// mouse applies one wheel report. The panel is a glance with no scroll of its
-// own, so a notch over it does nothing.
+// mouse applies one wheel report. A notch over a panel scrolls the panel,
+// because a long panel is a document the operator reads with the same wheel.
 func (m *model) mouse(ev tui.Mouse) {
 	if m.panel != nil {
+		m.panelScrollBy(wheelRows * ev.Wheel)
 		return
 	}
 	m.scrollBy(wheelRows * ev.Wheel)
@@ -425,13 +453,29 @@ func (m *model) scrollBy(n int) {
 	m.offset = min(max(0, m.offset+n), m.maxOffset())
 }
 
+// panelBeyond is how many panel rows sit above the viewport: the whole panel,
+// wrapped at this width, less the rows the body shows.
+func (m *model) panelBeyond(l layout) int {
+	n := 0
+	for _, line := range m.panel {
+		n += len(wrapLine(line, l.width))
+	}
+	return max(0, n-l.bodyRows)
+}
+
+// panelScrollBy moves the open panel by n rows. The clamp is the panel's own,
+// so a scroll at either end stops instead of scrolling the session behind it.
+func (m *model) panelScrollBy(n int) {
+	m.panelScroll = min(max(0, m.panelScroll+n), m.maxOffset())
+}
+
 // maxOffset is the furthest the window can scroll from the tail: the rows beyond
 // the body. It reads the same rows the frame does, so the clamp and the footer
 // agree with the paint.
 func (m *model) maxOffset() int {
 	l := m.layoutOf()
 	if m.panel != nil {
-		return 0
+		return m.panelBeyond(l)
 	}
 	rows := len(m.transcript(l.width)) + len(m.liveRows(l.width))
 	return max(0, rows-l.bodyRows)
@@ -656,6 +700,7 @@ type commandEntry struct {
 var commandTable = []commandEntry{
 	{Name: "/new", Hint: "start a session, or open the named one", Arg: true},
 	{Name: "/session", Hint: "switch to a session, or list them", Arg: true},
+	{Name: "/system-prompt", Hint: "show the prompt every call sends"},
 	{Name: "/timeline", Hint: "show the session's timetable"},
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
 }
@@ -710,6 +755,8 @@ func (m *model) command(text string) []tui.Cmd {
 		} else {
 			m.switchSession(arg)
 		}
+	case "/system-prompt":
+		m.showSystemPrompt()
 	case "/timeline":
 		m.showTimeline()
 	case "/fold":
@@ -799,6 +846,33 @@ func (m *model) completePick(entry commandEntry) {
 	m.setInput(line, len([]rune(line)))
 }
 
+// openPanel puts a view over the transcript at its top. A panel longer than the
+// body scrolls from where its title is, so opening one shows its first line.
+func (m *model) openPanel(lines []string) {
+	m.panel = lines
+	m.panelScroll = m.panelBeyond(m.layoutOf())
+}
+
+// showSystemPrompt puts the message every call sends over the transcript. It is
+// the same report `dm sin --prompt` prints, so the command and the flag cannot
+// disagree about what the model reads.
+func (m *model) showSystemPrompt() {
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return
+	}
+	p, ok := m.agent.(promptter)
+	if !ok {
+		m.notice, m.noticeErr = "this session cannot show its prompt", true
+		return
+	}
+	prompts := p.Prompts()
+	var b strings.Builder
+	sin.ReportPrompt(&b, prompts)
+	header := fmt.Sprintf("system prompt  %d chars  pgup/pgdown scroll  any other key closes", len(prompts.System))
+	m.openPanel(append([]string{header}, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...))
+}
+
 // showTimeline puts the timetable over the transcript until the next key.
 func (m *model) showTimeline() {
 	if m.log == nil {
@@ -807,7 +881,8 @@ func (m *model) showTimeline() {
 	}
 	var b strings.Builder
 	sin.BuildStats(m.log.Transcript()).Render(&b, m.session)
-	m.panel = append([]string{"timetable  any key closes"}, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...)
+	header := "timetable  pgup/pgdown scroll  any key closes"
+	m.openPanel(append([]string{header}, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...))
 }
 
 // newSession opens a fresh log under a new id, or the named one if the operator

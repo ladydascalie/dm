@@ -118,6 +118,7 @@ func carried(w io.Writer, label, path string) {
 // files, the skill advertisement and the total, then the two prompts in full.
 func ReportPrompt(w io.Writer, p Prompts) {
 	fmt.Fprintf(w, "preamble  %s  %d chars\n", p.Source, len(p.Base))
+	fmt.Fprintf(w, "cwd       %s\n", p.Cwd)
 	for _, f := range p.Context {
 		fmt.Fprintf(w, "context   %s  %d chars\n", f.Path, len(f.Body))
 	}

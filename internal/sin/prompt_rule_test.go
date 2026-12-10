@@ -20,7 +20,7 @@ func TestSystemPromptRules(t *testing.T) {
 	}{
 		{
 			rule: "check before claiming",
-			want: []string{"Check before claiming", "read the code or run the help"},
+			want: []string{"Check before claiming", "read the code or run the help", "answer anyway and name what you could not verify"},
 		},
 		{
 			rule: "never kill by name pattern",
@@ -28,7 +28,7 @@ func TestSystemPromptRules(t *testing.T) {
 		},
 		{
 			rule: "plan before a second pass",
-			want: []string{"call the plan tool before editing"},
+			want: []string{"call the plan tool before editing", "A one-pass question is answered, not planned"},
 		},
 		{
 			rule: "read before edit",
@@ -40,7 +40,11 @@ func TestSystemPromptRules(t *testing.T) {
 		},
 		{
 			rule: "read output, not files",
-			want: []string{"`bash`, which waits and returns the output", "Never send output to a file"},
+			want: []string{"Never send output to a file", "A background `bash` returns a pane id"},
+		},
+		{
+			rule: "name the file path",
+			want: []string{"Show the file path when you name a file"},
 		},
 	}
 	for _, c := range cases {

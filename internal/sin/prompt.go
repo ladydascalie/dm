@@ -26,6 +26,9 @@ type Prompts struct {
 	System string
 	// Base is the preamble alone, before context and skills.
 	Base string
+	// Cwd is the directory the harness runs in, so a path the model reads or
+	// names resolves against the same tree the tools do.
+	Cwd string
 	// Source names where Base came from.
 	Source string
 	// Context is the AGENTS.md files, outermost first.
@@ -86,12 +89,16 @@ func LoadPrompts(p PromptPaths) Prompts {
 	out := Prompts{
 		Base:    base,
 		Source:  source,
+		Cwd:     p.Root,
 		Context: discoverContext(p.Root, p.Agents),
 		Skills:  hideSkills(discoverSkills(skillDirs(p.Root, home)), p.Hide),
 		Fold:    strings.TrimSpace(foldPromptFile),
 	}
 
 	sections := []string{base}
+	if cwd := cwdPrompt(out.Cwd); cwd != "" {
+		sections = append(sections, cwd)
+	}
 	if c := contextPrompt(out.Context); c != "" {
 		sections = append(sections, c)
 	}
@@ -100,6 +107,15 @@ func LoadPrompts(p PromptPaths) Prompts {
 	}
 	out.System = strings.Join(sections, "\n\n")
 	return out
+}
+
+// cwdPrompt names the directory the tools resolve against. It is one line and
+// it sits right after the preamble, before any path the context files mention.
+func cwdPrompt(cwd string) string {
+	if cwd == "" {
+		return ""
+	}
+	return "Working directory: " + cwd
 }
 
 // Messages puts the system message in front of the log.

@@ -217,27 +217,17 @@ func window(rows [][]segment.Seg, height, width int, offset *int) [][]segment.Se
 // panelRows is a transient view over the body: the title, then the lines,
 // wrapped to the content width.
 func (m *model) panelRows(l layout) [][]segment.Seg {
-	out := make([][]segment.Seg, 0, l.bodyRows)
+	rows := make([][]segment.Seg, 0, l.bodyRows)
 	for _, line := range m.panel {
 		for _, row := range wrapLine(line, l.width) {
-			out = append(out, []segment.Seg{{
+			rows = append(rows, []segment.Seg{{
 				Text: padTo(row, l.width),
 				FG:   th.Palette.RailDim,
 				BG:   th.Palette.RailBG,
 			}})
-			if len(out) >= l.bodyRows {
-				return out
-			}
 		}
 	}
-	for len(out) < l.bodyRows {
-		out = append(out, []segment.Seg{{
-			Text: strings.Repeat(" ", max(l.width, 0)),
-			FG:   th.Palette.RailBG,
-			BG:   th.Palette.RailBG,
-		}})
-	}
-	return out
+	return window(rows, l.bodyRows, l.width, &m.panelScroll)
 }
 
 // The picker's shape: the list sets its names in from the content margin, the

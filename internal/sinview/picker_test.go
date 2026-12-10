@@ -696,11 +696,19 @@ func TestPickerRowsTakeTheContentWidth(t *testing.T) {
 // where the table's widest name plus the gap puts it, and a narrowed query
 // keeps that column rather than following the filtered set's names.
 func TestPickerHintsSitInTheTablesColumn(t *testing.T) {
-	if got, want := pickerNameWidth(), cells.Cells("/timeline"); got != want {
+	// The widest name is read from the table, so adding a command cannot leave a
+	// stale column expectation behind.
+	widest := ""
+	for _, c := range commandTable {
+		if cells.Cells(c.Name) > cells.Cells(widest) {
+			widest = c.Name
+		}
+	}
+	if got, want := pickerNameWidth(), cells.Cells(widest); got != want {
 		t.Fatalf("the name column is %d cells, want the table's widest name %d", got, want)
 	}
 	col := pickerHintCol()
-	if want := pickerInset + cells.Cells("/timeline") + pickerGap; col != want {
+	if want := pickerInset + cells.Cells(widest) + pickerGap; col != want {
 		t.Fatalf("the hint column is %d, want the widest name plus the gap %d", col, want)
 	}
 	m := newModel("main")

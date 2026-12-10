@@ -197,7 +197,7 @@ func newRegistry(c toolsConfig) *registry {
 		"new":  strProp("Replacement text."),
 	}, "path", "old", "new"), r.edit)
 
-	r.add("bash", "Run a shell command. By default it waits and returns the output and exit code, which is the door for any command you need to read. background true starts it in its own pane and returns only the pane id, for work that outlives the turn. A shell's own file writes are not guarded by the read record.", object(map[string]any{
+	r.add("bash", "Run a shell command. By default it waits and returns the output and exit code, which is the door for any command you need to read. background true starts it in its own pane and returns only the pane id, for work that outlives the turn; close that pane with the dm tool when it is done. A shell's own file writes are not guarded by the read record.", object(map[string]any{
 		"command":    strProp("Command, run with /bin/sh."),
 		"background": map[string]any{"type": "boolean", "description": "Start it in its own pane and return the pane id at once instead of waiting."},
 	}, "command"), r.bash)
