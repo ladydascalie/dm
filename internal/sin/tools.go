@@ -70,6 +70,9 @@ type registry struct {
 	// mcpFailed names every server that did not connect, so a search can say
 	// which server it could not offer.
 	mcpFailed []string
+	// poolNote is the once-per-session note a pool that could not serve earns:
+	// the operator reads one line, not one per server or per call.
+	poolNote sync.Once
 	// loaded is every tool a search declared early. A loaded tool is
 	// declared like a direct one for the rest of the session.
 	loaded map[string]bool

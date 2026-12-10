@@ -58,6 +58,7 @@ func TestSessionPaths(t *testing.T) {
 		SessionDir("s"):    "/st/sessions/s",
 		ServerSock("s"):    "/st/sessions/s/server.sock",
 		PaneSock("s", "7"): "/st/sessions/s/panes/7.sock",
+		MCPSock("s"):       "/st/sessions/s/mcp.sock",
 		StatePath("s"):     "/st/sessions/s/state.json",
 	}
 	for got, exp := range want {
@@ -88,6 +89,7 @@ func TestSessionPathsAt(t *testing.T) {
 				SessionDirAt("/st", "s"):    "/st/sessions/s",
 				ServerSockAt("/st", "s"):    "/st/sessions/s/server.sock",
 				PaneSockAt("/st", "s", "7"): "/st/sessions/s/panes/7.sock",
+				MCPSockAt("/st", "s"):       "/st/sessions/s/mcp.sock",
 				StatePathAt("/st", "s"):     "/st/sessions/s/state.json",
 			},
 		},
@@ -97,6 +99,7 @@ func TestSessionPathsAt(t *testing.T) {
 				SessionDirAt("/other/root", "session-one"):         "/other/root/sessions/session-one",
 				ServerSockAt("/other/root", "session-one"):         "/other/root/sessions/session-one/server.sock",
 				PaneSockAt("/other/root", "session-one", "pane-1"): "/other/root/sessions/session-one/panes/pane-1.sock",
+				MCPSockAt("/other/root", "session-one"):            "/other/root/sessions/session-one/mcp.sock",
 				StatePathAt("/other/root", "session-one"):          "/other/root/sessions/session-one/state.json",
 			},
 		},

@@ -38,9 +38,14 @@ func parseVerb(t *testing.T, verb string) *cmdFlags {
 	t.Helper()
 	name := verb
 	args := []string{}
-	if sub, ok := strings.CutPrefix(verb, "msg "); ok {
-		name = "msg"
+	for _, grouped := range []string{"msg ", "secret ", "plugin ", "ask ", "form ", "dev ", "mcp "} {
+		sub, ok := strings.CutPrefix(verb, grouped)
+		if !ok {
+			continue
+		}
+		name = strings.TrimSuffix(grouped, " ")
 		args = append(args, sub)
+		break
 	}
 	c := newFlagsAt(t.TempDir(), name)
 	if err := c.parse(args); err != nil {
@@ -206,6 +211,7 @@ func TestEveryVerbReadsOnlyDeclaredFlags(t *testing.T) {
 		"cli.go", "cli_verbs.go", "cli_verbs_io.go",
 		"cli_secret.go", "cli_box.go", "cli_ask.go", "cli_form.go",
 		"cli_dev.go", "cli_reset.go", "cli_list.go", "cli_wait.go", "cli_sin.go",
+		"cli_mcp.go",
 	} {
 		f, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {
@@ -313,7 +319,7 @@ func TestEveryVerbReadsOnlyDeclaredFlags(t *testing.T) {
 	// dispatches on args, so its rows are the union of its subverbs.
 	declaredOf := func(verb string) map[string]bool {
 		out := map[string]bool{}
-		grouped := verb == "msg" || verb == "secret" || verb == "plugin" || verb == "ask" || verb == "dev" || verb == "plan"
+		grouped := verb == "msg" || verb == "secret" || verb == "plugin" || verb == "ask" || verb == "dev" || verb == "plan" || verb == "mcp"
 		for _, v := range clidoc.Verbs() {
 			if grouped && !strings.HasPrefix(v, verb+" ") {
 				continue
@@ -436,13 +442,13 @@ func TestEveryVerbReadsOnlyDeclaredFlags(t *testing.T) {
 			t.Errorf("verb %q routes to %s, which is not a run function", label, handler)
 			continue
 		}
-		if verb == "msg" || verb == "secret" || verb == "plugin" || verb == "ask" || verb == "form" || verb == "dev" || verb == "plan" {
+		if verb == "msg" || verb == "secret" || verb == "plugin" || verb == "ask" || verb == "form" || verb == "dev" || verb == "plan" || verb == "mcp" {
 			// The grouped verb dispatches on args[0], so each subverb is
 			// checked against its own row, and the handler itself against the
 			// union. The plan handler hands argv to internal/dungeon, which
 			// parses the flags, so its body reads no cmdFlags field at all.
 			reads := map[string]bool{}
-			walk(fn.Body, reads, map[string]bool{handler: true, "runBox": true, "runSecret": true, "runPlugin": true, "runAsk": true, "runForm": true, "devVerb": true})
+			walk(fn.Body, reads, map[string]bool{handler: true, "runBox": true, "runSecret": true, "runPlugin": true, "runAsk": true, "runForm": true, "devVerb": true, "mcpVerb": true})
 			for name := range reads {
 				if !declaredOf(verb)[name] {
 					t.Errorf("dm %s reads %q, which no %s row declares", verb, name, verb)
@@ -463,6 +469,8 @@ func TestEveryVerbReadsOnlyDeclaredFlags(t *testing.T) {
 				// internal/dungeon routes the verbs, so the cli carries
 				// no switch here to check against the rows.
 				found++
+			case "mcp":
+				found += dispatch(readers["mcpVerb"], "mcp ")
 			default:
 				found += dispatch(readers["runPlugin"], "plugin ")
 			}

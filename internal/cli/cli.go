@@ -128,7 +128,7 @@ func (c *cmdFlags) parse(args []string) error {
 	ordered := reorder(args)
 	_, pos, dangling := split(args)
 	verb := c.fs.Name()
-	if verb == "msg" || verb == "secret" || verb == "plugin" || verb == "ask" || verb == "form" || verb == "dev" {
+	if verb == "msg" || verb == "secret" || verb == "plugin" || verb == "ask" || verb == "form" || verb == "dev" || verb == "mcp" {
 		// The subverb of a grouped verb is the first positional, read
 		// from the original argv order: reorder has moved a dangling
 		// value-taking flag in front of it, and reading the reordered
@@ -190,6 +190,10 @@ func (c *cmdFlags) parse(args []string) error {
 		}
 		if verb == "form" {
 			fmt.Fprint(out, clidoc.FormSubcommands())
+			return
+		}
+		if verb == "mcp" {
+			fmt.Fprint(out, clidoc.MCPSubcommands())
 			return
 		}
 		fmt.Fprint(out, clidoc.VerbHelp(verb))
@@ -687,6 +691,8 @@ func Run(argv []string) error {
 		return runDevVerb(root, argv[1:])
 	case "sin":
 		return runSinVerb(root, argv[1:])
+	case "mcp":
+		return runMCPVerb(root, argv[1:])
 	case "list":
 		return runListVerb(root, argv[0], argv[1:])
 	case "secret":

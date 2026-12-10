@@ -1,5 +1,7 @@
 package clidoc
 
+import "strings"
+
 var observeCommands = []cliCommand{
 	// Observe: read a pane or the tree without touching it.
 	{
@@ -108,6 +110,55 @@ var observeCommands = []cliCommand{
 		group:   groupObserve,
 	},
 
+	{
+		name:    "mcp",
+		args:    "<serve|ensure|status|stop> [-s name]",
+		summary: "run the session's MCP pool: serve it, ensure it, report it, stop it",
+		example: `dm mcp ensure`,
+		group:   groupObserve,
+	},
+	{
+		name:    "mcp serve",
+		args:    "[-s name]",
+		summary: "run the pool host in the foreground, so a pane can carry it",
+		flags: []cliFlag{
+			{"s", "name", "session name"},
+		},
+		example: `dm mcp serve -s main`,
+		group:   groupObserve,
+	},
+	{
+		name:    "mcp ensure",
+		args:    "[-s name]",
+		summary: "start the pool host detached unless it already answers, then print its socket",
+		flags: []cliFlag{
+			{"s", "name", "session name"},
+		},
+		example: `dm mcp ensure`,
+		group:   groupObserve,
+	},
+	{
+		name:    "mcp status",
+		args:    "[-s name] [--json]",
+		summary: "print the socket and each server's tool count, read from the host",
+		flags: []cliFlag{
+			{"s", "name", "session name"},
+			{"json", "", "print JSON"},
+		},
+		example: `dm mcp status`,
+		group:   groupObserve,
+	},
+	{
+		name:    "mcp stop",
+		args:    "[-s name]",
+		summary: "signal the pool host and remove its socket, or say there was nothing to stop",
+		flags: []cliFlag{
+			{"s", "name", "session name"},
+		},
+		example: `dm mcp stop`,
+		group:   groupObserve,
+	},
+
 	// The box, under dm msg.
 	{
 		name:    "msg post",
@@ -209,4 +260,19 @@ var observeCommands = []cliCommand{
 		flags:   []cliFlag{{"s", "name", "session name"}},
 		group:   groupBox,
 	},
+}
+
+// MCPSubcommands is the bare mcp verb's help: one row per subverb.
+func MCPSubcommands() string {
+	var b strings.Builder
+	b.WriteString("dm mcp\n")
+	var rows []usageRow
+	for _, c := range cliCommands {
+		if strings.HasPrefix(c.name, "mcp ") {
+			rows = append(rows, usageRow{c.line(), c.summary})
+		}
+	}
+	writeRows(&b, rows)
+	b.WriteString("\n  run dm help for every command, or dm mcp <verb> -h for one verb.\n")
+	return b.String()
 }

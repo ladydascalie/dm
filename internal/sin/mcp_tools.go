@@ -92,32 +92,9 @@ func (r *registry) connectMCP(m MCPConfig) {
 		wg.Add(1)
 		go func(i int, server MCPServer) {
 			defer wg.Done()
-			// The builder's context outlives the connect, because a stdio
-			// connection closes when its context does. The handshake and the
-			// listing share one 10s budget, so a slow server delays only its
-			// own tools.
-			start := time.Now()
 			server.ConnectTimeout = mcpConnectTimeout
-			client, err := dialMCPForTools(r.mcpCtx, server)
-			if err != nil {
-				results[i] = result{err: err}
-				return
-			}
-			remaining := mcpConnectTimeout - time.Since(start)
-			if remaining <= 0 {
-				_ = client.Close()
-				results[i] = result{err: fmt.Errorf("mcp: server %q: connect took over %s", server.Name, mcpConnectTimeout)}
-				return
-			}
-			ctx, cancel := context.WithTimeout(r.mcpCtx, remaining)
-			defer cancel()
-			tools, err := client.ListTools(ctx)
-			if err != nil {
-				_ = client.Close()
-				results[i] = result{err: err}
-				return
-			}
-			results[i] = result{client: client, tools: tools}
+			client, tools, err := r.connectServer(server)
+			results[i] = result{client: client, tools: tools, err: err}
 		}(i, s)
 	}
 	wg.Wait()
@@ -136,8 +113,106 @@ func (r *registry) connectMCP(m MCPConfig) {
 	}
 }
 
-// dialMCPForTools picks the transport the definition names.
+// connectServer dials one server and lists its tools under one connect budget.
+// The builder's context outlives the connect, because a stdio connection closes
+// when its context does. A pool connection that fails is replaced by a local
+// dial under a fresh budget and noted once, because a pool that died must not
+// cost the session its tools.
+func (r *registry) connectServer(server MCPServer) (MCPClient, []MCPTool, error) {
+	start := time.Now()
+	client, err := dialMCPForTools(r.mcpCtx, server)
+	if err != nil {
+		return nil, nil, err
+	}
+	tools, err := mcpListTools(r.mcpCtx, server, client, start)
+	if err == nil {
+		return client, tools, nil
+	}
+	local, ok := r.poolFallback(r.mcpCtx, server.Name, client, err)
+	if !ok {
+		_ = client.Close()
+		return nil, nil, err
+	}
+	tools, err = mcpListTools(r.mcpCtx, server, local, time.Now())
+	if err != nil {
+		_ = local.Close()
+		return nil, nil, err
+	}
+	return local, tools, nil
+}
+
+// mcpListTools lists one server's tools under what is left of the connect
+// budget, so a slow server delays only its own tools.
+func mcpListTools(ctx context.Context, s MCPServer, client MCPClient, start time.Time) ([]MCPTool, error) {
+	remaining := mcpConnectTimeout - time.Since(start)
+	if remaining <= 0 {
+		return nil, fmt.Errorf("mcp: server %q: connect took over %s", s.Name, mcpConnectTimeout)
+	}
+	ctx, cancel := context.WithTimeout(ctx, remaining)
+	defer cancel()
+	return client.ListTools(ctx)
+}
+
+// poolCallFallback replaces a pool connection that broke under one call with a
+// local dial. A host error reply on a healthy connection is not a fallback: the
+// error is the call's result, and the pool stays in use.
+func (r *registry) poolCallFallback(ctx context.Context, server string, client MCPClient, cause error) (MCPClient, bool) {
+	pc, ok := client.(*mcpPoolClient)
+	if !ok || !pc.unusable() {
+		return nil, false
+	}
+	// A cancelled turn has nobody left to answer, so no second server is
+	// started for it.
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	return r.poolFallback(ctx, server, client, cause)
+}
+
+// poolFallback is what a pool that could not serve costs: one note for the
+// session, and a local connection to the same server. It reports the local
+// client when the failed one was the pool's and the file still defines the
+// server. The build path calls it for any failure, because a pool that will not
+// list a server's tools cannot serve that server; the call path calls it only
+// through poolCallFallback.
+func (r *registry) poolFallback(ctx context.Context, name string, client MCPClient, cause error) (MCPClient, bool) {
+	if _, ok := client.(*mcpPoolClient); !ok {
+		return nil, false
+	}
+	_ = client.Close()
+	if r.mcpDef == nil {
+		return nil, false
+	}
+	s, ok := findMCPServer(r.mcpDef.Servers, name)
+	if !ok || !s.Enabled {
+		return nil, false
+	}
+	r.poolNote.Do(func() {
+		r.notes = append(r.notes, "mcp: pool: "+cause.Error()+"; using a local dial")
+	})
+	local, err := dialMCPLocal(ctx, s)
+	if err != nil {
+		return nil, false
+	}
+	return local, true
+}
+
+// dialMCPForTools tries the session's pool first, and falls back to the
+// transport the definition names. No pool, a refused connect or a pool that
+// does not answer is the local dial's cue, never an error to show.
 func dialMCPForTools(ctx context.Context, s MCPServer) (MCPClient, error) {
+	client, err := openMCPPoolClient(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	if client != nil {
+		return client, nil
+	}
+	return dialMCPLocal(ctx, s)
+}
+
+// dialMCPLocal picks the transport the definition names.
+func dialMCPLocal(ctx context.Context, s MCPServer) (MCPClient, error) {
 	switch s.Transport() {
 	case "stdio":
 		return DialMCPStdio(ctx, s)
@@ -206,6 +281,16 @@ func (r *registry) callMCP(ctx context.Context, server, tool string, args json.R
 		args = json.RawMessage("{}")
 	}
 	res, err := client.CallTool(ctx, tool, args)
+	if err != nil {
+		// A pool connection that died costs one fallback, not the session's
+		// tools. A pool that answered an error keeps the call: its answer is the
+		// model's tool result, and dialing a second server for a timed-out or
+		// refused tool is the duplication the pool exists to remove.
+		if local, ok := r.poolCallFallback(ctx, server, client, err); ok {
+			r.mcpClients[server] = local
+			res, err = local.CallTool(ctx, tool, args)
+		}
+	}
 	if err != nil {
 		return fmt.Sprintf("error: mcp %s %s: %v", server, tool, err)
 	}

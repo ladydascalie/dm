@@ -54,6 +54,11 @@ A command is the first word after `dm`. With no command, `dm` attaches to a sess
 | `dm read` | `<pane> [--lines N]` | print a pane's screen | `dm read w1p1 --lines 20` |
 | `dm read <pane> --scrollback N` | `-` | print N rows above the screen | `dm read w1p1 --scrollback 200` |
 | `dm yank` | `<pane> [--lines N]` | print a pane's output since the last Enter | `dm yank w1p1` |
+| `dm mcp` | `<serve\|ensure\|status\|stop> [-s name]` | run the session's MCP pool: serve it, ensure it, report it, stop it | `dm mcp ensure` |
+| `dm mcp serve` | `[-s name]` | run the pool host in the foreground, so a pane can carry it | `dm mcp serve -s main` |
+| `dm mcp ensure` | `[-s name]` | start the pool host detached unless it already answers, then print its socket | `dm mcp ensure` |
+| `dm mcp status` | `[-s name] [--json]` | print the socket and each server's tool count, read from the host | `dm mcp status` |
+| `dm mcp stop` | `[-s name]` | signal the pool host and remove its socket, or say there was nothing to stop | `dm mcp stop` |
 | `dm msg post` | `--state S [--key K] [--msg T] [--body T \| --body-file P]` | post one entry to the box | `dm msg post --key build --state done --msg 'all green'` |
 | `dm msg list` | `[--key K \| --prefix P] [--after SEQ] [--limit N] [--json]` | print the box newest first | `dm msg list --key build --limit 20` |
 | `dm msg show` | `--key K [--seq N \| --from PANE]` | print one entry's body, or its summary line | `dm msg show --key build --seq 12` |
