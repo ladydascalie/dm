@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -95,6 +94,15 @@ type model struct {
 	// prompt is the line being typed; caret is an index into it.
 	prompt []rune
 	caret  int
+
+	// resume is the session picker while it is open, and the row it has
+	// selected. The prompt line is its filter, so typing narrows it with keys
+	// the operator already knows. resumeQuit says esc leaves sin, because the
+	// picker is the startup door.
+	resume     []sessionPick
+	resumeOpen bool
+	resumeSel  int
+	resumeQuit bool
 
 	// pick is the command picker's selected row, an index into the rows the
 	// filter keeps. pickQuery is the query it was chosen for, so a changed
@@ -216,11 +224,42 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		return nil
 	}
 
+	// The resume picker owns the keys a list needs; everything else edits the
+	// line, which is its filter.
+	if m.resumeOpen {
+		rows := m.resumeMatches()
+		sel := m.resumeSelOf(rows)
+		switch k.Name {
+		case "up":
+			if sel > 0 {
+				m.resumeSel = sel - 1
+			}
+			return nil
+		case "down":
+			if sel < len(rows)-1 {
+				m.resumeSel = sel + 1
+			}
+			return nil
+		case "enter":
+			m.openPicked()
+			return nil
+		case "esc":
+			if m.resumeQuit {
+				return []tui.Cmd{{Quit: true}}
+			}
+			m.closeResume()
+			return nil
+		case "ctrl+d":
+			m.deletePicked()
+			return nil
+		}
+	}
+
 	// The picker is open while the line is a command being typed. It owns the
 	// three keys a list needs; everything else is the prompt's, so typing, the
 	// backspace that closes it and the esc that clears the line all behave as
 	// they do without it.
-	if m.pickerOpen() {
+	if !m.resumeOpen && m.pickerOpen() {
 		rows := m.settlePick()
 		switch k.Name {
 		case "up":
@@ -655,7 +694,7 @@ func (m *model) command(text string) []tui.Cmd {
 		m.newSession(arg)
 	case "/session":
 		if arg == "" {
-			m.showSessions()
+			m.openResume(false)
 		} else {
 			m.switchSession(arg)
 		}
@@ -790,55 +829,6 @@ func (m *model) switchSession(id string) {
 // validSessionID keeps a session a file name under the state directory.
 func validSessionID(id string) bool {
 	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, "/\\")
-}
-
-// showSessions lists the state directory's logs, newest first, with the current
-// one marked.
-func (m *model) showSessions() {
-	rows := sessionChoices(m.state, m.session)
-	if len(rows) == 0 {
-		m.notice, m.noticeErr = "no sessions yet", true
-		return
-	}
-	m.panel = append([]string{"sessions  any key closes"}, rows...)
-}
-
-// sessionChoices names one row per log: the id, the age of its file, and
-// whether it is the one on screen.
-func sessionChoices(state, current string) []string {
-	entries, err := os.ReadDir(state)
-	if err != nil {
-		return nil
-	}
-	type choice struct {
-		id      string
-		mod     time.Time
-		current bool
-	}
-	var picks []choice
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		id := strings.TrimSuffix(e.Name(), ".jsonl")
-		picks = append(picks, choice{id: id, mod: info.ModTime(), current: id == current})
-	}
-	// Newest first by the file's time, never by the rendered row: the display
-	// drops the year, and two years of logs would sort as one.
-	sort.Slice(picks, func(i, j int) bool { return picks[i].mod.After(picks[j].mod) })
-	rows := make([]string, 0, len(picks))
-	for _, p := range picks {
-		row := p.id + "  " + p.mod.Format("01-02 15:04")
-		if p.current {
-			row += "  current"
-		}
-		rows = append(rows, row)
-	}
-	return rows
 }
 
 // remember appends a sent line, newest last, and puts the field back in draft

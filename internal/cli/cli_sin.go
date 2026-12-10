@@ -32,6 +32,7 @@ func runSinVerb(root string, args []string) error {
 	code := sinview.Run(context.Background(), sinview.Options{
 		Once:    c.once,
 		Session: c.session,
+		Resume:  c.resume,
 		// The flag sets this run's allowance; zero leaves the config to decide.
 		Rounds: c.rounds,
 		// An answer streams in between ticks, so the tick is short while a turn

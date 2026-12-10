@@ -333,8 +333,9 @@ func TestRunRefusesAPathLikeSession(t *testing.T) {
 	}
 }
 
-// TestSessionCommandListsSessions pins the no-argument form: it lists the logs
-// in the state directory and names the current one.
+// TestSessionCommandListsSessions pins the no-argument form: it opens the
+// resume picker on this workspace's logs, names the current one, and shows the
+// line that opened each.
 func TestSessionCommandListsSessions(t *testing.T) {
 	dir := t.TempDir()
 	writeLog(t, dir, "main", userRecord("one"))
@@ -343,14 +344,24 @@ func TestSessionCommandListsSessions(t *testing.T) {
 	m.state = dir
 	typeLine(m, "/session")
 	m.key(tui.Key{Name: "enter"})
-	if len(m.panel) == 0 {
-		t.Fatal("/session listed nothing")
+	if !m.resumeOpen {
+		t.Fatal("/session opened no picker")
 	}
-	list := strings.Join(m.panel, "\n")
-	for _, want := range []string{"main", "work", "current"} {
-		if !strings.Contains(list, want) {
-			t.Errorf("the session list is missing %q:\n%s", want, list)
+	if len(m.resume) != 2 {
+		t.Fatalf("the picker holds %d rows, want 2", len(m.resume))
+	}
+	seen := map[string]bool{}
+	for _, p := range m.resume {
+		seen[p.id] = true
+		if p.line == "" {
+			t.Errorf("session %q shows no opening line", p.id)
 		}
+		if p.id == "main" && !p.current {
+			t.Errorf("the current log is not marked: %+v", p)
+		}
+	}
+	if !seen["main"] || !seen["work"] {
+		t.Fatalf("the picker lists %v, want both logs", seen)
 	}
 }
 
@@ -492,15 +503,15 @@ func TestSessionListSortsByModTime(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(dir, "newer.jsonl"), newer, newer); err != nil {
 		t.Fatal(err)
 	}
-	rows := sessionChoices(dir, "older")
-	if len(rows) != 2 {
-		t.Fatalf("the list holds %d rows, want 2", len(rows))
+	picks := sessionPicks(dir, "older")
+	if len(picks) != 2 {
+		t.Fatalf("the list holds %d rows, want 2", len(picks))
 	}
-	if !strings.HasPrefix(rows[0], "newer") {
-		t.Fatalf("the list starts with %q, want the newer file", rows[0])
+	if picks[0].id != "newer" {
+		t.Fatalf("the list starts with %q, want the newer file", picks[0].id)
 	}
-	if !strings.Contains(rows[1], "current") {
-		t.Fatalf("the current log is not marked: %q", rows[1])
+	if !picks[1].current {
+		t.Fatalf("the current log is not marked: %+v", picks[1])
 	}
 }
 

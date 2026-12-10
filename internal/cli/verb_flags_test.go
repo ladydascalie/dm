@@ -134,6 +134,7 @@ var flagDefaults = map[string]string{
 	"interval": "1s", "once": "false", "no-wait": "false", "task": "", "group": "",
 	"p": "", "prompt": "false", "stats": "false", "config": "false",
 	"tools": "false", "skills": "false", "mcp": "false", "mcp-call": "false", "rounds": "",
+	"resume": "false",
 }
 
 // TestFlagDefaultsSurvivePerVerbRegistration proves the per-verb sets keep
@@ -179,7 +180,7 @@ var fieldFlag = map[string]string{
 	"check":      "check", "print": "print", "uninstall": "uninstall",
 	"live": "live", "stale": "stale",
 	"interval": "interval", "once": "once", "noWait": "no-wait",
-	"oneShot": "p", "rounds": "rounds", "promptReport": "prompt", "statsPrint": "stats",
+	"oneShot": "p", "resume": "resume", "rounds": "rounds", "promptReport": "prompt", "statsPrint": "stats",
 	"configPrint": "config", "toolsPrint": "tools", "skillsPrint": "skills", "mcpPrint": "mcp", "mcpCall": "mcp-call",
 }
 

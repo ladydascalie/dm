@@ -154,6 +154,8 @@ func (m *model) body(l layout) [][]segment.Seg {
 	switch {
 	case m.panel != nil:
 		rows = m.panelRows(l)
+	case m.resumeOpen:
+		rows = m.pickerBody(l)
 	case m.pickerOpen():
 		rows = m.pickerBody(l)
 	default:
@@ -257,9 +259,18 @@ func (m *model) pickerBody(l layout) [][]segment.Seg {
 	if l.bodyRows <= 0 {
 		return nil
 	}
-	matches := m.pickerMatches()
-	sel := m.pickerSel(matches)
-	block := m.pickerBlock(l.width, l.bodyRows, m.pickerListRows(l.width, matches, sel), sel)
+	var list [][]segment.Seg
+	var sel int
+	if m.resumeOpen {
+		rows := m.resumeMatches()
+		sel = m.resumeSelOf(rows)
+		list = m.resumeRows(l.width, rows)
+	} else {
+		matches := m.pickerMatches()
+		sel = m.pickerSel(matches)
+		list = m.pickerListRows(l.width, matches, sel)
+	}
+	block := m.pickerBlock(l.width, l.bodyRows, list, sel)
 	if above := l.bodyRows - len(block); above > 0 {
 		conv := append([][]segment.Seg{}, m.transcript(l.width)...)
 		conv = append(conv, m.liveRows(l.width)...)
@@ -295,6 +306,50 @@ func (m *model) pickerListRows(width int, matches []int, sel int) [][]segment.Se
 		out = append(out, m.pickerRow(width, commandTable[at], i == sel))
 	}
 	return out
+}
+
+// resumeRows paints the session picker: one row per log the filter keeps, or
+// one dim row when it keeps none, so the list never collapses while the
+// operator types. A log with no turn yet says so.
+func (m *model) resumeRows(width int, rows []sessionPick) [][]segment.Seg {
+	if len(rows) == 0 {
+		return [][]segment.Seg{m.pickerNoteRow(width, "no session matches")}
+	}
+	sel := m.resumeSelOf(rows)
+	out := make([][]segment.Seg, 0, len(rows))
+	for i, p := range rows {
+		out = append(out, m.resumeRow(width, p, i == sel))
+	}
+	return out
+}
+
+// resumeRow is one session: the line that opened it, then the age and size that
+// settle two similar openings, on the focus ground when selected.
+func (m *model) resumeRow(width int, p sessionPick, selected bool) []segment.Seg {
+	bg := th.Palette.RailBG
+	fg := th.Palette.RailText
+	if selected {
+		bg = th.Palette.RailFocusBG
+		fg = th.Palette.BarAccent
+	}
+	line := p.line
+	if line == "" {
+		line = "(no turn yet)"
+	}
+	meta := p.mod.Format("01-02 15:04") + "  " + sizeBytes(int(p.size))
+	if p.current {
+		meta += "  current"
+	}
+	room := max(width-pickerInset-cells.Cells(meta)-2, 4)
+	segs := []segment.Seg{
+		{Text: strings.Repeat(" ", pickerInset), BG: bg},
+		{Text: padTo(cells.Clip(line, room), room), FG: fg, BG: bg},
+		{Text: "  " + meta, FG: th.Palette.RailDim, BG: bg},
+	}
+	if pad := width - segment.SegCells(segs); pad > 0 {
+		segs = append(segs, segment.Seg{Text: strings.Repeat(" ", pad), BG: bg})
+	}
+	return segs
 }
 
 // pickerBlock fits the list and its air into the body's rows. The air comes off
@@ -1366,30 +1421,41 @@ func (m *model) footerRow(l layout) []segment.Seg {
 	// The bar sheds whole hints from the tail, so the order is also the drop
 	// order: the keys a common width must hold come first, and the ones a wide
 	// bar has room for follow.
-	hints := []hintbar.Hint{
-		{Keys: []string{"enter"}, Label: "send"},
-		{Keys: []string{"esc"}, Label: "cancel"},
-		{Keys: []string{"ctrl+c"}, Label: "quit"},
+	var hints []hintbar.Hint
+	if m.resumeOpen {
+		// The picker owns the bar: the frame's keys are not live behind it,
+		// and a slash is filter text, not a command.
+		hints = []hintbar.Hint{
+			{Keys: []string{"enter"}, Label: "open"},
+			{Keys: []string{"ctrl+d"}, Label: "delete"},
+			{Keys: []string{"esc"}, Label: "quit"},
+		}
+	} else {
+		hints = []hintbar.Hint{
+			{Keys: []string{"enter"}, Label: "send"},
+			{Keys: []string{"esc"}, Label: "cancel"},
+			{Keys: []string{"ctrl+c"}, Label: "quit"},
+		}
+		// The four scroll keys are one hint: at a common width the bar fits
+		// the whole set together or drops it, and a bar that showed pagination
+		// but not the ends would teach half the movement. An empty session has
+		// no rows to move through, so the hint arrives with the conversation.
+		if m.conversation() {
+			hints = append(hints, hintbar.Hint{Keys: []string{"pgup", "pgdown", "home", "end"}, Label: "scroll"})
+		}
+		// The picker has no key to press: the slash opens it as it is typed.
+		// The hint names it on an empty line, where a slash starts a command,
+		// and not in the middle of a word.
+		if len(m.prompt) == 0 {
+			hints = append(hints, hintbar.Hint{Keys: []string{"/"}, Label: "commands"})
+		}
+		hints = append(hints,
+			hintbar.Hint{Keys: []string{"ctrl+g"}, Label: "editor"},
+			hintbar.Hint{Keys: []string{"ctrl+v"}, Label: "image"},
+			hintbar.Hint{Keys: []string{"ctrl+t"}, Label: "thinking"},
+			hintbar.Hint{Keys: []string{"ctrl+o"}, Label: "tools"},
+		)
 	}
-	// The four scroll keys are one hint: at a common width the bar fits the
-	// whole set together or drops it, and a bar that showed pagination but not
-	// the ends would teach half the movement. An empty session has no rows to
-	// move through, so the hint arrives with the conversation.
-	if m.conversation() {
-		hints = append(hints, hintbar.Hint{Keys: []string{"pgup", "pgdown", "home", "end"}, Label: "scroll"})
-	}
-	// The picker has no key to press: the slash opens it as it is typed. The
-	// hint names it on an empty line, where a slash starts a command, and not
-	// in the middle of a word.
-	if len(m.prompt) == 0 {
-		hints = append(hints, hintbar.Hint{Keys: []string{"/"}, Label: "commands"})
-	}
-	hints = append(hints,
-		hintbar.Hint{Keys: []string{"ctrl+g"}, Label: "editor"},
-		hintbar.Hint{Keys: []string{"ctrl+v"}, Label: "image"},
-		hintbar.Hint{Keys: []string{"ctrl+t"}, Label: "thinking"},
-		hintbar.Hint{Keys: []string{"ctrl+o"}, Label: "tools"},
-	)
 	bar := hintbar.Bar{
 		Hints: hints,
 		Right: m.statusSegs(),

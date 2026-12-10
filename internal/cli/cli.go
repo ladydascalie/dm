@@ -65,8 +65,10 @@ type cmdFlags struct {
 	stale        bool
 	once         bool
 	noWait       bool
-	// The sin switches: one turn, one report, or this run's allowance.
+	// The sin switches: one turn, one report, one resume, or this run's
+	// allowance.
 	oneShot      string
+	resume       bool
 	rounds       int
 	promptReport bool
 	statsPrint   bool
@@ -457,6 +459,8 @@ func (c *cmdFlags) registerSin(name, desc string) bool {
 		c.fs.StringVar(&c.oneShot, "p", "", desc)
 	case "rounds":
 		c.fs.Var(roundsValue{&c.rounds}, "rounds", desc)
+	case "resume":
+		c.fs.BoolVar(&c.resume, "resume", false, desc)
 	case "prompt":
 		c.fs.BoolVar(&c.promptReport, "prompt", false, desc)
 	case "stats":

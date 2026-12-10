@@ -26,6 +26,9 @@ type Options struct {
 	Width   int
 	Height  int
 	Session string
+	// Resume starts with the session picker open, so a run chooses which of
+	// this workspace's sessions to continue instead of always taking main.
+	Resume bool
 	// Rounds is this run's turn allowance: how many rounds the gate lets the
 	// turn run before it asks. Zero leaves the config to decide.
 	Rounds   int
@@ -201,6 +204,12 @@ func Run(ctx context.Context, o Options) int {
 	m.hist = log.History()
 	// One startup line per tool-surface complaint, before the screen paints.
 	reportToolNotes(o.ErrOut, agent)
+	if o.Resume {
+		// -r is a door, not a setting: the picker is the first thing the
+		// screen shows, and esc leaves rather than returning to a frame the
+		// operator never asked for.
+		m.openResume(true)
+	}
 
 	code := tui.Run(ctx, os.Stdin, o.Out, o.ErrOut, tickRate(o.Interval), &live{m: m, mu: mu})
 
