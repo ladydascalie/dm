@@ -38,6 +38,10 @@ type Agent struct {
 	// q is what the key path adds to while the turn runs: steers read after a
 	// tool batch, follow-ups read when the model asks for no tools.
 	q queue
+	// gates counts the gates this turn has asked. A gate is not a tool call, so
+	// it has no id of its own; the counter is what makes two gates in one turn
+	// distinct without pretending either is a tool call.
+	gates int
 }
 
 // Steer queues a line for the turn in flight. The loop appends it as a user
@@ -284,6 +288,11 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 	}
 	a.hooks.Status(StateWorking, firstLine(input))
 
+	// The gate counter is the turn's: a fresh turn asks its own gates from one,
+	// so an id reads as the turn's second boundary rather than as the lane's
+	// sixty-first.
+	a.gates = 0
+
 	// Every usage record this turn writes counts against the cap, the fold
 	// included: the sum is measured, never estimated.
 	start := len(a.log.Transcript())
@@ -440,6 +449,25 @@ func (a *Agent) reportHeld() {
 	})
 }
 
+// gateCallID names the gate a turn is asking. A gate is not a tool call, so it
+// has no call id to report, and dm's ask store refuses an empty --tool-call.
+// The counter is what keeps two gates in one turn apart: without it the second
+// boundary of a turn would reuse the first one's name.
+//
+// The id is minted here, in the loop, and not in the host's asker. The loop is
+// the only place that knows a turn is running and which boundary this is; an
+// asker that invented a name would have no per-turn state to make it unique,
+// and two gates of one turn would collide. Keeping the decision here also
+// leaves the asker a pipe, which is what lets a test stand a fake in for dm
+// without implementing a naming rule.
+//
+// The shape is dm's: printable, no space and no control character. "gate-" and
+// a decimal pass it at any plausible count.
+func (a *Agent) gateCallID() string {
+	a.gates++
+	return fmt.Sprintf("gate-%d", a.gates)
+}
+
 // gateEnd is how the loop left a boundary. Only gateCarry runs on.
 type gateEnd int
 
@@ -538,6 +566,7 @@ func (a *Agent) askGate(ctx context.Context, q Question, b Boundary) (gateEnd, e
 	answer, err := a.asker.Ask(ctx, AskRequest{
 		Questions: []Question{q},
 		Timeout:   gateTimeout,
+		CallID:    a.gateCallID(),
 		Gate:      true,
 		Boundary:  b,
 	})
