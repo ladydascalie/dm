@@ -146,7 +146,7 @@ func mcpHelperMain() int {
 	initialized := false
 	// A browser starts with one page, so a lane that owns nothing must not see
 	// it in a filtered list.
-	pages := &mcpHelperPageState{next: 1, pages: []int64{1}}
+	pages := &mcpHelperPageState{next: 1, pages: []int64{1}, selected: 1}
 	for in.Scan() {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
@@ -309,8 +309,9 @@ func mcpHelperCall(out *bufio.Writer, id, raw json.RawMessage, mode string) (cod
 // the next id it will hand out. The real server never reuses an id, so neither
 // does this one.
 type mcpHelperPageState struct {
-	next  int64
-	pages []int64
+	next     int64
+	pages    []int64
+	selected int64
 }
 
 // mcpHelperPageTools is the surface a page-bearing server lists: the two tools
@@ -341,23 +342,14 @@ func mcpHelperPageCall(out *bufio.Writer, id, raw json.RawMessage, state *mcpHel
 	}
 	switch params.Name {
 	case "list_pages":
-		var b strings.Builder
-		b.WriteString("## Pages\n")
-		for i, page := range state.pages {
-			selected := ""
-			if i == 0 {
-				selected = " [selected]"
-			}
-			fmt.Fprintf(&b, "%d: about:blank%s\n", page, selected)
-		}
-		reply(out, id, map[string]any{"content": []map[string]any{{"type": "text", "text": b.String()}}})
+		reply(out, id, map[string]any{"content": []map[string]any{{"type": "text", "text": state.list()}}})
 	case "new_page":
 		state.next++
 		state.pages = append(state.pages, state.next)
-		reply(out, id, map[string]any{"content": []map[string]any{{
-			"type": "text",
-			"text": fmt.Sprintf("page %d created, title: about:blank", state.next),
-		}}})
+		state.selected = state.next
+		// The probed server answers new_page with the page list, the new page
+		// selected, so the fake does too.
+		reply(out, id, map[string]any{"content": []map[string]any{{"type": "text", "text": state.list()}}})
 	case "select_page":
 		var args struct {
 			PageID int64 `json:"pageId"`
@@ -370,7 +362,10 @@ func mcpHelperPageCall(out *bufio.Writer, id, raw json.RawMessage, state *mcpHel
 			reply(out, id, map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": fmt.Sprintf("no page %d", args.PageID)}}})
 			break
 		}
-		reply(out, id, map[string]any{"content": []map[string]any{{"type": "text", "text": fmt.Sprintf("page %d selected", args.PageID)}}})
+		// The probed server answers a selector with the page list, the chosen
+		// page marked, so the fake does too.
+		state.selected = args.PageID
+		reply(out, id, map[string]any{"content": []map[string]any{{"type": "text", "text": state.list()}}})
 	default:
 		writeMessage(out, map[string]any{
 			"jsonrpc": "2.0",
@@ -379,6 +374,25 @@ func mcpHelperPageCall(out *bufio.Writer, id, raw json.RawMessage, state *mcpHel
 		})
 	}
 	return 0, false
+}
+
+// list renders the fake browser's pages the way the probed server does: a
+// header, then one row per page with the selected one marked.
+func (s *mcpHelperPageState) list() string {
+	var b strings.Builder
+	b.WriteString("## Pages\n")
+	for _, page := range s.pages {
+		selected := ""
+		if page == s.selected {
+			selected = " [selected]"
+		}
+		context := ""
+		if page != 1 {
+			context = " isolatedContext=lane"
+		}
+		fmt.Fprintf(&b, "%d: about:blank%s%s\n", page, selected, context)
+	}
+	return b.String()
 }
 
 // has reports whether the fake browser holds one page.

@@ -46,6 +46,19 @@ func pageToolName(name string) bool {
 	return name == pageToolListPages || name == pageToolNewPage
 }
 
+// pageListTool reports whether a tool answers with the browser's page list. The
+// probe showed list_pages, new_page and the page selectors all answer with the
+// list, so for those the lane reads its rows and nothing else. Any other tool of
+// a page-bearing server gets the id rewrite alone, because its text is not a
+// page list and a line that looked like one must not be dropped.
+func pageListTool(name string) bool {
+	switch name {
+	case pageToolListPages, pageToolNewPage, "select_page", "close_page":
+		return true
+	}
+	return false
+}
+
 // pageSurface reports whether a tool listing names a page list, which is what
 // makes a server page-bearing.
 func pageSurface(tools []MCPTool) bool {
@@ -377,7 +390,7 @@ func (p *MCPPool) callTool(ctx context.Context, s *poolServer, client MCPClient,
 	if err != nil {
 		return MCPResult{}, err
 	}
-	if name == pageToolListPages {
+	if pageListTool(name) {
 		return p.pageListResult(res, lane), nil
 	}
 	return p.pageViewResult(res, lane), nil
@@ -406,16 +419,18 @@ func (p *MCPPool) newPage(ctx context.Context, s *poolServer, client MCPClient, 
 	// the lane can reach through a later list, and a list failure must not undo
 	// the call.
 	if beforeErr != nil {
-		return p.pageViewResult(res, lane), nil
+		return p.pageListResult(res, lane), nil
 	}
 	after, err := p.pageIDs(ctx, client)
 	if err != nil {
-		return p.pageViewResult(res, lane), nil
+		return p.pageListResult(res, lane), nil
 	}
 	if real := newPageID(before, after); real != 0 {
 		p.pages.issue(s.def.Name, real, lane)
 	}
-	return p.pageViewResult(res, lane), nil
+	// The probed server answers new_page with the page list itself, so the list
+	// rule is what keeps every other lane's page out of the lane's view.
+	return p.pageListResult(res, lane), nil
 }
 
 // pageIDs reads the browser's own page ids through the list tool.

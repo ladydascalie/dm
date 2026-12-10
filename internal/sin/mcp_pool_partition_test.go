@@ -6,12 +6,17 @@ package sin
 // prove the host rewrites them rather than passing them through.
 
 import (
+	"context"
+	"encoding/json"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"dm/internal/paths"
 )
 
 // partitionText joins a result's text items.
@@ -35,8 +40,13 @@ func partitionPageIDs(t *testing.T, c *poolConn, server string) []int {
 	if res.IsError {
 		t.Fatalf("list_pages answered an error: %s", partitionText(res))
 	}
+	return partitionIDs(partitionText(res))
+}
+
+// partitionIDs is the ids a page list names, in order.
+func partitionIDs(text string) []int {
 	var ids []int
-	for _, line := range strings.Split(partitionText(res), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		idText, rest, ok := strings.Cut(line, ":")
 		if !ok || strings.TrimSpace(rest) == "" {
 			continue
@@ -94,8 +104,8 @@ func TestMCPPartitionLaneKeepsItsOwnPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := partitionText(res); !strings.Contains(got, "page 1 created") {
-		t.Fatalf("A's new_page result = %q, want its own id", got)
+	if ids := partitionIDs(partitionText(res)); !slices.Equal(ids, []int{1}) {
+		t.Fatalf("A's new_page result = %q, want the list holding only its own 1", partitionText(res))
 	}
 	if ids := partitionPageIDs(t, a, "chrome"); !slices.Equal(ids, []int{1}) {
 		t.Fatalf("A reads pages %v, want just its own 1", ids)
@@ -107,8 +117,8 @@ func TestMCPPartitionLaneKeepsItsOwnPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := partitionText(res); !strings.Contains(got, "page 2 created") {
-		t.Fatalf("B's new_page result = %q, want its own id", got)
+	if ids := partitionIDs(partitionText(res)); !slices.Equal(ids, []int{2}) {
+		t.Fatalf("B's new_page result = %q, want the list holding only its own 2", partitionText(res))
 	}
 	if ids := partitionPageIDs(t, b, "chrome"); !slices.Equal(ids, []int{2}) {
 		t.Fatalf("B reads pages %v, want just its own 2", ids)
@@ -162,8 +172,9 @@ func TestMCPPartitionLaneKeepsItsOwnPages(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("B's own page was refused: %q", partitionText(res))
 	}
-	if got, want := partitionText(res), "page 2 selected"; got != want {
-		t.Fatalf("select_page result = %q, want %q", got, want)
+	// A selector answers with the page list, and the lane reads only its row.
+	if ids := partitionIDs(partitionText(res)); !slices.Equal(ids, []int{2}) {
+		t.Fatalf("select_page result = %q, want only the lane's 2", partitionText(res))
 	}
 
 	// A's view did not move.
@@ -184,8 +195,8 @@ func TestMCPPartitionReleasedLaneIsNeverReissued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := partitionText(res); !strings.Contains(got, "page 1 created") {
-		t.Fatalf("A's new_page result = %q", got)
+	if ids := partitionIDs(partitionText(res)); !slices.Equal(ids, []int{1}) {
+		t.Fatalf("A's new_page result = %q, want its own 1", partitionText(res))
 	}
 	readMCPHelperPID(t, pids["chrome"])
 
@@ -205,8 +216,8 @@ func TestMCPPartitionReleasedLaneIsNeverReissued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := partitionText(res); !strings.Contains(got, "page 2 created") {
-		t.Fatalf("the new lane's new_page result = %q, want the next id, never a released one", got)
+	if ids := partitionIDs(partitionText(res)); !slices.Equal(ids, []int{2}) {
+		t.Fatalf("the new lane's new_page result = %q, want the next id, never a released one", partitionText(res))
 	}
 	if ids := partitionPageIDs(t, b, "chrome"); !slices.Equal(ids, []int{2}) {
 		t.Fatalf("the new lane reads pages %v, want just its own 2", ids)
@@ -233,8 +244,8 @@ func TestMCPPartitionRedialForgetsPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := partitionText(res); !strings.Contains(got, "page 1 created") {
-		t.Fatalf("A's new_page result = %q", got)
+	if ids := partitionIDs(partitionText(res)); !slices.Equal(ids, []int{1}) {
+		t.Fatalf("A's new_page result = %q, want its own 1", partitionText(res))
 	}
 	pid := readMCPHelperPID(t, pids["chrome"])
 
@@ -263,9 +274,143 @@ func TestMCPPartitionRedialForgetsPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := partitionText(res); !strings.Contains(got, "page 2 created") {
-		t.Fatalf("new_page after the re-dial = %q, want the next id", got)
+	if ids := partitionIDs(partitionText(res)); !slices.Equal(ids, []int{2}) {
+		t.Fatalf("new_page after the re-dial = %q, want the next id", partitionText(res))
 	}
+}
+
+// TestMCPPartitionLiveChrome proves the partition against the real
+// chrome-devtools server: two lanes over one browser, and neither can read or
+// drive the other's page. It is opt-in: it needs npx, chromium and the network.
+func TestMCPPartitionLiveChrome(t *testing.T) {
+	if os.Getenv("SIN_MCP_LIVE") != "1" {
+		t.Skip("set SIN_MCP_LIVE=1 to prove the partition against chrome-devtools")
+	}
+	m, err := LoadMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, ok := findMCPServer(m.Servers, "chrome-devtools")
+	if !ok {
+		t.Skip("the file defines no chrome-devtools server")
+	}
+	// Chromium starts slowly, and the first npx run may install.
+	s.ConnectTimeout = 2 * time.Minute
+	s.Timeout = 2 * time.Minute
+
+	root := t.TempDir()
+	t.Setenv("DM_STATE", root)
+	session := "live-partition"
+	t.Setenv("DM_SESSION", session)
+	if err := os.MkdirAll(paths.SessionDirAt(root, session), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pool := &MCPPool{
+		session:  session,
+		root:     root,
+		servers:  map[string]*poolServer{s.Name: {def: s}},
+		disabled: map[string]bool{},
+		dial:     dialMCPPool,
+		held:     func(string) bool { return true },
+		poll:     50 * time.Millisecond,
+		grace:    0,
+		pages:    newPoolPages(),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	ran := make(chan error, 1)
+	go func() { ran <- pool.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-ran:
+		case <-time.After(30 * time.Second):
+			t.Error("the live pool did not stop")
+		}
+	})
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if _, err := MCPPoolNonceAt(root, session); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the live pool never served its socket")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	a, err := openMCPPoolClient(ctx, s)
+	if err != nil || a == nil {
+		t.Fatalf("lane A: %v", err)
+	}
+	defer func() { _ = a.Close() }()
+	b, err := openMCPPoolClient(ctx, s)
+	if err != nil || b == nil {
+		t.Fatalf("lane B: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	list := func(c *mcpPoolClient, lane string) []int {
+		res, err := c.CallTool(ctx, pageToolListPages, nil)
+		if err != nil {
+			t.Fatalf("%s list_pages: %v", lane, err)
+		}
+		if res.IsError {
+			t.Fatalf("%s list_pages refused: %s", lane, mcpContentText(res.Content))
+		}
+		return partitionIDs(mcpContentText(res.Content))
+	}
+	open := func(c *mcpPoolClient, lane string) []int {
+		res, err := c.CallTool(ctx, pageToolNewPage, json.RawMessage(`{"url":"about:blank","isolatedContext":"`+lane+`"}`))
+		if err != nil {
+			t.Fatalf("%s new_page: %v", lane, err)
+		}
+		if res.IsError {
+			t.Fatalf("%s new_page refused: %s", lane, mcpContentText(res.Content))
+		}
+		return partitionIDs(mcpContentText(res.Content))
+	}
+
+	// The browser's own first page belongs to nobody.
+	if ids := list(a, "A"); len(ids) != 0 {
+		t.Fatalf("lane A reads %v before it made a page", ids)
+	}
+	if ids := open(a, "A"); !slices.Equal(ids, []int{1}) {
+		t.Fatalf("lane A's new_page shows %v, want only its own 1", ids)
+	}
+	if ids := list(b, "B"); len(ids) != 0 {
+		t.Fatalf("lane B reads %v, want nothing of A's", ids)
+	}
+	if ids := open(b, "B"); !slices.Equal(ids, []int{2}) {
+		t.Fatalf("lane B's new_page shows %v, want only its own 2", ids)
+	}
+	if ids := list(a, "A"); !slices.Equal(ids, []int{1}) {
+		t.Fatalf("lane A reads %v after B's page, want only 1", ids)
+	}
+
+	// B naming A's page is refused, in the lane's own words.
+	res, err := b.CallTool(ctx, "select_page", json.RawMessage(`{"pageId":1}`))
+	if err != nil {
+		t.Fatalf("lane B select_page: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("lane B drove lane A's page: %s", mcpContentText(res.Content))
+	}
+	if got, want := mcpContentText(res.Content), "pageId 1 is not this lane's: call list_pages to see the pages this lane owns"; got != want {
+		t.Fatalf("refusal = %q, want %q", got, want)
+	}
+	// A drives its own page, and the answer carries A's id.
+	res, err = a.CallTool(ctx, "select_page", json.RawMessage(`{"pageId":1}`))
+	if err != nil {
+		t.Fatalf("lane A select_page: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("lane A's own page was refused: %s", mcpContentText(res.Content))
+	}
+	if ids := partitionIDs(mcpContentText(res.Content)); !slices.Equal(ids, []int{1}) {
+		t.Fatalf("lane A's select_page shows %v, want only its own 1: %s", ids, mcpContentText(res.Content))
+	}
+	t.Logf("A select_page: %s", strings.TrimSpace(mcpContentText(res.Content)))
 }
 
 // TestMCPPartitionLeavesPlainServersAlone proves a server without a page surface
