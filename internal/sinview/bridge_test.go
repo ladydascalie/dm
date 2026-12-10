@@ -610,12 +610,34 @@ func TestStatusSequence(t *testing.T) {
 	}
 }
 
-// TestBoxArgs pins one box post: the key is the session's.
+// TestBoxArgs pins one box post: the key is the log's, and the log's name is
+// whatever it is, a minted fresh id included.
 func TestBoxArgs(t *testing.T) {
 	got := boxArgs("done", "all  green\nnow", "main")
 	want := []string{"msg", "post", "--state", "done", "--key", "sin/main", "--msg", "all green now"}
 	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("box args are %q, want %q", got, want)
+	}
+	if key := flagArg(t, got, "--key"); key != "sin/main" {
+		t.Fatalf("key = %q, want the log's own key", key)
+	}
+}
+
+// TestBoxKeyFollowsTheLogNotTheDoor pins the consequence of a fresh default: a
+// run that minted its own log posts under that id, so one conversation is one
+// key and a reader on the `sin/` prefix still sees every log. A key pinned to a
+// stable name would put two conversations on one topic, or need a name the log
+// does not have.
+func TestBoxKeyFollowsTheLogNotTheDoor(t *testing.T) {
+	fresh := sin.FreshSessionID(t.TempDir())
+	key := flagArg(t, boxArgs("done", "one-shot finished", fresh), "--key")
+	if want := "sin/" + fresh; key != want {
+		t.Fatalf("key = %q, want %q", key, want)
+	}
+	// The prefix a watcher on every log reads covers it, and the old stable
+	// spelling is not what a fresh run posts to.
+	if !strings.HasPrefix(key, "sin/") || key == "sin/main" {
+		t.Fatalf("key = %q, want the fresh log under the sin/ prefix", key)
 	}
 }
 

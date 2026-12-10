@@ -119,13 +119,14 @@ func Run(ctx context.Context, o Options) int {
 	if o.ErrOut == nil {
 		o.ErrOut = os.Stderr
 	}
+	// A run that names no session continues nothing. The id stays empty here and
+	// is resolved once the session root is known: a door that writes mints a
+	// fresh log, and a door that only reads reports the one this workspace
+	// touched last.
 	id := o.Session
-	if id == "" {
-		id = "main"
-	}
 	// The id names a file under the state directory, so a path-like one must be
 	// refused before it is opened, not joined and opened.
-	if !validSessionID(id) {
+	if id != "" && !validSessionID(id) {
 		fmt.Fprintf(o.ErrOut, "sin: bad session name %q\n", id)
 		return 1
 	}
@@ -179,6 +180,16 @@ func Run(ctx context.Context, o Options) int {
 	}
 	m.state = sessions
 
+	// A run that named no session starts a fresh log, on both the live and the
+	// one-frame path. The id is resolved here, once, so the picker above the
+	// file and the header below it cannot name two different sessions. The
+	// picker is the one door that opens no log at all, and it only exists on a
+	// terminal.
+	if id == "" && !(interactive && o.Resume) {
+		id = sin.FreshSessionID(sessions)
+		m.session = id
+	}
+
 	if !interactive {
 		log, err := sin.OpenSession(sessions, id)
 		if err != nil {
@@ -204,7 +215,8 @@ func Run(ctx context.Context, o Options) int {
 
 	// --resume is a door before the frame: the picker is the first screen and
 	// no log is opened until the operator chooses, so the list is never painted
-	// over a conversation that was already resumed.
+	// over a conversation that was already resumed. Any other run names its own
+	// session or starts a fresh one, so it always continues a log it chose.
 	if o.Resume {
 		m.session = ""
 		m.openResume(true)

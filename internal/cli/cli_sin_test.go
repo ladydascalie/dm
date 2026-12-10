@@ -43,7 +43,9 @@ func sinWork(t *testing.T) (work, state string) {
 	skill(t, work, "quiet", "An operator-only skill.", true)
 
 	// One session log, so --stats has a timetable to read. It lives under the
-	// workspace's own session root, which is where the headless doors look.
+	// workspace's own session root, which is where the headless doors look. The
+	// --stats case runs before the --once case, because a fresh run leaves a
+	// newer log and the report answers with the newest one.
 	sinDir := filepath.Join(state, "sin")
 	sessions, err := sin.SessionRoot(sinDir, work)
 	if err != nil {
@@ -87,6 +89,9 @@ func TestSinHeadlessFlags(t *testing.T) {
 		name string
 		args []string
 		want []string
+		// wantErr is the line the door writes to stderr, for the switches that
+		// say which session they answered for.
+		wantErr string
 	}{
 		{
 			name: "config prints the settings and the paths",
@@ -105,9 +110,14 @@ func TestSinHeadlessFlags(t *testing.T) {
 			want: []string{"preamble  ", "context   ", "Test house rule.", "skills    3 advertised", "total     ", "--- fold  prompts/fold.md"},
 		},
 		{
-			name: "stats prints the timetable",
+			// No -s: the report names the log this workspace wrote last, which
+			// is the fixture's main here.
+			name: "stats prints the timetable of the last log",
 			args: []string{"sin", "--stats"},
 			want: []string{"session main", "1 turn"},
+			// The report says which log it answered for, so a script never
+			// mistakes a guess for the session it meant.
+			wantErr: "last one this workspace wrote: main",
 		},
 		{
 			name: "tools prints the registry",
@@ -142,6 +152,8 @@ func TestSinHeadlessFlags(t *testing.T) {
 			},
 		},
 		{
+			// A named session is opened as named, so --once still paints one
+			// frame and the header says which log it read.
 			name: "once still prints one frame",
 			args: []string{"sin", "--once", "--s", "main"},
 			want: []string{"sin · main · "},
@@ -150,15 +162,21 @@ func TestSinHeadlessFlags(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			var errOut string
 			out := testutil.CaptureStdout(t, func() {
-				if err := Run(tc.args); err != nil {
-					t.Fatalf("dm %s: %v", strings.Join(tc.args, " "), err)
-				}
+				errOut = captureStderr(t, func() { err = Run(tc.args) })
 			})
+			if err != nil {
+				t.Fatalf("dm %s: %v", strings.Join(tc.args, " "), err)
+			}
 			for _, want := range tc.want {
 				if !strings.Contains(out, want) {
 					t.Errorf("missing %q:\n%s", want, out)
 				}
+			}
+			if tc.wantErr != "" && !strings.Contains(errOut, tc.wantErr) {
+				t.Errorf("stderr %q misses %q", errOut, tc.wantErr)
 			}
 		})
 	}
@@ -251,6 +269,119 @@ func TestSinRoundsFlag(t *testing.T) {
 			t.Fatalf("--rounds %s set %d, want the flag left absent", bad, n)
 		}
 	}
+}
+
+// TestSinStatsRefusesAnEmptyWorkspace pins the reading door's floor: the report
+// answers with the last log this workspace wrote, and a workspace that wrote
+// none has no timetable to print. The refusal names -s, because naming a
+// session is how an operator asks for the one they meant.
+func TestSinStatsRefusesAnEmptyWorkspace(t *testing.T) {
+	sinWork(t)
+	work := t.TempDir()
+	t.Chdir(work)
+
+	var err error
+	errOut := captureStderr(t, func() { err = Run([]string{"sin", "--stats"}) })
+	if err == nil {
+		t.Fatal("--stats answered for a workspace with no log")
+	}
+	if !strings.Contains(errOut, "name one with -s") {
+		t.Fatalf("stderr %q misses the way out", errOut)
+	}
+
+	// Naming one still refuses, because a named log that does not exist is a
+	// different mistake: the operator asked for a session and it is not there.
+	captureStderr(t, func() { err = Run([]string{"sin", "--stats", "-s", "main"}) })
+	if err == nil {
+		t.Fatal("--stats answered for a log that is not there")
+	}
+}
+
+// TestSinFreshByDefault pins the door that named this change: dm sin with no -s
+// starts a log of its own instead of continuing the last one. Two runs in a
+// row leave two logs, neither of them named main, and the frame names the log
+// it opened.
+func TestSinFreshByDefault(t *testing.T) {
+	work, sinDir := sinWork(t)
+	sessions, err := sin.SessionRoot(sinDir, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fixture's main is older than the two runs below, so it is not the
+	// log the frames name, and it is not the log --stats answers with.
+	before := logsIn(t, sessions)
+
+	var frames []string
+	for i := 0; i < 2; i++ {
+		frames = append(frames, testutil.CaptureStdout(t, func() {
+			if err := Run([]string{"sin", "--once"}); err != nil {
+				t.Fatalf("dm sin --once: %v", err)
+			}
+		}))
+	}
+
+	after := logsIn(t, sessions)
+	if len(after) != len(before)+2 {
+		t.Fatalf("two runs left %d new logs, want 2: %v", len(after)-len(before), after)
+	}
+
+	// Each frame names the log its own run minted, and the two runs minted
+	// two different ones.
+	opened := make([]string, 0, 2)
+	for _, frame := range frames {
+		id := frameSession(t, frame)
+		if id == "main" || id == "" {
+			t.Fatalf("a run with no -s opened %q", id)
+		}
+		opened = append(opened, id)
+	}
+	if opened[0] == opened[1] {
+		t.Fatalf("two runs shared the log %q", opened[0])
+	}
+
+	// A named session is still continued, so the fresh default does not take
+	// the addressed door away.
+	work2 := testutil.CaptureStdout(t, func() {
+		if err := Run([]string{"sin", "--once", "-s", "main"}); err != nil {
+			t.Fatalf("dm sin --once -s main: %v", err)
+		}
+	})
+	if got := frameSession(t, work2); got != "main" {
+		t.Fatalf("-s main opened %q", got)
+	}
+}
+
+// frameSession reads the session name out of a painted frame: the header reads
+// `sin · <session> · <workspace> · <model>`.
+func frameSession(t *testing.T, frame string) string {
+	t.Helper()
+	for _, line := range strings.Split(frame, "\n") {
+		row := strings.TrimSpace(line)
+		if !strings.HasPrefix(row, "sin · ") {
+			continue
+		}
+		if parts := strings.Split(row, " · "); len(parts) >= 3 {
+			return parts[1]
+		}
+	}
+	t.Fatalf("the frame names no session:\n%s", frame)
+	return ""
+}
+
+// logsIn is every session log a workspace root holds, by id.
+func logsIn(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		if name, ok := strings.CutSuffix(e.Name(), ".jsonl"); ok && !e.IsDir() {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // TestSinConfigNamesTheAllowance proves --config carries the rounds row after

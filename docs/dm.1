@@ -210,13 +210,13 @@ focus the previous window
 \fB--s name\fP session name
 .TP
 \fBdm sin [--once] [--resume] [--rounds N] [-p text] [--prompt|--stats|--config|--tools|--skills|--mcp] [--mcp-call <server> <tool> <json>]\fP
-open a live conversation over sin's session log, or answer one headless switch
+open a live conversation over a fresh sin session log, or answer one headless switch
 .br
-\fB--s name\fP session name
+\fB--s name\fP session name; without it the run starts a fresh log
 .br
 \fB--once\fP print one frame and exit
 .br
-\fB--resume\fP choose one of this workspace's sessions before the frame
+\fB--resume\fP choose one of this workspace's logs before the frame, instead of starting one
 .br
 \fB--rounds N\fP rounds this turn runs before the gate asks whether to continue
 .br
@@ -224,7 +224,7 @@ open a live conversation over sin's session log, or answer one headless switch
 .br
 \fB--prompt\fP print the preamble, the context, the skills, the system prompt and the fold prompt
 .br
-\fB--stats\fP print the session timetable
+\fB--stats\fP print the timetable of -s, or of the log this workspace wrote last
 .br
 \fB--config\fP print the model, the budget, the dir and each path, present or absent
 .br

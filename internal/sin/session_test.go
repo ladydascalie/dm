@@ -72,6 +72,96 @@ func TestSessionRootBindsTheWorkspace(t *testing.T) {
 	}
 }
 
+// TestFreshSessionIDNeverReusesALog pins the naming rule: two runs in one
+// second get two ids, an id already on disk is stepped past, and every id the
+// door mints names no file that a session holds.
+func TestFreshSessionIDNeverReusesALog(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 17, 2, 10, 0, time.UTC)
+	one := freshSessionIDAt(dir, now)
+	if one != "20261210-170210" {
+		t.Fatalf("first id = %q, want the clock second", one)
+	}
+	// The log the first id named exists now, so the next call steps past it.
+	if err := os.WriteFile(filepath.Join(dir, one+".jsonl"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	two := freshSessionIDAt(dir, now)
+	if two == one {
+		t.Fatalf("a second run in the same second reused %q", one)
+	}
+	if two != "20261210-170210-2" {
+		t.Fatalf("second id = %q, want the counted suffix", two)
+	}
+	if err := os.WriteFile(filepath.Join(dir, two+".jsonl"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if three := freshSessionIDAt(dir, now); three != "20261210-170210-3" {
+		t.Fatalf("third id = %q, want the next count", three)
+	}
+}
+
+// TestFreshSessionIDIsAFileName proves the minted id passes the view's rule, so
+// a fresh run never writes outside the session root and never needs a second
+// validation.
+func TestFreshSessionIDIsAFileName(t *testing.T) {
+	id := FreshSessionID(t.TempDir())
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\") {
+		t.Fatalf("minted id %q is not a file name", id)
+	}
+	if _, err := time.Parse("20060102-150405", id); err != nil {
+		t.Fatalf("minted id %q does not read as a clock second: %v", id, err)
+	}
+}
+
+// TestLatestSessionIDNamesTheNewestLog pins the reading door's fallback: the
+// log this workspace touched last, a tie broken on the id, and empty when the
+// directory holds no log yet.
+func TestLatestSessionIDNamesTheNewestLog(t *testing.T) {
+	dir := t.TempDir()
+	if got := LatestSessionID(dir); got != "" {
+		t.Fatalf("an empty directory named %q", got)
+	}
+	if got := LatestSessionID(filepath.Join(dir, "missing")); got != "" {
+		t.Fatalf("a missing directory named %q", got)
+	}
+
+	write := func(id string, at time.Time) {
+		t.Helper()
+		path := filepath.Join(dir, id+".jsonl")
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	early := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	late := time.Date(2026, 12, 10, 17, 0, 0, 0, time.UTC)
+	write("main", early)
+	write("work", late)
+	if got := LatestSessionID(dir); got != "work" {
+		t.Fatalf("latest = %q, want the newest log", got)
+	}
+	// A tie is settled on the id, so the answer does not depend on readdir.
+	write("aaa", late)
+	if got := LatestSessionID(dir); got != "work" {
+		t.Fatalf("tie = %q, want the id order to decide", got)
+	}
+	write("zzz", late)
+	if got := LatestSessionID(dir); got != "zzz" {
+		t.Fatalf("tie = %q, want the higher id", got)
+	}
+
+	// A directory is not a log, so it never answers for one.
+	if err := os.Mkdir(filepath.Join(dir, "spent.jsonl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := LatestSessionID(dir); got != "zzz" {
+		t.Fatalf("latest = %q, a directory answered for a log", got)
+	}
+}
+
 // TestSessionFailRecordReplays keeps a failure in the log across a restart: the
 // source and the full text, and no cost to the model.
 func TestSessionFailRecordReplays(t *testing.T) {

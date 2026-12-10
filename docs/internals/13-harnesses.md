@@ -69,6 +69,10 @@ pi keeps the bytes it always ran: `exec env <assignments> pi --no-skills
 --no-mcp --tools <list> --session-dir <dir>`. sin runs `dm sin -s
 <encounter>-<minion>`, so two encounters that share a workspace keep separate
 logs. The line names the session and opens it, so the brief lands in the agent.
+The `-s` is load-bearing rather than a preference: a bare `dm sin` starts a
+fresh log, the way a bare `pi` starts a fresh session, so a lane's brief would
+land in a conversation nothing else can address
+(`internal/sin/session.go#FreshSessionID`).
 It never carries `--resume`: that flag is sin's startup picker, which empties
 the session id and lists sessions, so `-s` is discarded and the brief goes into
 a fuzzy filter while the unit hangs with no error

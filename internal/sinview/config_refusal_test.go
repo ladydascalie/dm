@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"dm/internal/sin"
 )
 
 // sinHome points sin at a temp home, config and state, and writes one
@@ -174,6 +176,90 @@ func TestRunValidFileStillAnswers(t *testing.T) {
 	if !strings.Contains(out.String(), "sin · work") {
 		t.Fatalf("--once printed no frame:\n%s", out.String())
 	}
+}
+
+// TestRunMintsAFreshLogWhenNoSessionIsNamed pins the default door: a run with no
+// Session continues nothing, so each run writes a log of its own under the
+// workspace root, the frame names it, and a named run still opens the name it
+// was given.
+func TestRunMintsAFreshLogWhenNoSessionIsNamed(t *testing.T) {
+	sinHome(t, "")
+	work := t.TempDir()
+	t.Chdir(work)
+
+	// The fixture log this test writes first, so a run that continued "main"
+	// would be visible as a frame naming it. The root is resolved from the temp
+	// state sinHome set, never from a loaded config: a config with no key still
+	// answers with the state directory, and calling it an error would hide it.
+	sessions, err := sin.SessionRoot(filepath.Join(os.Getenv("XDG_STATE_HOME"), "sin"), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessions, "main.jsonl"),
+		[]byte(`{"kind":"msg","ts":"2025-01-02T03:04:05Z","seq":1,"msg":{"role":"user","content":"earlier"}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var frames []string
+	for i := 0; i < 2; i++ {
+		var out, errOut bytes.Buffer
+		if code := Run(t.Context(), Options{Once: true, Width: 40, Height: 8, Out: &out, ErrOut: &errOut}); code != 0 {
+			t.Fatalf("--once left %d: %s", code, errOut.String())
+		}
+		frames = append(frames, out.String())
+	}
+
+	opened := make([]string, 0, len(frames))
+	for _, frame := range frames {
+		id := frameSession(t, frame)
+		if id == "main" {
+			t.Fatalf("a run with no session continued main:\n%s", frame)
+		}
+		opened = append(opened, id)
+	}
+	if opened[0] == opened[1] {
+		t.Fatalf("two runs shared the log %q", opened[0])
+	}
+	// The workspace holds the fixture and the two fresh logs, and nothing else.
+	entries, err := os.ReadDir(sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := 0
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".jsonl") {
+			logs++
+		}
+	}
+	if logs != 3 {
+		t.Fatalf("the root holds %d logs, want main plus two fresh ones", logs)
+	}
+
+	// A named run still opens what it names.
+	var out bytes.Buffer
+	if code := Run(t.Context(), Options{Once: true, Width: 40, Height: 8, Session: "main", Out: &out}); code != 0 {
+		t.Fatalf("-s main left %d", code)
+	}
+	if got := frameSession(t, out.String()); got != "main" {
+		t.Fatalf("-s main opened %q", got)
+	}
+}
+
+// frameSession reads the session out of a painted frame's header, which reads
+// `sin · <session> · <workspace> · <model>`.
+func frameSession(t *testing.T, frame string) string {
+	t.Helper()
+	for _, line := range strings.Split(frame, "\n") {
+		row := strings.TrimSpace(line)
+		if !strings.HasPrefix(row, "sin · ") {
+			continue
+		}
+		if parts := strings.Split(row, " · "); len(parts) >= 3 {
+			return parts[1]
+		}
+	}
+	t.Fatalf("the frame names no session:\n%s", frame)
+	return ""
 }
 
 // TestRunRefusesBeforeTheFrame proves the guard sits above the branch that picks

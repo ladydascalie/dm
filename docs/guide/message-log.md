@@ -55,6 +55,8 @@ on the text, so `--prefix lane/` covers `lane/go-backend/api` and
 | --- | --- |
 | `lane/<plan>/<worker>` | one worker agent's reports |
 | `notify/<pane>` | the session, for pane state changes |
+| `sin/<log>` | sin's own news for one session log |
+| `gate/<lane>` | a sin gate waiting on the operator |
 | `plugin/<name>/...` | a plugin's own traffic |
 | `msg/broadcast`, `reply/w1p1` | anything else two readers agree on |
 

@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 
 	"dm/internal/palette"
@@ -812,10 +811,11 @@ func (m *model) showTimeline() {
 }
 
 // newSession opens a fresh log under a new id, or the named one if the operator
-// typed it. The default is a timestamp, readable and collision-free.
+// typed it. The default comes from the package that owns log naming, so /new
+// and a bare `dm sin` mint the same shape of id.
 func (m *model) newSession(name string) {
 	if name == "" {
-		name = time.Now().Format("20060102-150405")
+		name = sin.FreshSessionID(m.state)
 	}
 	m.switchSession(name)
 }

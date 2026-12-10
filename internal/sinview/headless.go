@@ -119,11 +119,18 @@ func runMCPCall(ctx context.Context, o Options, call MCPCall) int {
 }
 
 // runStats writes the timetable of an existing session. A missing log is
-// refused: an empty file made by the report would say nothing.
+// refused: an empty file made by the report would say nothing. A run that names
+// no session has no timetable to print, so the report names the log this
+// workspace touched last instead of minting one it never wrote.
 func runStats(o Options, cfg sin.Config, sessions, id string) int {
+	if id == "" {
+		if id = sin.LatestSessionID(sessions); id != "" {
+			fmt.Fprintf(o.ErrOut, "sin: no session named, so this is the last one this workspace wrote: %s\n", id)
+		}
+	}
 	path := filepath.Join(sessions, id+".jsonl")
 	if _, err := os.Stat(path); err != nil {
-		fmt.Fprintf(o.ErrOut, "sin: no session %q at %s\n", id, path)
+		fmt.Fprintf(o.ErrOut, "sin: no session %q at %s; name one with -s\n", id, path)
 		return 1
 	}
 	log, err := sin.OpenSession(sessions, id)
@@ -137,11 +144,16 @@ func runStats(o Options, cfg sin.Config, sessions, id string) int {
 }
 
 // runOneShot streams one turn to the pipe and exits. stdout carries the answer
-// alone; tool traffic goes to stderr, so a script can consume the answer.
+// alone; tool traffic goes to stderr, so a script can consume the answer. A run
+// that names no session writes a fresh log, so one call never inherits the
+// conversation of the call before it.
 func runOneShot(ctx context.Context, o Options, cfg sin.Config, sessions string, cfgErr error, id string) int {
 	if cfgErr != nil {
 		fmt.Fprintf(o.ErrOut, "sin: %v\n", cfgErr)
 		return 1
+	}
+	if id == "" {
+		id = sin.FreshSessionID(sessions)
 	}
 	log, err := sin.OpenSession(sessions, id)
 	if err != nil {

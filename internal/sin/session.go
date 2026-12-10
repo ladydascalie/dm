@@ -88,6 +88,59 @@ func SessionRoot(state, workspace string) (string, error) {
 	return dir, nil
 }
 
+// FreshSessionID names a session no log holds yet: the clock second, then a
+// count when that second already named one. A run that opens no named session
+// starts here, so it never continues another run's conversation. The id is
+// valid at once: a date and a dash, which is a file name and nothing else.
+func FreshSessionID(dir string) string {
+	return freshSessionIDAt(dir, time.Now())
+}
+
+// freshSessionIDAt is FreshSessionID with the clock passed in, so a test can
+// pin the collision rule without waiting for a second to pass.
+func freshSessionIDAt(dir string, now time.Time) string {
+	base := now.Format("20060102-150405")
+	id := base
+	for n := 2; ; n++ {
+		if _, err := os.Stat(filepath.Join(dir, id+".jsonl")); os.IsNotExist(err) {
+			return id
+		}
+		id = base + "-" + strconv.Itoa(n)
+	}
+}
+
+// LatestSessionID names the log this workspace touched last, and empty when it
+// holds none. A door that only reads has no session to mint, so it reports the
+// one the tree has instead of guessing a name. Ties break on the id, so two
+// logs written in one second still answer the same on every call.
+func LatestSessionID(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var newest string
+	var newestAt time.Time
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		id := strings.TrimSuffix(e.Name(), ".jsonl")
+		switch {
+		case newest == "":
+		case info.ModTime().After(newestAt):
+		case info.ModTime().Equal(newestAt) && id > newest:
+		default:
+			continue
+		}
+		newest, newestAt = id, info.ModTime()
+	}
+	return newest
+}
+
 // sessionKey is a workspace path as a directory name. Two paths whose dashes
 // spell the same key collide here, which is what the root file settles.
 func sessionKey(abs string) string {

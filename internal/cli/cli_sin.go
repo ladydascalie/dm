@@ -29,9 +29,17 @@ func runSinVerb(root string, args []string) error {
 	} else if err := c.extraArg(0); err != nil {
 		return err
 	}
+	// sin's -s names one of sin's logs, not a dm session, so an absent flag is
+	// passed on as absent: the view mints a fresh log for a run that writes, and
+	// reports the workspace's last log for one that reads. DM_SESSION is a dm
+	// session and decides nothing here.
+	session := ""
+	if c.sessionFlag {
+		session = c.session
+	}
 	code := sinview.Run(context.Background(), sinview.Options{
 		Once:    c.once,
-		Session: c.session,
+		Session: session,
 		Resume:  c.resume,
 		// The flag sets this run's allowance; zero leaves the config to decide.
 		Rounds: c.rounds,

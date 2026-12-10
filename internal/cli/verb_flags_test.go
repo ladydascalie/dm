@@ -193,8 +193,12 @@ var fieldFlag = map[string]string{
 // purpose: it registers flags instead of reading them.
 var cmdFlagsMethods = map[string]bool{"boxCursor": true, "extraArg": true}
 
-// notFlags are the cmdFlags fields no flag sets.
-var notFlags = map[string]bool{"fs": true, "args": true, "root": true, "usage": true}
+// notFlags are the cmdFlags fields no flag sets. sessionFlag is the parse's own
+// record of whether -s appeared, so a verb can tell an absent flag from the
+// session the field defaults to.
+var notFlags = map[string]bool{
+	"fs": true, "args": true, "root": true, "usage": true, "sessionFlag": true,
+}
 
 // TestEveryVerbReadsOnlyDeclaredFlags walks Run's switch, follows each case to
 // its handler, and proves every cmdFlags field read under it is a flag the

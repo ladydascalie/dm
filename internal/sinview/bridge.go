@@ -679,8 +679,11 @@ func statusSequence(state, msg string) string {
 	return "\x1b]7501;" + payload + "\x07"
 }
 
-// boxArgs is one box post. The key is the session's, so an operator watching
-// sin finds every session's news in one place.
+// boxArgs is one box post. The key names the log the news came from, never the
+// entry point or the program: `dm sin` starts a fresh log by default, so a key
+// pinned to anything stable would either merge two conversations or need a name
+// the log does not have. One conversation is one key, and a reader who wants
+// every log's news reads the `sin/` prefix instead.
 func boxArgs(state, msg, session string) []string {
 	return []string{"msg", "post", "--state", state, "--key", "sin/" + session, "--msg", clipLine(msg, 200)}
 }
