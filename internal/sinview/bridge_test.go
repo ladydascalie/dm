@@ -114,32 +114,73 @@ esac
 }
 
 // TestShelfRunCarriesTheSinGroup pins the dev call behind the shelf tool: the
-// live runner names sin, and the report runner leaves the pane ungrouped.
+// live runner names sin, the report runner leaves the pane ungrouped, and the
+// command travels as a script path under the state directory.
 func TestShelfRunCarriesTheSinGroup(t *testing.T) {
 	dir := fakeDM(t, `
 printf '%s\n' "$@" > "$DM_TEST_DIR/args"
 echo w1p9
 `)
 	t.Setenv("DM_TEST_DIR", dir)
-	root := t.TempDir()
-	r := &dmRunner{session: "s1", name: "sin-x", root: root, group: sinShelfGroup}
+	root, state := t.TempDir(), t.TempDir()
+	r := &dmRunner{session: "s1", name: "sin-x", root: root, state: state, group: sinShelfGroup}
 	if _, err := r.Shelf(context.Background(), "go run ."); err != nil {
 		t.Fatal(err)
 	}
 	got := readLines(t, filepath.Join(dir, "args"))
-	want := []string{"dev", "--shelf", "--group", "sin", "sh", "-lc", "go run ."}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("shelf argv = %q, want %q", got, want)
+	if len(got) != 6 || strings.Join(got[:5], " ") != "dev --shelf --group sin sh" {
+		t.Fatalf("shelf argv = %q, want dev --shelf --group sin sh <script>", got)
 	}
+	assertShelfScript(t, got[5], state, "go run .")
 
-	r = &dmRunner{session: "s1", name: "sin-report", root: root}
+	r = &dmRunner{session: "s1", name: "sin-report", root: root, state: state}
 	if _, err := r.Shelf(context.Background(), "go run ."); err != nil {
 		t.Fatal(err)
 	}
 	got = readLines(t, filepath.Join(dir, "args"))
-	want = []string{"dev", "--shelf", "sh", "-lc", "go run ."}
-	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
-		t.Fatalf("report shelf argv = %q, want %q", got, want)
+	if len(got) != 4 || strings.Join(got[:3], " ") != "dev --shelf sh" {
+		t.Fatalf("report shelf argv = %q, want dev --shelf sh <script>", got)
+	}
+	assertShelfScript(t, got[3], state, "go run .")
+}
+
+// TestShelfCommandWithACommaStarts proves the script path is what makes a
+// comma legal: the command reaches the pane as file content, and the argv
+// element stays one comma-free path.
+func TestShelfCommandWithACommaStarts(t *testing.T) {
+	dir := fakeDM(t, `
+printf '%s\n' "$@" > "$DM_TEST_DIR/args"
+echo w1p9
+`)
+	t.Setenv("DM_TEST_DIR", dir)
+	root, state := t.TempDir(), t.TempDir()
+	r := &dmRunner{session: "s1", name: "sin-x", root: root, state: state, group: sinShelfGroup}
+	if _, err := r.Shelf(context.Background(), "echo one,two"); err != nil {
+		t.Fatalf("Shelf refused a command with a comma: %v", err)
+	}
+	got := readLines(t, filepath.Join(dir, "args"))
+	if len(got) != 6 {
+		t.Fatalf("shelf argv = %q, want one script path after sh", got)
+	}
+	assertShelfScript(t, got[5], state, "echo one,two")
+}
+
+// assertShelfScript checks the generated script sits under the state
+// directory, carries no comma in its name, and holds the command.
+func assertShelfScript(t *testing.T, script, state, cmdline string) {
+	t.Helper()
+	if strings.Contains(filepath.Base(script), ",") {
+		t.Fatalf("script name = %q, want no comma", script)
+	}
+	if want := filepath.Join(state, "shelf"); filepath.Dir(script) != want {
+		t.Fatalf("script path = %q, want under %q", script, want)
+	}
+	b, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatalf("script %q: %v", script, err)
+	}
+	if string(b) != "#!/bin/sh\n"+cmdline+"\n" {
+		t.Fatalf("script body = %q, want the command", b)
 	}
 }
 
@@ -299,6 +340,132 @@ func TestExecFallsBackLocallyWhenBothWritesFail(t *testing.T) {
 	}
 	if lines[1] != "from-local" {
 		t.Fatalf("command output = %q, want from-local", lines[1])
+	}
+}
+
+// TestExecFallsBackWhenEnsureFails proves a pane sin cannot make costs the
+// command nothing: it runs locally, the output says the pane was bypassed, and
+// the log carries one fail record from exec.
+func TestExecFallsBackWhenEnsureFails(t *testing.T) {
+	log := fakeLog(t, "main")
+	r := &dmRunner{session: "s1", name: "sin-x", root: t.TempDir(), log: log}
+	r.cli = func(_ context.Context, _ string, args ...string) (string, error) {
+		return "", errors.New("dm exec: exit status 1: split: no shelf")
+	}
+	out, code, err := r.Exec(context.Background(), "echo from-local")
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("output = %q, want one note line and the command's", out)
+	}
+	if !strings.Contains(lines[0], "pane creation failed") || !strings.Contains(lines[0], "bypassed") {
+		t.Fatalf("note = %q, want the failure and the bypass", lines[0])
+	}
+	if lines[1] != "from-local" {
+		t.Fatalf("command output = %q, want from-local", lines[1])
+	}
+
+	fails := 0
+	for _, rec := range log.Transcript() {
+		if rec.Kind == "fail" && rec.Note == "exec" {
+			fails++
+			if !strings.Contains(rec.Body, "echo from-local") {
+				t.Fatalf("fail record body = %q, want the command", rec.Body)
+			}
+		}
+	}
+	if fails != 1 {
+		t.Fatalf("fail records = %d, want one from exec", fails)
+	}
+}
+
+// TestTransportFailureWritesOneFailRecord proves an outage reaches --stats:
+// the session log carries exactly one fail record, source exec, with the
+// transport failure and the command in its body.
+func TestTransportFailureWritesOneFailRecord(t *testing.T) {
+	log := fakeLog(t, "main")
+	r := &dmRunner{session: "s1", name: "sin-x", root: t.TempDir(), log: log}
+	r.cli = func(_ context.Context, _ string, args ...string) (string, error) {
+		a := readAction(t, args)
+		switch a.Action {
+		case "split":
+			return `{"pane":"p1"}`, nil
+		case "read":
+			return "x", nil
+		case "write-to":
+			return "", errors.New("dm exec: exit status 1: write-to: pane gone")
+		}
+		return "", nil
+	}
+	if _, _, err := r.Exec(context.Background(), "echo outage"); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+
+	var fails []string
+	for _, rec := range log.Transcript() {
+		if rec.Kind == "fail" {
+			fails = append(fails, rec.Note+": "+rec.Body)
+		}
+	}
+	if len(fails) != 1 {
+		t.Fatalf("fail records = %q, want one", fails)
+	}
+	if !strings.HasPrefix(fails[0], "exec: ") || !strings.Contains(fails[0], "pane gone") ||
+		!strings.Contains(fails[0], "echo outage") {
+		t.Fatalf("fail record = %q, want source exec, the failure and the command", fails[0])
+	}
+}
+
+// TestExecWaitTimeoutNamesThePaneAndCommand proves a wait that times out is
+// not a fallback: the pane is interrupted, the error names the pane and the
+// command, and the command is never run a second time.
+func TestExecWaitTimeoutNamesThePaneAndCommand(t *testing.T) {
+	root := t.TempDir()
+	writes, keys := 0, 0
+	r := &dmRunner{session: "s1", name: "sin-x", root: root}
+	r.cli = func(_ context.Context, _ string, args ...string) (string, error) {
+		a := readAction(t, args)
+		switch a.Action {
+		case "split":
+			return `{"pane":"p1"}`, nil
+		case "read":
+			return "x", nil
+		case "write-to":
+			writes++
+			return "", nil
+		case "keys":
+			keys++
+			return "", nil
+		}
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, code, err := r.Exec(ctx, "touch marker")
+	if err == nil {
+		t.Fatal("a wait that timed out returned no error")
+	}
+	if code != -1 {
+		t.Fatalf("exit = %d, want -1", code)
+	}
+	for _, want := range []string{"p1", "touch marker"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("writes = %d, want the command written once and not rerun", writes)
+	}
+	if keys != 1 {
+		t.Fatalf("interrupts = %d, want the pane interrupted once", keys)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "marker")); statErr == nil {
+		t.Fatal("the command ran a second time after the timeout")
 	}
 }
 
@@ -548,6 +715,31 @@ esac
 	}
 	if !strings.Contains(string(body), `"label":"two"`) {
 		t.Fatalf("the open body is %q", body)
+	}
+}
+
+// TestWaitPaneReadsTheExitCode proves the wait reply is read from dm's stdout
+// alone, so the command's stream never corrupts the JSON, and the exit code,
+// reason and pane come back as the answer.
+func TestWaitPaneReadsTheExitCode(t *testing.T) {
+	dir := fakeDM(t, `
+printf '%s\n' "$@" > "$DM_TEST_DIR/args"
+echo '{"exit":3,"reason":"mark"}'
+`)
+	t.Setenv("DM_TEST_DIR", dir)
+	r := &dmRunner{session: "s1", name: "sin-x", root: t.TempDir(), pane: "p1"}
+	got, err := r.WaitPane(context.Background(), "p1", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pane != "p1" || !got.Observed || got.Exit != 3 || got.Reason != "mark" || got.TimedOut {
+		t.Fatalf("wait = %+v, want exit 3 from the mark", got)
+	}
+	args := strings.Join(readLines(t, filepath.Join(dir, "args")), " ")
+	for _, want := range []string{"wait", "p1", "--json", "-s", "s1"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("dm wait argv = %q, want %q", args, want)
+		}
 	}
 }
 
