@@ -237,12 +237,12 @@ func TestToolBlockSummaryWrapsTheCommand(t *testing.T) {
 		}
 		var painted []string
 		for _, row := range rows[1 : len(rows)-2] {
-			if row[1].FG != th.Palette.RailDim {
-				t.Errorf("%d: a summary row is not dim: %+v", width, row[1])
+			if row[2].FG != th.Palette.RailDim {
+				t.Errorf("%d: a summary row is not dim: %+v", width, row[2])
 			}
 			painted = append(painted, strings.TrimRight(blockInside(t, row), " "))
 		}
-		if got := rows[len(rows)-2][1].FG; got != th.Palette.RailText {
+		if got := rows[len(rows)-2][2].FG; got != th.Palette.RailText {
 			t.Errorf("%d: the body row is not in the body's ink: %+v", width, got)
 		}
 		shown := want
@@ -288,21 +288,38 @@ func TestToolBlockWithoutArgsKeepsItsShape(t *testing.T) {
 	}
 }
 
-// TestToolBlockSurfacesTheTint pins the block's own surface: every row of a
-// call, borders included, sits on the green tint, and the ground between turns
-// does not.
+// TestToolBlockSurfacesTheTint pins the panel: the frame cells stay on the
+// ground, because a character cell is bigger than its glyph and a tint behind
+// the border would show as a band outside the line, and the panel between them
+// carries the tint.
 func TestToolBlockSurfacesTheTint(t *testing.T) {
 	tint := blockBG()
 	if tint == th.Palette.RailBG {
 		t.Fatal("the block tint is the rail ground: a call would not read as its own surface")
 	}
-	for y, row := range blockRowsAt(40, "bash", `{"command":"ls"}`, "ok") {
-		for _, seg := range row {
-			if seg.BG != tint {
-				t.Errorf("row %d segment %q is on %+v, want the block tint %+v", y, seg.Text, seg.BG, tint)
+	rows := blockRowsAt(40, "bash", `{"command":"ls"}`, "ok")
+
+	frame := func(row int) {
+		for _, seg := range rows[row] {
+			if seg.BG != th.Palette.RailBG {
+				t.Errorf("frame row %d segment %q is on %+v, want the ground", row, seg.Text, seg.BG)
 			}
 		}
 	}
+	frame(0)
+	frame(len(rows) - 1)
+
+	for y, row := range rows[1 : len(rows)-1] {
+		if first, last := row[0], row[len(row)-1]; first.BG != th.Palette.RailBG || last.BG != th.Palette.RailBG {
+			t.Errorf("panel row %d: the verticals are on %+v and %+v, want the ground", y+1, first.BG, last.BG)
+		}
+		for _, seg := range row[1 : len(row)-1] {
+			if seg.BG != tint {
+				t.Errorf("panel row %d segment %q is on %+v, want the tint %+v", y+1, seg.Text, seg.BG, tint)
+			}
+		}
+	}
+
 	m := newModel("main")
 	for _, seg := range m.ground(40) {
 		if seg.BG != th.Palette.RailBG {

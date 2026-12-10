@@ -1062,8 +1062,11 @@ func sizeBytes(n int) string {
 // run of border to the far corner. Only the name belongs here: the args sit
 // inside the box, so the title never ends against cut text.
 func (m *model) blockTop(width int, name string) []segment.Seg {
-	border := segment.Seg{FG: th.Palette.RailDim, BG: blockBG()}
-	nameSeg := segment.Seg{Text: sanitize(name, blockInset), FG: th.States["working"].Colour, BG: blockBG()}
+	// The frame stands on the ground: a character cell is taller and wider than
+	// the glyph it holds, so a tint behind the border would show as a band
+	// outside the line. The panel inside the frame carries the tint instead.
+	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
+	nameSeg := segment.Seg{Text: sanitize(name, blockInset), FG: th.States["working"].Colour, BG: th.Palette.RailBG}
 	budget := max(width-3, 0)
 	if cells.Cells(nameSeg.Text) > budget {
 		nameSeg.Text = cells.Clip(nameSeg.Text, budget)
@@ -1080,9 +1083,10 @@ func (m *model) blockTop(width int, name string) []segment.Seg {
 	return []segment.Seg{top, nameSeg, end}
 }
 
-// blockBG is the surface behind a tool block: the rail ground lifted toward
+// blockBG is the surface inside a tool block: the rail ground lifted toward
 // the palette's green, so a call reads as its own surface against an answer.
-// The amount is taste, so it is a constant here rather than a theme key.
+// It is the panel the frame encloses, never the frame itself. The amount is
+// taste, so it is a constant here rather than a theme key.
 func blockBG() theme.RGB {
 	return mixRGB(th.Palette.RailBG, th.Accents[5], 0.14)
 }
@@ -1099,24 +1103,28 @@ func (m *model) blockDimLine(width int, text string) []segment.Seg {
 	return m.blockRow(width, text, th.Palette.RailDim)
 }
 
-// blockRow is one row between the verticals, padded to the inner width.
+// blockRow is one row between the verticals: the frame cells on the ground,
+// and the panel between them, padding included, on the block's own surface.
 func (m *model) blockRow(width int, text string, fg theme.RGB) []segment.Seg {
 	inner := max(width-4, 0)
-	border := segment.Seg{FG: th.Palette.RailDim, BG: blockBG()}
-	lead := border
-	lead.Text = th.Glyphs.BorderVertical + strings.Repeat(" ", blockInset-1)
-	tail := border
-	tail.Text = " " + th.Glyphs.BorderVertical
+	glyph := func(text string) segment.Seg {
+		return segment.Seg{Text: text, FG: th.Palette.RailDim, BG: th.Palette.RailBG}
+	}
+	panel := func(text string) segment.Seg {
+		return segment.Seg{Text: text, BG: blockBG()}
+	}
 	return []segment.Seg{
-		lead,
+		glyph(th.Glyphs.BorderVertical),
+		panel(strings.Repeat(" ", blockInset-1)),
 		{Text: padTo(cells.Clip(text, inner), inner), FG: fg, BG: blockBG()},
-		tail,
+		panel(" "),
+		glyph(th.Glyphs.BorderVertical),
 	}
 }
 
 // blockBottom closes the block with the horizontal run the top opened.
 func (m *model) blockBottom(width int) []segment.Seg {
-	border := segment.Seg{FG: th.Palette.RailDim, BG: blockBG()}
+	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
 	lead := border
 	lead.Text = th.Glyphs.BorderBottomLeft + strings.Repeat(th.Glyphs.BorderHorizontal, max(width-2, 0))
 	tail := border
