@@ -211,6 +211,7 @@ func newRegistry(c toolsConfig) *registry {
 	// door registers nothing, so the model is offered no verb it cannot run.
 	if r.dm != nil {
 		r.addDM()
+		r.addBoxWatch()
 	}
 
 	if r.asker != nil {
