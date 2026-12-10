@@ -398,3 +398,47 @@ func TestSessionReadsWhileWriting(t *testing.T) {
 		}
 	}
 }
+
+// TestSessionFileRecordReplays proves the read records survive a restart: the
+// last hash for a path is restored, other paths have none, and the record
+// carries the path and the hash.
+func TestSessionFileRecordReplays(t *testing.T) {
+	dir := t.TempDir()
+	path := "/work/a.txt"
+	first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
+
+	s, err := OpenSession(dir, "files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordFile(path, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordFile(path, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	re, err := OpenSession(dir, "files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = re.Close() }()
+
+	got, ok := re.FileHash(path)
+	if !ok || got != second {
+		t.Fatalf("restored hash = %q, %v, want the last record", got, ok)
+	}
+	if _, ok := re.FileHash("/work/other.txt"); ok {
+		t.Fatal("a path never recorded came back with a hash")
+	}
+	recs := re.Transcript()
+	if len(recs) != 2 {
+		t.Fatalf("transcript = %+v, want the two file records", recs)
+	}
+	if recs[1].Kind != "file" || recs[1].Note != path || recs[1].Body != second {
+		t.Fatalf("file record = %+v, want the path and hash", recs[1])
+	}
+}

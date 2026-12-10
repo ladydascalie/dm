@@ -6,8 +6,11 @@ package sinview
 // same, because the command surface is the stable contract.
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,6 +39,9 @@ type dmRunner struct {
 	pane    string
 	name    string
 	root    string
+	// state is sin's state root. The shelf's script lives under it, so the
+	// file is regenerable and never a config path.
+	state   string
 	log     *sin.Session
 	reclaim bool
 	// group is the shelf group every pane this runner creates joins. The live
@@ -59,6 +65,7 @@ func newRunner(cfg sin.Config, log *sin.Session) sin.Runner {
 		session: os.Getenv("DM_SESSION"),
 		name:    "sin-" + log.ID(),
 		root:    cfg.Workspace,
+		state:   cfg.State,
 		log:     log,
 		group:   sinShelfGroup,
 	}
@@ -79,7 +86,9 @@ func newRunner(cfg sin.Config, log *sin.Session) sin.Runner {
 // failure runs the command locally and says so in the output.
 func (r *dmRunner) Exec(ctx context.Context, cmdline string) (string, int, error) {
 	if err := r.ensure(ctx); err != nil {
-		return "", -1, err
+		// The command has not been written anywhere yet, so a pane sin cannot
+		// make is a bypass, not a lost command.
+		return r.runLocal(ctx, cmdline, paneFailure{cause: err})
 	}
 	if r.reclaim {
 		r.interrupt()
@@ -115,12 +124,16 @@ func (r *dmRunner) Exec(ctx context.Context, cmdline string) (string, int, error
 			err = r.write(ctx, line)
 		}
 		if err != nil {
-			return r.runLocal(ctx, cmdline, err)
+			return r.runLocal(ctx, cmdline, paneFailure{cause: err, wrote: true})
 		}
 	}
 	if err := waitFile(ctx, status); err != nil {
+		// A timeout is not a fallback: the command may already have side
+		// effects, so rerunning it locally would run it twice. Stop the pane
+		// and name both the pane and the command.
 		r.interrupt()
-		return "", -1, err
+		return "", -1, fmt.Errorf("pane %s: the command did not finish (%s): %w",
+			r.pane, clipLine(cmdline, 200), err)
 	}
 
 	code := 0
@@ -136,34 +149,177 @@ func (r *dmRunner) Exec(ctx context.Context, cmdline string) (string, int, error
 	return string(b), code, nil
 }
 
-// runLocal runs the command as a child process when the pane refused the line
-// twice, and prefixes the output with one line naming the transport failure and
-// saying the pane was bypassed. A command the pane cannot take is still owed its
-// answer.
-func (r *dmRunner) runLocal(ctx context.Context, cmdline string, cause error) (string, int, error) {
+// paneFailure is one transport failure: what dm said and whether the command
+// had already been written to the pane.
+type paneFailure struct {
+	cause error
+	wrote bool
+}
+
+// runLocal runs the command as a child process when the pane could not be made
+// or refused the line twice, and prefixes the output with one line naming the
+// transport failure and saying the pane was bypassed. A command the pane cannot
+// take is still owed its answer.
+func (r *dmRunner) runLocal(ctx context.Context, cmdline string, f paneFailure) (string, int, error) {
+	what := "pane write failed"
+	if !f.wrote {
+		what = "pane creation failed"
+	}
+	// One transport failure is one fail record, so --stats names the outage
+	// once even when a retry follows it.
+	r.recordFail(fmt.Sprintf("pane %s: %v; the command ran locally: %s",
+		r.paneName(), f.cause, clipLine(cmdline, 200)))
+
 	out, code, err := sin.LocalRunner{Root: r.root}.Exec(ctx, cmdline)
 	if err != nil {
-		return "", -1, fmt.Errorf("pane write failed (%v) and the local fallback failed: %w", cause, err)
+		return "", -1, fmt.Errorf("%s (%v) and the local fallback failed: %w", what, f.cause, err)
 	}
-	note := fmt.Sprintf("pane write failed (%s); the pane was bypassed and the command ran locally",
-		clipLine(cause.Error(), 200))
+	note := fmt.Sprintf("%s (%s); the pane was bypassed and the command ran locally",
+		what, clipLine(f.cause.Error(), 200))
 	return note + "\n" + out, code, nil
 }
 
 // Shelf starts a command in its own shelved run and returns its pane id at
 // once. It registers with dm dev, so the run carries its repo, worktree and
 // branch, and `dm dev ls` finds it later.
+//
+// The command travels as a script path, not as an argv element. A comma in the
+// command is legal shell, but dm's own parse refuses it in an argv, and the
+// path is under the state directory where the file can be remade.
 func (r *dmRunner) Shelf(ctx context.Context, cmdline string) (string, error) {
+	script, err := r.shelfScript(cmdline)
+	if err != nil {
+		return "", err
+	}
 	args := []string{"dev", "--shelf"}
 	if r.group != "" {
 		args = append(args, "--group", r.group)
 	}
-	args = append(args, "sh", "-lc", cmdline)
+	args = append(args, "sh", script)
 	out, err := r.call(ctx, r.root, args...)
 	if err != nil {
 		return "", fmt.Errorf("shelf: %w", err)
 	}
 	return strings.TrimSpace(out), nil
+}
+
+// shelfScript writes the command to a script under the session state directory
+// and returns its path. The name is a hash, so it carries no comma and cannot
+// clash with a sibling session. The file is regenerated from the command on
+// every call, so state is disposable.
+func (r *dmRunner) shelfScript(cmdline string) (string, error) {
+	if r.state == "" {
+		return "", fmt.Errorf("shelf: no state directory for the script")
+	}
+	dir := filepath.Join(r.state, "shelf")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("shelf: %w", err)
+	}
+	name := fmt.Sprintf("shelf-%s-%s.sh", shortHash(r.session), shortHash(cmdline))
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+cmdline+"\n"), 0o755); err != nil {
+		return "", fmt.Errorf("shelf: %w", err)
+	}
+	return path, nil
+}
+
+// shortHash is the first four bytes of a SHA-256, as hex. It names a generated
+// file without any character a shell or dm's argv parse could refuse.
+func shortHash(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:4])
+}
+
+// recordFail writes one fail record through the session log, source exec. A
+// runner with no log records nothing.
+func (r *dmRunner) recordFail(text string) {
+	if r.log == nil {
+		return
+	}
+	_ = r.log.Fail("exec", text)
+}
+
+// paneName names the pane in a failure, even when the failure is that no pane
+// was made: the name sin would have given it is the useful one there.
+func (r *dmRunner) paneName() string {
+	if r.pane != "" {
+		return r.pane
+	}
+	return r.name
+}
+
+// paneTarget resolves a read or wait target. An empty target is the session's
+// own pane, the one a bash command lands in.
+func (r *dmRunner) paneTarget(ctx context.Context, target string) (string, error) {
+	if target != "" {
+		return target, nil
+	}
+	return r.Pane(ctx)
+}
+
+// ReadPane returns a pane's screen, or its history above the screen when
+// scrollback is set. dm's read verb owns both, so sin sends no terminal query of
+// its own.
+func (r *dmRunner) ReadPane(ctx context.Context, target string, lines int, scrollback bool) (string, error) {
+	pane, err := r.paneTarget(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	args := []string{"read", pane}
+	switch {
+	case scrollback:
+		if lines <= 0 {
+			lines = 100
+		}
+		args = append(args, "--scrollback", strconv.Itoa(lines))
+	case lines > 0:
+		args = append(args, "--lines", strconv.Itoa(lines))
+	}
+	out, err := r.call(ctx, r.root, args...)
+	if err != nil {
+		return "", fmt.Errorf("pane %s: %w", pane, err)
+	}
+	return strings.TrimRight(out, "\n"), nil
+}
+
+// WaitPane waits for a pane's command to end. dm's wait verb sends the command's
+// stream to stderr and one JSON answer to stdout, so the answer is read alone
+// and the quiet-idle timeout is dm's.
+func (r *dmRunner) WaitPane(ctx context.Context, target string, timeout time.Duration) (sin.PaneWait, error) {
+	pane, err := r.paneTarget(ctx, target)
+	if err != nil {
+		return sin.PaneWait{}, err
+	}
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	out, runErr := dmCLIOut(ctx, r.root, dmArgs(r.session,
+		"wait", pane, "--timeout", timeout.String(), "--json")...)
+	var res struct {
+		Exit     *int   `json:"exit"`
+		Reason   string `json:"reason"`
+		TimedOut bool   `json:"timed_out"`
+	}
+	body := strings.TrimSpace(out)
+	if body != "" {
+		if jsonErr := json.Unmarshal([]byte(body), &res); jsonErr != nil {
+			if runErr != nil {
+				return sin.PaneWait{}, fmt.Errorf("pane %s: %w", pane, runErr)
+			}
+			return sin.PaneWait{}, fmt.Errorf("pane %s: wait reply: %w", pane, jsonErr)
+		}
+		w := sin.PaneWait{Pane: pane, Reason: res.Reason, TimedOut: res.TimedOut}
+		if res.Exit != nil {
+			w.Exit, w.Observed = *res.Exit, true
+		}
+		// A nonzero exit is the command's, not the wait's: the answer is the
+		// reply, and the CLI's own exit code says the same thing.
+		return w, nil
+	}
+	if runErr != nil {
+		return sin.PaneWait{}, fmt.Errorf("pane %s: %w", pane, runErr)
+	}
+	return sin.PaneWait{}, fmt.Errorf("pane %s: wait returned nothing", pane)
 }
 
 // ensure finds the session pane or makes one. The pane is created on the shelf,
@@ -606,6 +762,21 @@ func cliError(what string, err error, out string) error {
 		return fmt.Errorf("%s: %w: %s", what, err, msg)
 	}
 	return fmt.Errorf("%s: %w", what, err)
+}
+
+// dmCLIOut calls dm and returns its stdout alone. A machine-readable reply must
+// not be fused with a command's own stream, which wait sends to stderr.
+func dmCLIOut(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "dm", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return out.String(), cliError("dm "+args[0], err, errb.String())
+	}
+	return out.String(), nil
 }
 
 // dmCLIStdin runs a dm verb with a body on stdin, for the verbs that take one.

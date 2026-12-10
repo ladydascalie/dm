@@ -3,6 +3,8 @@ package sin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,11 +37,16 @@ type registry struct {
 	fns      map[string]toolSpec
 	sh       Runner
 	shelf    ShelfRunner
+	panes    PaneScreen
 	asker    Asker
 	hooks    Hooks
 	skills   map[string]Skill
 	session  string
 	toolsDir string
+	// scratch is the session's directory outside the workspace, where a probe
+	// file belongs. Empty means the session has no state root and no absolute
+	// path is allowed.
+	scratch string
 	// runtime is the interpreter the run tool names. Empty means auto.
 	runtime string
 	notes   []string
@@ -108,10 +115,20 @@ func newRegistry(c toolsConfig) *registry {
 		skills:     c.skills,
 		session:    c.session,
 		toolsDir:   c.toolsDir,
+		scratch:    ScratchDir(c.stateDir, c.session),
 		runtime:    c.runtime,
 		mcpClients: map[string]MCPClient{},
 		loaded:     map[string]bool{},
 		log:        c.log,
+	}
+	// The scratch directory is made at open, so the model's first probe file
+	// lands in a directory that is already there. A state root that refuses
+	// the directory leaves a note and no absolute path.
+	if r.scratch != "" {
+		if err := os.MkdirAll(r.scratch, 0o755); err != nil {
+			r.notes = append(r.notes, "scratch: "+err.Error())
+			r.scratch = ""
+		}
 	}
 	for _, name := range c.loaded {
 		r.loaded[name] = true
@@ -131,14 +148,22 @@ func newRegistry(c toolsConfig) *registry {
 	if c.mcp != nil {
 		r.connectMCP(*c.mcp)
 	}
-	r.add("read", "Read a file. Lines are numbered.", object(map[string]any{
-		"path":   strProp("Workspace-relative path."),
+	// The scratch directory is named in the description, so the model knows
+	// where a probe file belongs without guessing at an absolute path.
+	scratchNote := ""
+	pathDesc := "Workspace-relative path."
+	if r.scratch != "" {
+		scratchNote = " Absolute paths are allowed only under the scratch directory " + r.scratch + "."
+		pathDesc = "Workspace-relative path, or an absolute path under the scratch directory."
+	}
+	r.add("read", "Read a file. Lines are numbered."+scratchNote, object(map[string]any{
+		"path":   strProp(pathDesc),
 		"offset": intProp("1-based first line."),
 		"limit":  intProp("How many lines."),
 	}, "path"), r.read)
 
-	r.add("write", "Write a whole file.", object(map[string]any{
-		"path":    strProp("Workspace-relative path."),
+	r.add("write", "Write a whole file."+scratchNote, object(map[string]any{
+		"path":    strProp(pathDesc),
 		"content": strProp("Complete content."),
 	}, "path", "content"), r.write)
 
@@ -148,7 +173,7 @@ func newRegistry(c toolsConfig) *registry {
 		"new":  strProp("Replacement text."),
 	}, "path", "old", "new"), r.edit)
 
-	r.add("bash", "Run a shell command in the workspace.", object(map[string]any{
+	r.add("bash", "Run a shell command in the workspace. A shell's own file writes are not guarded by the read record.", object(map[string]any{
 		"command": strProp("Command, run with /bin/sh."),
 	}, "command"), r.bash)
 
@@ -178,6 +203,23 @@ func newRegistry(c toolsConfig) *registry {
 		r.add("shelf", "Start a command in its own shelf run. Returns a pane id.", object(map[string]any{
 			"command": strProp("Command, run with /bin/sh -lc."),
 		}, "command"), r.shelfTool)
+	}
+
+	// A pane the session owns is also a pane the model can look at and wait
+	// on. A runner with no pane has neither, so the tool does not exist there.
+	if ps, ok := sh.(PaneScreen); ok {
+		r.panes = ps
+		r.add("pane", "Read a pane's screen, or wait for its command to finish.", object(map[string]any{
+			"action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"read", "wait"},
+				"description": "read shows the screen; wait reports the exit code.",
+			},
+			"target":     strProp("Pane id. Omit for this session's own pane."),
+			"lines":      intProp("Rows to show. Default is the visible screen, or 100 for scrollback."),
+			"scrollback": map[string]any{"type": "boolean", "description": "Read history above the screen."},
+			"timeout":    intProp("Seconds a wait may sit quiet before it times out. Default 60."),
+		}, "action"), r.paneTool)
 	}
 
 	if r.asker != nil {
@@ -302,6 +344,9 @@ func (r *registry) read(_ context.Context, raw json.RawMessage) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
+	// The read records what it saw, so a later write or edit can tell whether
+	// the file changed under the session.
+	r.recordFile(path, b)
 	lines := strings.Split(string(b), "\n")
 	start := max(a.Offset-1, 0)
 	if start > len(lines) {
@@ -334,12 +379,16 @@ func (r *registry) write(_ context.Context, raw json.RawMessage) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
+	if err := r.fileGuard(path, a.Path); err != nil {
+		return "error: " + err.Error()
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "error: " + err.Error()
 	}
 	if err := os.WriteFile(path, []byte(a.Content), 0o644); err != nil {
 		return "error: " + err.Error()
 	}
+	r.recordFile(path, []byte(a.Content))
 	return fmt.Sprintf("wrote %d bytes to %s", len(a.Content), a.Path)
 }
 
@@ -356,6 +405,9 @@ func (r *registry) edit(_ context.Context, raw json.RawMessage) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
+	if err := r.fileGuard(path, a.Path); err != nil {
+		return "error: " + err.Error()
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return "error: " + err.Error()
@@ -370,10 +422,44 @@ func (r *registry) edit(_ context.Context, raw json.RawMessage) string {
 	case n > 1:
 		return fmt.Sprintf("error: that text occurs %d times; add context to make it unique", n)
 	}
-	if err := os.WriteFile(path, []byte(strings.Replace(body, a.Old, a.New, 1)), 0o644); err != nil {
+	next := []byte(strings.Replace(body, a.Old, a.New, 1))
+	if err := os.WriteFile(path, next, 0o644); err != nil {
 		return "error: " + err.Error()
 	}
+	r.recordFile(path, next)
 	return "edited " + a.Path
+}
+
+// fileGuard refuses a write or edit when the file changed since the session
+// last recorded its hash. A file the session never read has no record, so the
+// guard keeps today's behaviour there.
+func (r *registry) fileGuard(path, shown string) error {
+	if r.log == nil {
+		return nil
+	}
+	last, ok := r.log.FileHash(path)
+	if !ok {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%s changed since the session read it; read it again", shown)
+	}
+	sum := sha256.Sum256(b)
+	if hex.EncodeToString(sum[:]) != last {
+		return fmt.Errorf("%s changed since the session read it; read it again", shown)
+	}
+	return nil
+}
+
+// recordFile writes the hash of content for the resolved path. A registry with
+// no log records nothing, which is what a listing wants.
+func (r *registry) recordFile(path string, content []byte) {
+	if r.log == nil {
+		return
+	}
+	sum := sha256.Sum256(content)
+	_ = r.log.RecordFile(path, hex.EncodeToString(sum[:]))
 }
 
 func (r *registry) bash(ctx context.Context, raw json.RawMessage) string {
@@ -491,12 +577,79 @@ func (r *registry) shelfTool(ctx context.Context, raw json.RawMessage) string {
 	return fmt.Sprintf("running in pane %s", pane)
 }
 
-// resolve anchors a path to the workspace and refuses to leave it.
+// paneTool reads a pane's screen or waits for its command. The wait answers in
+// the pane's terms: the exit code and how the wait ended, or that it timed out.
+func (r *registry) paneTool(ctx context.Context, raw json.RawMessage) string {
+	var a struct {
+		Action     string `json:"action"`
+		Target     string `json:"target"`
+		Lines      int    `json:"lines"`
+		Scrollback bool   `json:"scrollback"`
+		Timeout    int    `json:"timeout"`
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return "error: " + err.Error()
+	}
+	name := a.Target
+	if name == "" {
+		name = "the session pane"
+	}
+
+	switch a.Action {
+	case "read":
+		readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		out, err := r.panes.ReadPane(readCtx, a.Target, a.Lines, a.Scrollback)
+		if err != nil {
+			return "error: " + err.Error()
+		}
+		out = strings.TrimRight(stripANSI(out), "\n")
+		if strings.TrimSpace(out) == "" {
+			return "(blank screen)"
+		}
+		return clip(out, 32*1024)
+	case "wait":
+		timeout := a.Timeout
+		if timeout <= 0 {
+			timeout = 60
+		}
+		wait := time.Duration(timeout) * time.Second
+		waitCtx, cancel := context.WithTimeout(ctx, wait+time.Minute)
+		defer cancel()
+		got, err := r.panes.WaitPane(waitCtx, a.Target, wait)
+		if err != nil {
+			if waitCtx.Err() != nil {
+				return fmt.Sprintf("pane %s: timed out after %s", name, wait)
+			}
+			return "error: " + err.Error()
+		}
+		if pane := got.Pane; pane != "" {
+			name = pane
+		}
+		switch {
+		case got.TimedOut:
+			return fmt.Sprintf("pane %s: timed out after %s", name, wait)
+		case got.Observed:
+			return fmt.Sprintf("pane %s: exit %d (%s)", name, got.Exit, got.Reason)
+		default:
+			return fmt.Sprintf("pane %s: exit unknown (%s)", name, got.Reason)
+		}
+	default:
+		return `error: action must be "read" or "wait"`
+	}
+}
+
+// resolve anchors a path to the workspace and refuses to leave it. An absolute
+// path is allowed only inside the session's scratch directory, because that is
+// where a probe file belongs and the checkout must not collect them.
 func (r *registry) resolve(p string) (string, error) {
 	if p == "" {
 		return "", fmt.Errorf("path is empty")
 	}
 	if filepath.IsAbs(p) {
+		if r.inScratch(p) {
+			return filepath.Clean(p), nil
+		}
 		return "", fmt.Errorf("path must be relative to the workspace")
 	}
 	clean := filepath.Clean(p)
@@ -504,6 +657,19 @@ func (r *registry) resolve(p string) (string, error) {
 		return "", fmt.Errorf("path %q escapes the workspace", p)
 	}
 	return filepath.Join(r.root, clean), nil
+}
+
+// inScratch reports whether p is the scratch directory or sits under it. A
+// sibling whose name merely starts with the scratch name is not under it.
+func (r *registry) inScratch(p string) bool {
+	if r.scratch == "" {
+		return false
+	}
+	rel, err := filepath.Rel(r.scratch, filepath.Clean(p))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 func object(props map[string]any, required ...string) map[string]any {

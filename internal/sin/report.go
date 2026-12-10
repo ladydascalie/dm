@@ -53,6 +53,12 @@ func ReportConfig(w io.Writer, cfg Config) {
 	presence(w, "tools", filepath.Join(cfg.Dir, "tools"))
 	presence(w, "shipped", filepath.Join(cfg.State, "tools"))
 	presence(w, "state", cfg.State)
+	// The scratch root is where a session's probe files live. A config verb
+	// resolves no session, so the row names the root, not one session's
+	// directory under it.
+	if root := ScratchRoot(cfg.State); root != "" {
+		presence(w, "scratch", root)
+	}
 }
 
 // runtimeRow names the interpreter a run call would use and where it lives. An
