@@ -644,11 +644,13 @@ func TestBoxKeyFollowsTheLogNotTheDoor(t *testing.T) {
 // TestAskPayload pins the body dm ask open reads: a label per option.
 func TestAskPayload(t *testing.T) {
 	body, err := askPayload([]sin.Question{{
-		Question:           "Which base?",
-		Header:             "base",
-		Options:            []string{"main", "old"},
-		OptionDescriptions: []string{"the trunk", ""},
-		MultiSelect:        true,
+		Question: "Which base?",
+		Header:   "base",
+		Options: []sin.AskOption{
+			{Label: "main", Description: "the trunk"},
+			{Label: "old"},
+		},
+		MultiSelect: true,
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -684,7 +686,7 @@ func TestAskPayload(t *testing.T) {
 // TestFormatAnswer pins the prose: the label, never the index, and the three
 // endings.
 func TestFormatAnswer(t *testing.T) {
-	questions := []sin.Question{{Question: "Which base?", Options: []string{"main", "old"}}}
+	questions := []sin.Question{{Question: "Which base?", Options: []sin.AskOption{{Label: "main"}, {Label: "old"}}}}
 
 	pending := formatAnswer(questions, dmAwaitReply{Pending: true})
 	if !strings.HasPrefix(pending, "pending:") {
@@ -757,7 +759,7 @@ esac
 	t.Setenv("DM_TEST_DIR", dir)
 	a := dmAsker{session: "s1", pane: "p1"}
 	got, err := a.Ask(context.Background(), sin.AskRequest{
-		Questions: []sin.Question{{Question: "Which?", Options: []string{"one", "two"}}},
+		Questions: []sin.Question{{Question: "Which?", Options: []sin.AskOption{{Label: "one"}, {Label: "two"}}}},
 		Timeout:   time.Minute,
 		CallID:    "call1",
 	})
@@ -930,7 +932,7 @@ func gateRequest() sin.AskRequest {
 		Questions: []sin.Question{{
 			Header:   "turn gate",
 			Question: "The turn has run 96 rounds and spent $0.42. Continue for 96 more, or hand off?",
-			Options:  []string{"Continue", "Hand off"},
+			Options:  []sin.AskOption{{Label: "Continue"}, {Label: "Hand off"}},
 		}},
 		Timeout:  time.Minute,
 		Gate:     true,

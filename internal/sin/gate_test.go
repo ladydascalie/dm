@@ -176,11 +176,11 @@ func TestGateAsksAtTheBoundaryAndExtendsTheAllowance(t *testing.T) {
 	if want := "The turn has run 2 rounds. Continue for 2 more, or hand off?"; first.Question != want {
 		t.Fatalf("question = %q, want %q", first.Question, want)
 	}
-	if len(first.Options) != 2 || first.Options[0] != "Continue" || first.Options[1] != "Hand off" {
-		t.Fatalf("options = %q", first.Options)
+	if len(first.Options) != 2 || first.Options[0].Label != "Continue" || first.Options[1].Label != "Hand off" {
+		t.Fatalf("options = %+v", first.Options)
 	}
-	if len(first.OptionDescriptions) != 2 || first.OptionDescriptions[0] == "" || first.OptionDescriptions[1] == "" {
-		t.Fatalf("descriptions = %q, want one line each", first.OptionDescriptions)
+	if first.Options[0].Description == "" || first.Options[1].Description == "" {
+		t.Fatalf("descriptions = %+v, want one line each", first.Options)
 	}
 	if ask.requests[0].Timeout != gateTimeout {
 		t.Fatalf("timeout = %v, want %v", ask.requests[0].Timeout, gateTimeout)
@@ -419,14 +419,14 @@ func TestGateAtTheTokenCap(t *testing.T) {
 			}
 
 			first := ask.requests[0].Questions[0]
-			if first.Header != "turn gate" || len(first.Options) != 2 || first.Options[0] != "Continue" {
+			if first.Header != "turn gate" || len(first.Options) != 2 || first.Options[0].Label != "Continue" {
 				t.Fatalf("cap question = %+v", first)
 			}
 			if !strings.Contains(first.Question, "1000") || !strings.Contains(first.Question, "1100") {
 				t.Fatalf("question = %q, want the spend and the cap", first.Question)
 			}
-			if !strings.Contains(first.OptionDescriptions[0], "2000") {
-				t.Fatalf("description = %q, want the doubled cap", first.OptionDescriptions[0])
+			if !strings.Contains(first.Options[0].Description, "2000") {
+				t.Fatalf("description = %q, want the doubled cap", first.Options[0].Description)
 			}
 			if len(recs) != 1 || recs[0].Note != "continue" {
 				t.Fatalf("gate records = %+v", recs)
@@ -576,7 +576,10 @@ func TestAskToolIsNotAGate(t *testing.T) {
 	dir := t.TempDir()
 	r := newRegistry(toolsConfig{root: dir, sh: LocalRunner{Root: dir}, session: "test", asker: ask})
 	args, _ := json.Marshal(map[string]any{
-		"questions": []map[string]any{{"question": "base?", "options": []string{"main"}}},
+		"questions": []map[string]any{{
+			"question": "base?",
+			"options":  []map[string]any{{"label": "main", "description": "the trunk"}, {"label": "old"}},
+		}},
 	})
 
 	got := r.run(withCallID(context.Background(), "call7"), "ask", string(args))

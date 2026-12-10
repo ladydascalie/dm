@@ -568,15 +568,8 @@ func askPayload(questions []sin.Question) ([]byte, error) {
 	out := make([]dmQuestion, 0, len(questions))
 	for _, q := range questions {
 		dm := dmQuestion{Question: q.Question, Header: q.Header, MultiSelect: q.MultiSelect}
-		for i, label := range q.Options {
-			opt := dmOption{Label: label}
-			// A description sits beside its label at the same index, so a
-			// choice can say what it buys without the label carrying the
-			// explanation.
-			if i < len(q.OptionDescriptions) {
-				opt.Description = q.OptionDescriptions[i]
-			}
-			dm.Options = append(dm.Options, opt)
+		for _, o := range q.Options {
+			dm.Options = append(dm.Options, dmOption{Label: o.Label, Description: o.Description})
 		}
 		out = append(out, dm)
 	}
@@ -606,7 +599,7 @@ func formatAnswer(questions []sin.Question, reply dmAwaitReply) string {
 			if item.QuestionIndex >= 0 && item.QuestionIndex < len(questions) {
 				opts := questions[item.QuestionIndex].Options
 				if idx >= 0 && idx < len(opts) {
-					picked = append(picked, opts[idx])
+					picked = append(picked, opts[idx].Label)
 					continue
 				}
 			}
