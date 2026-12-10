@@ -50,6 +50,10 @@ type Config struct {
 	// SessionsDir is the pi sessions tree /api/session may read. Empty means
 	// ~/.pi/agent/sessions. Nothing outside it is ever opened.
 	SessionsDir string
+	// SinSessionsDir is sin's session tree the same endpoint may read. Empty
+	// means <state home>/sin/sessions. A pane reports its own file, so both
+	// trees are the roots and neither is guessed from the pane.
+	SinSessionsDir string
 	// Token is the access token. Run generates one when it is empty, so a
 	// forgotten token is never an open port.
 	Token string
