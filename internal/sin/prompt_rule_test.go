@@ -1,0 +1,50 @@
+package sin
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestSystemPromptRules loads the shipped preamble the way a session does and
+// holds the operating rules in it. A rule that lives only in prompts/system.md
+// is one override away from silence: the test reads the loaded Base, the exact
+// text every call pays for.
+func TestSystemPromptRules(t *testing.T) {
+	t.Setenv("SIN_PROMPT", "")
+	prompts := LoadPrompts(PromptPaths{Root: t.TempDir(), Home: t.TempDir()})
+	base := prompts.Base
+
+	cases := []struct {
+		rule string
+		want []string
+	}{
+		{
+			rule: "check before claiming",
+			want: []string{"Check before claiming", "read the code or run the help"},
+		},
+		{
+			rule: "never kill by name pattern",
+			want: []string{"Never kill a process by name pattern", "pane or pid"},
+		},
+		{
+			rule: "plan before a second pass",
+			want: []string{"call the plan tool before editing"},
+		},
+		{
+			rule: "read before edit",
+			want: []string{"Read a file before you edit it"},
+		},
+	}
+	for _, c := range cases {
+		for _, want := range c.want {
+			if !strings.Contains(base, want) {
+				t.Fatalf("%s: system prompt lacks %q; base = %q", c.rule, want, base)
+			}
+		}
+	}
+
+	// The plan rule has to name the tool a session can call, not a concept.
+	if !strings.Contains(base, "plan tool") {
+		t.Fatalf("system prompt does not name the plan tool; base = %q", base)
+	}
+}
