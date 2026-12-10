@@ -38,6 +38,7 @@ type searchHit struct {
 // text for the model: the origin, the name and a one-line description per hit,
 // then what was loaded and which server never connected.
 func (r *registry) toolSearch(_ context.Context, raw json.RawMessage) string {
+	r.ensureMCP()
 	var a struct {
 		Query string `json:"query"`
 		Limit int    `json:"limit"`

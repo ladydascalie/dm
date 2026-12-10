@@ -42,13 +42,34 @@ func mcpIdent(s string) string {
 	return b.String()
 }
 
+// startMCP puts the handshakes in the background. An agent calls it after
+// discovery, so the frame paints and takes typing while the servers answer;
+// ensureMCP is what every surface read waits on.
+func (r *registry) startMCP() {
+	if r.mcpDef == nil || r.mcpDone == nil {
+		return
+	}
+	r.mcpStarted.Store(true)
+	go r.ensureMCP()
+}
+
+// ensureMCP is the one gate between a caller and the MCP tools: the first one
+// connects, or waits for the background connect, and the rest pass through. It
+// is a no-op for a registry that connected synchronously or has no MCP.
+func (r *registry) ensureMCP() {
+	if r.mcpDone == nil {
+		return
+	}
+	r.mcpOnce.Do(func() {
+		r.connectMCP(*r.mcpDef)
+		close(r.mcpDone)
+	})
+}
+
 // connectMCP dials every enabled server and registers its tools. A server that
 // fails is dropped and noted; the others still arrive, because one broken
 // command must not take the tool surface with it.
 func (r *registry) connectMCP(m MCPConfig) {
-	// One context for every connection this build opens: closing it closes the
-	// stdio children, and the explicit close below reaps them.
-	r.mcpCtx, r.mcpCancel = context.WithCancel(context.Background())
 	var targets []MCPServer
 	for _, s := range m.Servers {
 		if !s.Enabled {
@@ -220,10 +241,14 @@ func mcpContentText(items []MCPContent) string {
 }
 
 // closeMCP releases every connection the build opened. A finished session
-// leaves no server process behind.
+// leaves no server process behind. A background connect is cancelled first and
+// joined, so it cannot write the client map after the close has cleared it.
 func (r *registry) closeMCP() {
 	if r.mcpCancel != nil {
 		r.mcpCancel()
+	}
+	if r.mcpStarted.Load() {
+		<-r.mcpDone
 	}
 	for _, c := range r.mcpClients {
 		_ = c.Close()

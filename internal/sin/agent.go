@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -147,6 +146,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		toolsDir: toolsDir,
 		runtime:  cfg.Runtime,
 		mcp:      mcp,
+		mcpWarm:  true,
 		mcpNote:  mcpNote,
 		log:      log,
 		loaded:   loadedTools(log),
@@ -157,6 +157,9 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		env = os.Getenv
 	}
 	a.notes = a.tools.discover(env)
+	// The server handshakes are a background job: the frame paints and takes
+	// typing while they run, and the first surface read waits for them.
+	a.tools.startMCP()
 	return a
 }
 
@@ -197,13 +200,7 @@ func (a *Agent) Tools() []Tool { return a.tools.list() }
 // Surface is the declared tool names, sorted: exactly what the model is offered
 // on the next call.
 func (a *Agent) Surface() []string {
-	decls := a.tools.decls()
-	names := make([]string, 0, len(decls))
-	for _, d := range decls {
-		names = append(names, d.Function.Name)
-	}
-	sort.Strings(names)
-	return names
+	return a.tools.currentNames()
 }
 
 // ToolNotes is what external tool discovery complained about, for the startup

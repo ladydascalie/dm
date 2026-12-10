@@ -178,6 +178,7 @@ type catalogEntry struct {
 // execution path every door shares, so a hidden tool is refused and a codemode
 // tool is reachable. A catalogue read is answered from the registry's own list.
 func (r *registry) scriptCall(ctx context.Context, frame bridgeFrame) (string, error) {
+	r.ensureMCP()
 	switch frame.Catalog {
 	case "":
 		// The script door cannot call itself: one bridge serves one script, so

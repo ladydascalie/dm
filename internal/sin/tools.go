@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -55,6 +57,13 @@ type registry struct {
 	mcpClients map[string]MCPClient
 	mcpCtx     context.Context
 	mcpCancel  context.CancelFunc
+	// mcpDef is the definition a warm start connects, and mcpOnce/mcpDone are
+	// its gate: the connect runs in the background, every surface read waits,
+	// and no reader can see half a tool surface.
+	mcpDef     *MCPConfig
+	mcpOnce    sync.Once
+	mcpDone    chan struct{}
+	mcpStarted atomic.Bool
 	// code is the session's script bridge. Nil when the host owns no pane, so
 	// a script has nowhere to live.
 	code *CodeBridge
@@ -85,8 +94,11 @@ type toolsConfig struct {
 	toolsDir string
 	// runtime is the configured interpreter. Empty means auto.
 	runtime string
-	// mcp is the definition to connect. Nil builds no MCP tools.
-	mcp *MCPConfig
+	// mcp is the definition to connect. Nil builds no MCP tools. mcpWarm
+	// starts that connect in the background: the caller starts it after
+	// discovery, and the first surface read waits for it.
+	mcp     *MCPConfig
+	mcpWarm bool
 	// mcpNote is a refused MCP file, kept so the startup line says why.
 	mcpNote string
 	// loaded is every tool a searched branch already declared.
@@ -145,10 +157,17 @@ func newRegistry(c toolsConfig) *registry {
 	if c.mcpNote != "" {
 		r.notes = append(r.notes, c.mcpNote)
 	}
-	// The build connects, so the declarations are on the surface before the
-	// model's first request.
+	// The MCP surface is either connected now, for a report or a test that
+	// reads it immediately, or warmed in the background by an agent, which
+	// cannot paint a frame until the handshakes finish otherwise.
 	if c.mcp != nil {
-		r.connectMCP(*c.mcp)
+		r.mcpDef = c.mcp
+		r.mcpCtx, r.mcpCancel = context.WithCancel(context.Background())
+		if c.mcpWarm {
+			r.mcpDone = make(chan struct{})
+		} else {
+			r.connectMCP(*c.mcp)
+		}
 	}
 	// The scratch directory is named in the description, so the model knows
 	// where a probe file belongs without guessing at an absolute path.
@@ -267,6 +286,15 @@ func (r *registry) declared(name string) bool {
 }
 
 func (r *registry) names() []string {
+	r.ensureMCP()
+	return r.currentNames()
+}
+
+// currentNames is the surface registered now, without waiting for a background
+// MCP connect. The resume note takes this: a note that waited for every
+// handshake would put the whole connect back on the open path, and the note is
+// about the tools the run was offered, not the ones still arriving.
+func (r *registry) currentNames() []string {
 	names := make([]string, 0, len(r.fns))
 	for name := range r.fns {
 		names = append(names, name)
@@ -294,6 +322,7 @@ func (r *registry) list() []Tool {
 // script's tools.<name>, and any later door. Hidden is refused here, so no door
 // reaches it.
 func (r *registry) callTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	r.ensureMCP()
 	spec, ok := r.fns[name]
 	if !ok {
 		return "", fmt.Errorf("no tool named %q", name)
