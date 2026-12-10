@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os/exec"
-	"time"
 )
 
 // Runner is where a command actually runs. The harness never forks the work
@@ -35,29 +34,6 @@ type PaneRunner interface {
 	Write(ctx context.Context, line string) error
 	// Interrupt sends ctrl-c into the pane.
 	Interrupt(ctx context.Context) error
-}
-
-// PaneWait is how a pane's wait ended: the command's exit code when the pane
-// could observe one, the reason the wait ended, and whether the timeout fired
-// before the command did.
-type PaneWait struct {
-	Pane     string
-	Exit     int
-	Observed bool
-	Reason   string
-	TimedOut bool
-}
-
-// PaneScreen is a PaneRunner that can show a pane's screen and wait on a
-// command. The pane tool is registered only for one, because a runner with no
-// pane has no screen to read and no command to wait on.
-type PaneScreen interface {
-	PaneRunner
-	// ReadPane returns a pane's screen, or its history above the screen when
-	// scrollback is set. An empty target names the session's own pane.
-	ReadPane(ctx context.Context, target string, lines int, scrollback bool) (string, error)
-	// WaitPane waits for the pane's command to end and reports how it ended.
-	WaitPane(ctx context.Context, target string, timeout time.Duration) (PaneWait, error)
 }
 
 // LocalRunner runs a command as a child process in Root. It is the default, and

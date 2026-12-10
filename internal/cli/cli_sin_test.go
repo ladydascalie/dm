@@ -114,6 +114,10 @@ func TestSinHeadlessFlags(t *testing.T) {
 				fmt.Sprintf("%-34s %-9s %s", "read", "direct", "builtin"),
 				fmt.Sprintf("%-34s %-9s %s", "skill", "direct", "builtin"),
 				fmt.Sprintf("%-34s %-9s %s", "ask", "direct", "builtin"),
+				// The dm door's two builtins: one tool over dm's verbs, and
+				// the box watch that reads lane events past a cursor.
+				fmt.Sprintf("%-34s %-9s %s", "dm", "direct", "builtin"),
+				fmt.Sprintf("%-34s %-9s %s", "box_watch", "direct", "builtin"),
 				// The five embedded wrappers were installed into state before
 				// discovery, so the report lists them by their shipped name.
 				fmt.Sprintf("%-34s %-9s %s", "ved-edit", "direct", "sin-tool-ved-edit"),

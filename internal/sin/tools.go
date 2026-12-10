@@ -37,7 +37,7 @@ type registry struct {
 	fns      map[string]toolSpec
 	sh       Runner
 	shelf    ShelfRunner
-	panes    PaneScreen
+	dm       DM
 	asker    Asker
 	hooks    Hooks
 	skills   map[string]Skill
@@ -75,6 +75,7 @@ type registry struct {
 type toolsConfig struct {
 	root    string
 	sh      Runner
+	dm      DM
 	asker   Asker
 	hooks   Hooks
 	skills  map[string]Skill
@@ -110,6 +111,7 @@ func newRegistry(c toolsConfig) *registry {
 		root:       c.root,
 		fns:        map[string]toolSpec{},
 		sh:         sh,
+		dm:         c.dm,
 		asker:      c.asker,
 		hooks:      hooks,
 		skills:     c.skills,
@@ -205,21 +207,11 @@ func newRegistry(c toolsConfig) *registry {
 		}, "command"), r.shelfTool)
 	}
 
-	// A pane the session owns is also a pane the model can look at and wait
-	// on. A runner with no pane has neither, so the tool does not exist there.
-	if ps, ok := sh.(PaneScreen); ok {
-		r.panes = ps
-		r.add("pane", "Read a pane's screen, or wait for its command to finish.", object(map[string]any{
-			"action": map[string]any{
-				"type":        "string",
-				"enum":        []string{"read", "wait"},
-				"description": "read shows the screen; wait reports the exit code.",
-			},
-			"target":     strProp("Pane id. Omit for this session's own pane."),
-			"lines":      intProp("Rows to show. Default is the visible screen, or 100 for scrollback."),
-			"scrollback": map[string]any{"type": "boolean", "description": "Read history above the screen."},
-			"timeout":    intProp("Seconds a wait may sit quiet before it times out. Default 60."),
-		}, "action"), r.paneTool)
+	// The dm door reaches every pane, the layout and the box. A host with no
+	// door registers nothing, so the model is offered no verb it cannot run.
+	if r.dm != nil {
+		r.addDM()
+		r.addBoxWatch()
 	}
 
 	if r.asker != nil {
@@ -575,68 +567,6 @@ func (r *registry) shelfTool(ctx context.Context, raw json.RawMessage) string {
 		return "error: " + err.Error()
 	}
 	return fmt.Sprintf("running in pane %s", pane)
-}
-
-// paneTool reads a pane's screen or waits for its command. The wait answers in
-// the pane's terms: the exit code and how the wait ended, or that it timed out.
-func (r *registry) paneTool(ctx context.Context, raw json.RawMessage) string {
-	var a struct {
-		Action     string `json:"action"`
-		Target     string `json:"target"`
-		Lines      int    `json:"lines"`
-		Scrollback bool   `json:"scrollback"`
-		Timeout    int    `json:"timeout"`
-	}
-	if err := json.Unmarshal(raw, &a); err != nil {
-		return "error: " + err.Error()
-	}
-	name := a.Target
-	if name == "" {
-		name = "the session pane"
-	}
-
-	switch a.Action {
-	case "read":
-		readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		out, err := r.panes.ReadPane(readCtx, a.Target, a.Lines, a.Scrollback)
-		if err != nil {
-			return "error: " + err.Error()
-		}
-		out = strings.TrimRight(stripANSI(out), "\n")
-		if strings.TrimSpace(out) == "" {
-			return "(blank screen)"
-		}
-		return clip(out, 32*1024)
-	case "wait":
-		timeout := a.Timeout
-		if timeout <= 0 {
-			timeout = 60
-		}
-		wait := time.Duration(timeout) * time.Second
-		waitCtx, cancel := context.WithTimeout(ctx, wait+time.Minute)
-		defer cancel()
-		got, err := r.panes.WaitPane(waitCtx, a.Target, wait)
-		if err != nil {
-			if waitCtx.Err() != nil {
-				return fmt.Sprintf("pane %s: timed out after %s", name, wait)
-			}
-			return "error: " + err.Error()
-		}
-		if pane := got.Pane; pane != "" {
-			name = pane
-		}
-		switch {
-		case got.TimedOut:
-			return fmt.Sprintf("pane %s: timed out after %s", name, wait)
-		case got.Observed:
-			return fmt.Sprintf("pane %s: exit %d (%s)", name, got.Exit, got.Reason)
-		default:
-			return fmt.Sprintf("pane %s: exit unknown (%s)", name, got.Reason)
-		}
-	default:
-		return `error: action must be "read" or "wait"`
-	}
 }
 
 // resolve anchors a path to the workspace and refuses to leave it. An absolute

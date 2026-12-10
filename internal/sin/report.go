@@ -160,6 +160,7 @@ func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
 	r := newRegistry(toolsConfig{
 		root:     cfg.Workspace,
 		sh:       runner,
+		dm:       o.DM,
 		asker:    o.Asker,
 		hooks:    hooks,
 		skills:   prompts.SkillMap(),
@@ -180,6 +181,11 @@ func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
 		env = os.Getenv
 	}
 	notes := r.discover(env)
+	// A build with no door registers no dm tool, and the listing says so by
+	// name: an operator reading it learns the verbs are absent, not missing.
+	if o.DM == nil {
+		fmt.Fprintln(w, "note: dm has no door, so no dm tool is registered")
+	}
 	for _, t := range r.list() {
 		fmt.Fprintf(w, "%-34s %-9s %s\n", t.Name, t.Exposure, t.Origin)
 	}

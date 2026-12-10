@@ -248,80 +248,6 @@ func (r *dmRunner) paneName() string {
 	return r.name
 }
 
-// paneTarget resolves a read or wait target. An empty target is the session's
-// own pane, the one a bash command lands in.
-func (r *dmRunner) paneTarget(ctx context.Context, target string) (string, error) {
-	if target != "" {
-		return target, nil
-	}
-	return r.Pane(ctx)
-}
-
-// ReadPane returns a pane's screen, or its history above the screen when
-// scrollback is set. dm's read verb owns both, so sin sends no terminal query of
-// its own.
-func (r *dmRunner) ReadPane(ctx context.Context, target string, lines int, scrollback bool) (string, error) {
-	pane, err := r.paneTarget(ctx, target)
-	if err != nil {
-		return "", err
-	}
-	args := []string{"read", pane}
-	switch {
-	case scrollback:
-		if lines <= 0 {
-			lines = 100
-		}
-		args = append(args, "--scrollback", strconv.Itoa(lines))
-	case lines > 0:
-		args = append(args, "--lines", strconv.Itoa(lines))
-	}
-	out, err := r.call(ctx, r.root, args...)
-	if err != nil {
-		return "", fmt.Errorf("pane %s: %w", pane, err)
-	}
-	return strings.TrimRight(out, "\n"), nil
-}
-
-// WaitPane waits for a pane's command to end. dm's wait verb sends the command's
-// stream to stderr and one JSON answer to stdout, so the answer is read alone
-// and the quiet-idle timeout is dm's.
-func (r *dmRunner) WaitPane(ctx context.Context, target string, timeout time.Duration) (sin.PaneWait, error) {
-	pane, err := r.paneTarget(ctx, target)
-	if err != nil {
-		return sin.PaneWait{}, err
-	}
-	if timeout <= 0 {
-		timeout = 60 * time.Second
-	}
-	out, runErr := dmCLIOut(ctx, r.root, dmArgs(r.session,
-		"wait", pane, "--timeout", timeout.String(), "--json")...)
-	var res struct {
-		Exit     *int   `json:"exit"`
-		Reason   string `json:"reason"`
-		TimedOut bool   `json:"timed_out"`
-	}
-	body := strings.TrimSpace(out)
-	if body != "" {
-		if jsonErr := json.Unmarshal([]byte(body), &res); jsonErr != nil {
-			if runErr != nil {
-				return sin.PaneWait{}, fmt.Errorf("pane %s: %w", pane, runErr)
-			}
-			return sin.PaneWait{}, fmt.Errorf("pane %s: wait reply: %w", pane, jsonErr)
-		}
-		w := sin.PaneWait{Pane: pane, Reason: res.Reason, TimedOut: res.TimedOut}
-		if res.Exit != nil {
-			w.Exit, w.Observed = *res.Exit, true
-		}
-		// A nonzero exit is the command's, not the wait's: the answer is the
-		// reply, and the CLI's own exit code says the same thing.
-		return w, nil
-	}
-	if runErr != nil {
-		return sin.PaneWait{}, fmt.Errorf("pane %s: %w", pane, runErr)
-	}
-	return sin.PaneWait{}, fmt.Errorf("pane %s: wait returned nothing", pane)
-}
-
 // ensure finds the session pane or makes one. The pane is created on the shelf,
 // so it never takes room in the layout and never takes focus.
 //
@@ -434,6 +360,40 @@ func (r *dmRunner) call(ctx context.Context, dir string, args ...string) (string
 		return r.cli(ctx, dir, args...)
 	}
 	return dmCLI(ctx, dir, args...)
+}
+
+// dmDoor is sin's door to dm's own verbs: one argv in, one reply out. The door
+// owns the two things the harness must not know, the session flag and the
+// working directory, and it fills the one name the harness cannot carry: a pane
+// action with no target sends an empty argument where the pane id belongs, and
+// the door puts this session's own pane there.
+type dmDoor struct {
+	session string
+	root    string
+	pane    string
+}
+
+// newDoor builds the door once per registry. It exists even outside a pane: dm
+// answers for its default session, so a sin run from a bare shell can still
+// list panes and read the box.
+func newDoor(cfg sin.Config) sin.DM {
+	return dmDoor{session: os.Getenv("DM_SESSION"), root: cfg.Workspace, pane: os.Getenv("DM_PANE")}
+}
+
+// Run runs one dm verb in the workspace, under this session, and returns what
+// dm said.
+func (d dmDoor) Run(ctx context.Context, args ...string) (string, error) {
+	if len(args) == 0 {
+		return "", fmt.Errorf("dm: no verb")
+	}
+	// The empty slot is the harness asking for this session's own pane.
+	if len(args) > 1 && args[1] == "" {
+		if d.pane == "" {
+			return "", fmt.Errorf("dm %s: no target, and this session owns no pane", args[0])
+		}
+		args = append([]string{args[0], d.pane}, args[2:]...)
+	}
+	return dmCLI(ctx, d.root, dmArgs(d.session, args...)...)
 }
 
 // dmAsker puts the model's questions to the operator through dm's ask store.
