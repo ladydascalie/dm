@@ -34,16 +34,21 @@ func (NopHooks) Status(string, string) {}
 // Post does nothing.
 func (NopHooks) Post(string, string, string) {}
 
-// Question is one question the model puts to the operator. An option is a
-// label, because a bare index means nothing to the model. A description sits
-// beside its label at the same index, so a choice can say what it buys without
-// the label carrying the explanation.
+// AskOption is one choice of a question: the label the operator picks and the
+// line that says what it buys. A bare index means nothing to the model, so
+// every choice carries its label back in the answer.
+type AskOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// Question is one question the model puts to the operator, with the choices it
+// offers.
 type Question struct {
-	Question           string   `json:"question"`
-	Header             string   `json:"header,omitempty"`
-	Options            []string `json:"options,omitempty"`
-	OptionDescriptions []string `json:"optionDescriptions,omitempty"`
-	MultiSelect        bool     `json:"multiSelect,omitempty"`
+	Question    string      `json:"question"`
+	Header      string      `json:"header,omitempty"`
+	Options     []AskOption `json:"options,omitempty"`
+	MultiSelect bool        `json:"multiSelect,omitempty"`
 }
 
 // Boundary is the turn at a gate, as a host announces it: one line naming the

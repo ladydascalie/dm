@@ -103,9 +103,9 @@ type sessionSummary struct {
 }
 
 // session serves one pane's agent session as turns. The file comes from the
-// pane's OSC 7502 report, through the snapshot's SessionFile; the handler
-// never follows a path the pane did not report and never leaves the pi
-// sessions tree.
+// pane's OSC 7502 report, through the snapshot's SessionFile; the handler never
+// follows a path the pane did not report and never leaves the two session trees
+// it may read.
 func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
 	pane := r.URL.Query().Get("pane")
 	if !paneIDPattern.MatchString(pane) {
@@ -117,12 +117,12 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, statusFor(err), map[string]string{"error": err.Error()})
 		return
 	}
-	root, err := h.sessionsRoot()
+	roots, err := h.sessionRoots()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	file, err := resolveSession(root, reported)
+	file, err := resolveSession(roots, reported)
 	if err != nil {
 		writeJSON(w, statusFor(err), map[string]string{"error": err.Error()})
 		return
@@ -154,7 +154,7 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, statusFor(err), map[string]string{"error": err.Error()})
 		return
 	}
-	id, turns, err := parseSession(b)
+	id, turns, err := parseLog(b)
 	if err != nil {
 		writeJSON(w, statusFor(err), map[string]string{"error": err.Error()})
 		return
@@ -238,6 +238,21 @@ func (h *Handler) sessionFileFor(pane string) (string, error) {
 	return "", errNoSession
 }
 
+// sessionRoots is every tree a pane's session may live in: the pi sessions
+// tree and sin's session tree. A pane names one file; the reader opens it only
+// inside one of these.
+func (h *Handler) sessionRoots() ([]string, error) {
+	pi, err := h.sessionsRoot()
+	if err != nil {
+		return nil, err
+	}
+	sin, err := h.sinSessionsRoot()
+	if err != nil {
+		return nil, err
+	}
+	return []string{pi, sin}, nil
+}
+
 // sessionsRoot is the pi sessions tree the viewer may read: the config's
 // directory, or ~/.pi/agent/sessions.
 func (h *Handler) sessionsRoot() (string, error) {
@@ -252,15 +267,31 @@ func (h *Handler) sessionsRoot() (string, error) {
 	return filepath.Abs(dir)
 }
 
-// resolveSession returns the real path of p when it sits inside root. It
-// resolves symlinks on both sides first, so a link that points out of the tree
-// is refused instead of followed, whatever the pane's frame said.
-func resolveSession(root, p string) (string, error) {
-	if p == "" {
-		return "", errNoSession
+// sinSessionsRoot is sin's session tree the viewer may read: the config's
+// directory, or <state home>/sin/sessions. sin names a directory per workspace
+// under it, so the tree is the root and not one workspace's directory.
+func (h *Handler) sinSessionsRoot() (string, error) {
+	dir := h.cfg.SinSessionsDir
+	if dir == "" {
+		state := os.Getenv("XDG_STATE_HOME")
+		if state == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", fmt.Errorf("sin sessions: %w", err)
+			}
+			state = filepath.Join(home, ".local", "state")
+		}
+		dir = filepath.Join(state, "sin", "sessions")
 	}
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
+	return filepath.Abs(dir)
+}
+
+// resolveSession returns the real path of p when it sits inside one of roots.
+// It resolves symlinks on both sides first, so a link that points out of the
+// trees is refused instead of followed, whatever the pane's frame said. A root
+// that does not exist is skipped: sin absent is a tree with nothing in it.
+func resolveSession(roots []string, p string) (string, error) {
+	if p == "" {
 		return "", errNoSession
 	}
 	realFile, err := filepath.EvalSymlinks(p)
@@ -270,11 +301,18 @@ func resolveSession(root, p string) (string, error) {
 		}
 		return "", errRefused
 	}
-	rel, err := filepath.Rel(realRoot, realFile)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", errRefused
+	for _, root := range roots {
+		realRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(realRoot, realFile)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		return realFile, nil
 	}
-	return realFile, nil
+	return "", errRefused
 }
 
 // sessionLine is one JSONL record. Only the two types the viewer reads carry
@@ -596,12 +634,20 @@ func firstQuestion(m map[string]any) string {
 	return s
 }
 
-// exitLine matches the status pi's bash tool appends when a command fails.
-var exitLine = regexp.MustCompile(`Command exited with code (-?[0-9]+)`)
+// exitLine matches the status a bash tool appends when a command fails: pi
+// writes "Command exited with code N", and sin writes "exit: N" on its own line.
+var (
+	exitLine    = regexp.MustCompile(`Command exited with code (-?[0-9]+)`)
+	sinExitLine = regexp.MustCompile(`(?m)^exit: (-?[0-9]+)$`)
+)
 
-// exitFromText reads the exit code out of a bash result's text.
+// exitFromText reads the exit code out of a bash result's text, whichever
+// harness's bash tool wrote it.
 func exitFromText(text string) (int, bool) {
 	m := exitLine.FindStringSubmatch(text)
+	if m == nil {
+		m = sinExitLine.FindStringSubmatch(text)
+	}
 	if m == nil {
 		return 0, false
 	}

@@ -346,3 +346,86 @@ func TestWriteRecordsItsHash(t *testing.T) {
 		t.Fatalf("edit after write = %q, want the write's record to pass", got)
 	}
 }
+
+// askSchema is one level of a tool's JSON schema, so a test reads the nesting
+// the provider sees instead of the map the registry built.
+type askSchema struct {
+	Type       string               `json:"type"`
+	Required   []string             `json:"required"`
+	Properties map[string]askSchema `json:"properties"`
+	Items      *askSchema           `json:"items"`
+	MinItems   int                  `json:"minItems"`
+	MaxItems   int                  `json:"maxItems"`
+}
+
+// TestAskDeclarationTeachesTheBox pins the ask tool's teaching: the surface the
+// question lands on, and the option shape the box draws. A model that cannot
+// read that the choices are drawn as rows writes them into the question text,
+// and the operator gets a wall of prose with nothing to pick.
+func TestAskDeclarationTeachesTheBox(t *testing.T) {
+	dir := t.TempDir()
+	r := newRegistry(toolsConfig{root: dir, sh: LocalRunner{Root: dir}, session: "test", asker: &stubAsker{}})
+	decl := r.fns["ask"].decl
+	for _, want := range []string{"block until they answer", "drawn", "numbered choices", "put the decision in question", "2 to 4"} {
+		if !strings.Contains(strings.ToLower(decl.Function.Description), strings.ToLower(want)) {
+			t.Fatalf("the ask description does not say %q:\n%s", want, decl.Function.Description)
+		}
+	}
+
+	body, err := json.Marshal(decl.Function.Parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema askSchema
+	if err := json.Unmarshal(body, &schema); err != nil {
+		t.Fatal(err)
+	}
+	q := schema.Properties["questions"].Items
+	if len(q.Required) != 2 || q.Required[0] != "question" || q.Required[1] != "options" {
+		t.Fatalf("question required = %q, want question and options", q.Required)
+	}
+	opts := q.Properties["options"]
+	if opts.MinItems != askMinOptions || opts.MaxItems != askMaxOptions {
+		t.Fatalf("option count = %d to %d, want %d to %d", opts.MinItems, opts.MaxItems, askMinOptions, askMaxOptions)
+	}
+	// A choice is an object, so a label can say what it buys. A bare string
+	// leaves the box with nothing to draw beside the label.
+	if opts.Items == nil || opts.Items.Type != "object" {
+		t.Fatalf("option item = %+v, want an object", opts.Items)
+	}
+	for _, want := range []string{"label", "description"} {
+		if _, ok := opts.Items.Properties[want]; !ok {
+			t.Fatalf("an option has no %q field: %+v", want, opts.Items.Properties)
+		}
+	}
+	if len(opts.Items.Required) != 2 {
+		t.Fatalf("option required = %q, want label and description", opts.Items.Required)
+	}
+}
+
+// TestAskRefusesAQuestionWithoutChoices proves the tool refuses an ask the box
+// cannot draw as a decision, and refuses it before the operator is woken.
+func TestAskRefusesAQuestionWithoutChoices(t *testing.T) {
+	dir := t.TempDir()
+	ask := &stubAsker{}
+	r := newRegistry(toolsConfig{root: dir, sh: LocalRunner{Root: dir}, session: "test", asker: ask})
+
+	for _, opts := range [][]map[string]any{
+		nil,
+		{{"label": "only one", "description": "no choice at all"}},
+		{{"label": "a", "description": "x"}, {"label": "b"}, {"label": "c"}, {"label": "d"}, {"label": "e"}},
+	} {
+		q := map[string]any{"question": "Which?"}
+		if opts != nil {
+			q["options"] = opts
+		}
+		args, _ := json.Marshal(map[string]any{"questions": []any{q}})
+		got := r.run(context.Background(), "ask", string(args))
+		if !strings.Contains(got, "2 to 4 options") {
+			t.Fatalf("ask with %d options answered %q, want a refusal naming the count", len(opts), got)
+		}
+	}
+	if ask.calls != 0 {
+		t.Fatalf("the asker ran %d times, want none: a refused ask must not wake the operator", ask.calls)
+	}
+}

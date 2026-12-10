@@ -238,23 +238,7 @@ func newRegistry(c toolsConfig) *registry {
 	}
 
 	if r.asker != nil {
-		r.add("ask", "Ask the operator a question and wait for the answer. Use it when a decision is theirs.", object(map[string]any{
-			"questions": map[string]any{
-				"type":        "array",
-				"description": "One entry per question.",
-				"items": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"question":    strProp("The question, ending with a question mark."),
-						"header":      strProp("Short chip label."),
-						"options":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Choices. Empty for free text."},
-						"multiSelect": map[string]any{"type": "boolean", "description": "Several options may be picked."},
-					},
-					"required": []string{"question"},
-				},
-			},
-			"timeout": intProp("Seconds to wait. Default 300."),
-		}, "questions"), r.askTool)
+		r.add("ask", askAbout, askParams(), r.askTool)
 	}
 
 	return r
@@ -550,10 +534,68 @@ func (r *registry) loadSkillTool(_ context.Context, raw json.RawMessage) string 
 	return stripANSI(text)
 }
 
+// askAbout is the ask tool's description. It names the surface the question
+// lands on, because a model that cannot tell how its question is drawn writes
+// the choices into the question text instead of the option list.
+const askAbout = "Ask the operator a question and block until they answer. The question is drawn on their screen as numbered choices; they pick with a digit, space or enter, type their own answer, or escape to decline. Use it when a decision is theirs and the work cannot proceed without it." +
+	"\nPut the decision in question and the choices in options: 2 to 4 of them, each a short label and one line on what it buys. Never write the choices into the question text and never list them in your message, because the box draws every option for the operator to pick."
+
+// askParams is the ask tool's schema. The option list is an object per choice,
+// not a bare string, so a choice can say what it buys, and the count is bounded
+// because the box numbers the rows.
+func askParams() map[string]any {
+	return object(map[string]any{
+		"questions": map[string]any{
+			"type":        "array",
+			"description": "The questions to put to the operator, 1 to 4.",
+			"items": object(map[string]any{
+				"question": strProp("The decision, in a sentence or two, ending with a question mark. Say the situation; do not list the options here."),
+				"header":   strProp("A chip label of 16 cells or fewer, e.g. \"Scope\" or \"Branch\"."),
+				"options": map[string]any{
+					"type":        "array",
+					"description": "The choices, 2 to 4. The operator picks one, or types their own answer.",
+					"minItems":    askMinOptions,
+					"maxItems":    askMaxOptions,
+					"items": object(map[string]any{
+						"label":       strProp("The choice, 1 to 5 words."),
+						"description": strProp("What the choice means or what it costs, in one line."),
+					}, "label", "description"),
+				},
+				"multiSelect": map[string]any{"type": "boolean", "description": "True when several choices may be picked."},
+			}, "question", "options"),
+		},
+		"timeout": intProp("Seconds to wait. Default 300."),
+	}, "questions")
+}
+
+// askMinOptions is the fewest choices a question carries, and askMaxOptions the
+// most. One choice is not a decision, and the box draws one numbered row per
+// choice.
+const (
+	askMinOptions = 2
+	askMaxOptions = 4
+)
+
 // askArgs is the ask tool's arguments: the questions in the wire shape.
 type askArgs struct {
 	Questions []Question `json:"questions"`
 	Timeout   int        `json:"timeout"`
+}
+
+// checkAskOptions refuses a question that the box cannot draw as a decision:
+// too few choices to pick between, too many for the numbered rows, or a choice
+// with no label. The refusal names the count so the model can fix the call
+// instead of asking a question the operator can only answer by typing.
+func checkAskOptions(opts []AskOption) error {
+	if n := len(opts); n < askMinOptions || n > askMaxOptions {
+		return fmt.Errorf("give every question %d to %d options, got %d", askMinOptions, askMaxOptions, n)
+	}
+	for i, o := range opts {
+		if strings.TrimSpace(o.Label) == "" {
+			return fmt.Errorf("option %d has no label", i+1)
+		}
+	}
+	return nil
 }
 
 // askTool puts the model's question to the operator through the Asker. The
@@ -569,6 +611,9 @@ func (r *registry) askTool(ctx context.Context, raw json.RawMessage) string {
 	for _, q := range a.Questions {
 		if strings.TrimSpace(q.Question) == "" {
 			return "error: every question needs text"
+		}
+		if err := checkAskOptions(q.Options); err != nil {
+			return "error: " + err.Error()
 		}
 	}
 

@@ -253,24 +253,39 @@ func TestFocusShelvedPaneMovesTheShelf(t *testing.T) {
 	}
 }
 
-// TestClosePaneRefusesShelvedPane proves a shelved pane's PTY is never killed:
-// the close is refused and the pane's conn hears nothing.
-func TestClosePaneRefusesShelvedPane(t *testing.T) {
+// TestClosePaneClosesAShelvedPane proves a shelved pane closes like any other:
+// its row leaves the shelf, its state goes, its conn hears kill, and no window
+// moves. The shelf exists to park a pane, not to make it permanent.
+func TestClosePaneClosesAShelvedPane(t *testing.T) {
 	t.Parallel()
 	s, cl, conn, _, _, c := shelfServer(t, "rpcclosehelf")
 	spy := spyPane(t, s, c)
 	if m := rpcCall(t, s, cl, conn, wire.Msg{Type: "req", Action: "shelve-pane", Target: c, ID: 1}); !m.OK {
 		t.Fatalf("shelve: %s", m.Error)
 	}
-	wantErr(t, "close-pane", "on the shelf", rpcCall(t, s, cl, conn,
-		wire.Msg{Type: "req", Action: "close-pane", Target: c, ID: 2}))
 	s.mu.Lock()
-	_, live := s.st.Panes[c]
+	before := layout.AllPanes(s.st.ActiveWindow().Root)
+	beforeFocus := s.st.ActiveWindow().Focus
 	s.mu.Unlock()
-	if !live {
-		t.Fatal("the refused close dropped the shelved pane's state")
+	if m := rpcCall(t, s, cl, conn, wire.Msg{Type: "req", Action: "close-pane", Target: c, ID: 2}); !m.OK {
+		t.Fatalf("close-pane on the shelf: %s", m.Error)
 	}
-	spyEmpty(t, spy)
+	s.mu.Lock()
+	shelved := s.st.Shelved(c)
+	_, state := s.st.Panes[c]
+	_, paneConn := s.panes[c]
+	after := layout.AllPanes(s.st.ActiveWindow().Root)
+	focus := s.st.ActiveWindow().Focus
+	s.mu.Unlock()
+	if shelved || state || paneConn {
+		t.Fatalf("the close left the pane behind: shelved=%v state=%v conn=%v", shelved, state, paneConn)
+	}
+	if strings.Join(before, ",") != strings.Join(after, ",") || focus != beforeFocus {
+		t.Fatalf("the layout moved: before %v focus %q, after %v focus %q", before, beforeFocus, after, focus)
+	}
+	if got := readSpyUntil(t, spy, "kill"); got.Action != "kill" {
+		t.Fatalf("the pane heard %q, want kill", got.Action)
+	}
 }
 
 // TestShelvedPaneCountsForTheSession proves a shelved pane keeps the session
@@ -357,14 +372,16 @@ func TestToggleShelfFold(t *testing.T) {
 // error says which one the shelf holds.
 func TestShelfErrorNamesThePane(t *testing.T) {
 	t.Parallel()
-	s, cl, conn, _, _, c := shelfServer(t, "rpcnameerr")
-	if m := rpcCall(t, s, cl, conn, wire.Msg{Type: "req", Action: "shelve-pane", Target: c, ID: 1}); !m.OK {
-		t.Fatalf("shelve: %s", m.Error)
+	s, cl, conn, a, b, c := shelfServer(t, "rpcnameerr")
+	for i, id := range []string{c, b} {
+		if m := rpcCall(t, s, cl, conn, wire.Msg{Type: "req", Action: "shelve-pane", Target: id, ID: 10 + i}); !m.OK {
+			t.Fatalf("shelve %s: %s", id, m.Error)
+		}
 	}
-	m := rpcCall(t, s, cl, conn, wire.Msg{Type: "req", Action: "close-pane", Target: c, ID: 2})
-	if m.OK || !strings.Contains(m.Error, c) {
-		t.Fatalf("close error = %q, want it to name %q", m.Error, c)
-	}
+	// The shelf now holds two panes and the layout holds its last one, so the
+	// close is refused: the refusal names that pane and counts the shelf.
+	wantErr(t, "close-pane", a, rpcCall(t, s, cl, conn,
+		wire.Msg{Type: "req", Action: "close-pane", Target: a, ID: 3}))
 }
 
 // TestShelveLeavesASidePaneFocusAlone proves the focus rule: only a pane that

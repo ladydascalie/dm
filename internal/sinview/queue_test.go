@@ -211,14 +211,14 @@ func TestNewAndSessionStillRefuseWhileBusy(t *testing.T) {
 			fake := &queueChat{}
 			m := busyModel(t, fake)
 			m.session = "main"
-			opened := false
-			m.open = func(string) (*sin.Session, chat, error) {
-				opened = true
-				return nil, nil, nil
+			wasOpened := false
+			m.open = func(string) (opened, error) {
+				wasOpened = true
+				return opened{}, nil
 			}
 			m.setInput(line, len([]rune(line)))
 			m.command(line)
-			if opened {
+			if wasOpened {
 				t.Fatalf("%s opened a session while a turn was running", line)
 			}
 			if !m.noticeErr || !strings.Contains(m.notice, "busy") {

@@ -112,7 +112,7 @@ func TestModelAskKeepsItsOwnID(t *testing.T) {
 	a.gates = 7
 
 	answer, err := a.asker.Ask(context.Background(), AskRequest{
-		Questions: []Question{{Question: "base?", Options: []string{"main"}}},
+		Questions: []Question{{Question: "base?", Options: []AskOption{{Label: "main"}}}},
 		CallID:    "call_abc",
 	})
 	if err != nil {

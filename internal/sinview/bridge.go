@@ -49,6 +49,9 @@ type dmRunner struct {
 	state   string
 	log     *sin.Session
 	reclaim bool
+	// shelf is every background run this session started, by pane id, so the
+	// close takes the ones whose command outlived the session with it.
+	shelf []string
 	// group is the shelf group every pane this runner creates joins. The live
 	// session sets it, so its shell and the code bridge share one subheader
 	// away from the operator's dev runs. Empty is the default group, which the
@@ -208,7 +211,47 @@ func (r *dmRunner) Shelf(ctx context.Context, cmdline string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("shelf: %w", err)
 	}
-	return strings.TrimSpace(out), nil
+	id := strings.TrimSpace(out)
+	if id != "" {
+		r.shelf = append(r.shelf, id)
+	}
+	return id, nil
+}
+
+// Release ends the panes this session made on the shelf: the one its commands
+// ran in and every background run still going. A closed sin leaves no shell of
+// its own behind, and nobody else can close them, because a shelf pane is not in
+// a layout and close-pane used to refuse one.
+//
+// A pane already gone is the goal, not a failure: the exit path took it, and
+// the next run starts from a clean shelf either way.
+func (r *dmRunner) Release() {
+	if r.pane == "" && len(r.shelf) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// The session's own pane first: it is the one that leaks on every run, so a
+	// failure there is worth a record. A background run that is already gone is
+	// silent.
+	if id := r.pane; id != "" {
+		if err := r.closePane(ctx, id); err != nil {
+			r.recordFail(fmt.Sprintf("pane %s: release: %v", id, err))
+		}
+		r.pane = ""
+	}
+	for _, id := range r.shelf {
+		_ = r.closePane(ctx, id)
+	}
+	r.shelf = nil
+}
+
+// closePane asks the session to close one pane. A pane on the shelf closes like
+// any other, so the row and the shell go together.
+func (r *dmRunner) closePane(ctx context.Context, id string) error {
+	action := `{"action":"close-pane","target":` + jsonString(id) + `}`
+	_, err := r.execAction(ctx, action)
+	return err
 }
 
 // shelfScript writes the command to a script under the session state directory
@@ -568,15 +611,8 @@ func askPayload(questions []sin.Question) ([]byte, error) {
 	out := make([]dmQuestion, 0, len(questions))
 	for _, q := range questions {
 		dm := dmQuestion{Question: q.Question, Header: q.Header, MultiSelect: q.MultiSelect}
-		for i, label := range q.Options {
-			opt := dmOption{Label: label}
-			// A description sits beside its label at the same index, so a
-			// choice can say what it buys without the label carrying the
-			// explanation.
-			if i < len(q.OptionDescriptions) {
-				opt.Description = q.OptionDescriptions[i]
-			}
-			dm.Options = append(dm.Options, opt)
+		for _, o := range q.Options {
+			dm.Options = append(dm.Options, dmOption{Label: o.Label, Description: o.Description})
 		}
 		out = append(out, dm)
 	}
@@ -606,7 +642,7 @@ func formatAnswer(questions []sin.Question, reply dmAwaitReply) string {
 			if item.QuestionIndex >= 0 && item.QuestionIndex < len(questions) {
 				opts := questions[item.QuestionIndex].Options
 				if idx >= 0 && idx < len(opts) {
-					picked = append(picked, opts[idx])
+					picked = append(picked, opts[idx].Label)
 					continue
 				}
 			}

@@ -4,11 +4,13 @@ package sinview
 
 import (
 	"bytes"
+	"io"
 	"os/exec"
 	"strings"
 	"sync"
 	"testing"
 
+	"dm/internal/osc"
 	"dm/internal/sin"
 )
 
@@ -64,14 +66,14 @@ func TestResumeLineReachesStderr(t *testing.T) {
 	// The first open records the tree and prints nothing: there is no earlier
 	// run to compare with.
 	var fresh bytes.Buffer
-	_, firstAgent, err := openFor(cfg, sessions, Options{ErrOut: &fresh}, "resume", w)
+	openedFirst, err := openFor(cfg, sessions, Options{ErrOut: &fresh}, "resume", w)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fresh.Len() != 0 {
 		t.Fatalf("a fresh session printed %q", fresh.String())
 	}
-	if firstAgent.(interface{ Session() *sin.Session }).Session().LastNote("session") == "" {
+	if openedFirst.agent.(interface{ Session() *sin.Session }).Session().LastNote("session") == "" {
 		t.Fatal("a fresh session recorded no session note")
 	}
 
@@ -79,7 +81,7 @@ func TestResumeLineReachesStderr(t *testing.T) {
 	second := gitAt(t, repo, "rev-parse", "HEAD")
 
 	var moved bytes.Buffer
-	_, a, err := openFor(cfg, sessions, Options{ErrOut: &moved}, "resume", w)
+	openedAgain, err := openFor(cfg, sessions, Options{ErrOut: &moved}, "resume", w)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +95,69 @@ func TestResumeLineReachesStderr(t *testing.T) {
 	if strings.Count(line, "\n") != 1 {
 		t.Fatalf("stderr = %q, want exactly one line", line)
 	}
-	if !strings.Contains(a.(interface{ Prompts() sin.Prompts }).Prompts().System, "Re-read a file before you edit it") {
+	if !strings.Contains(openedAgain.agent.(interface{ Prompts() sin.Prompts }).Prompts().System, "Re-read a file before you edit it") {
 		t.Fatal("the prompt does not carry the resume paragraph")
+	}
+}
+
+// TestOpenReportsTheSessionToThePane proves a run inside a pane names the log it
+// writes, and that dm decodes the frame back to that path: dm web draws the
+// session instead of the screen only because this report lands.
+func TestOpenReportsTheSessionToThePane(t *testing.T) {
+	t.Setenv("DM_SESSION", "s1")
+	t.Setenv("DM_PANE", "w1p1")
+	cfg := sin.Config{Workspace: t.TempDir(), State: t.TempDir()}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := agentWiring{buf: &streamBuffer{}, mu: &sync.Mutex{}}
+
+	var out bytes.Buffer
+	sess, err := openFor(cfg, sessions, Options{Out: &out, ErrOut: io.Discard}, "report", w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := sess.agent.(interface{ Close() error }); ok {
+		defer func() { _ = c.Close() }()
+	}
+	defer func() { _ = sess.log.Close() }()
+
+	frame := out.String()
+	if !strings.HasPrefix(frame, "\x1b]7502;") || !strings.HasSuffix(frame, "\x07") {
+		t.Fatalf("out = %q, want one OSC 7502 frame", frame)
+	}
+	body := strings.TrimSuffix(strings.TrimPrefix(frame, "\x1b]7502;"), "\x07")
+	got, outcome := osc.ParseSession(body)
+	if outcome != osc.SessionSet {
+		t.Fatalf("outcome = %v, want the session set", outcome)
+	}
+	if got.File != sess.log.Path() || got.ID != "report" {
+		t.Fatalf("decoded = %+v, want %s and report", got, sess.log.Path())
+	}
+}
+
+// TestOpenOutsideAPaneReportsNothing proves the report is for the host: a run
+// with no dm session behind it writes no frame the screen would have to strip.
+func TestOpenOutsideAPaneReportsNothing(t *testing.T) {
+	t.Setenv("DM_SESSION", "")
+	cfg := sin.Config{Workspace: t.TempDir(), State: t.TempDir()}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := agentWiring{buf: &streamBuffer{}, mu: &sync.Mutex{}}
+
+	var out bytes.Buffer
+	sess, err := openFor(cfg, sessions, Options{Out: &out, ErrOut: io.Discard}, "quiet", w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := sess.agent.(interface{ Close() error }); ok {
+		defer func() { _ = c.Close() }()
+	}
+	defer func() { _ = sess.log.Close() }()
+	if out.Len() != 0 {
+		t.Fatalf("out = %q, want nothing outside a pane", out.String())
 	}
 }

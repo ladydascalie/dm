@@ -493,24 +493,6 @@ func TestPickerPaintUsesTheFocusGround(t *testing.T) {
 	}
 }
 
-// TestFooterNamesThePickerOnAnEmptyLine pins the hint: an empty prompt names
-// the slash, and a line being typed drops it, because the slash is a rune there.
-func TestFooterNamesThePickerOnAnEmptyLine(t *testing.T) {
-	m := newModel("main")
-	m.cols, m.rows = 80, 20
-	l := m.layoutOf()
-	footer := func() string {
-		return strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")[l.footer]
-	}
-	if row := footer(); !strings.Contains(row, "/") || !strings.Contains(row, "commands") {
-		t.Errorf("the empty prompt's footer does not name the picker: %q", row)
-	}
-	typeLine(m, "x")
-	if row := footer(); strings.Contains(row, "commands") {
-		t.Errorf("a typed line still names the picker: %q", row)
-	}
-}
-
 // TestPickerBlockHasAirAboveAndBelowTheList pins the block on the grid: ground
 // above and below the list, the list in table order between them, the
 // transcript's tail above the air and the rule below it.

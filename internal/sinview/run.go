@@ -6,6 +6,7 @@ package sinview
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -197,10 +198,11 @@ func Run(ctx context.Context, o Options) int {
 			fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
 			return 1
 		}
-		m.log = log
-		m.hist = log.History()
+		// A frame run opens and closes a session like any other door, so the
+		// hooks fire here too. It builds no loop: nothing to release.
+		m.sessionOpened(opened{log: log})
 		fmt.Fprint(o.Out, m.view())
-		_ = log.Close()
+		m.sessionClosed()
 		return 0
 	}
 
@@ -209,12 +211,8 @@ func Run(ctx context.Context, o Options) int {
 	// writes must not land inside a frame.
 	buf := &streamBuffer{}
 	m.stream = buf
-	// One status channel for the screen: every loop on it writes here, and the
-	// view writes its own ready report here too.
-	hooks := newHooks(o.Out, mu)
-	m.hooks = hooks
-	open := func(id string) (*sin.Session, chat, error) {
-		return openFor(cfg, sessions, o, id, agentWiring{buf: buf, mu: mu, hooks: hooks})
+	open := func(id string) (opened, error) {
+		return openFor(cfg, sessions, o, id, agentWiring{buf: buf, mu: mu})
 	}
 	m.open = open
 
@@ -226,15 +224,14 @@ func Run(ctx context.Context, o Options) int {
 		m.session = ""
 		m.openResume(true)
 	} else {
-		log, agent, err := open(id)
+		first, err := open(id)
 		if err != nil {
 			fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
 			return 1
 		}
-		m.log, m.agent = log, agent
-		m.hist = log.History()
+		m.sessionOpened(first)
 		// One startup line per tool-surface complaint, before the screen paints.
-		reportToolNotes(o.ErrOut, agent)
+		reportToolNotes(o.ErrOut, first.agent)
 	}
 
 	code := tui.Run(ctx, os.Stdin, o.Out, o.ErrOut, tickRate(o.Interval), &live{m: m, mu: mu})
@@ -242,12 +239,7 @@ func Run(ctx context.Context, o Options) int {
 	// A turn still in flight is nobody's once the screen is gone. Join it before
 	// the log is closed, so no write lands in a closed file.
 	m.shutdown()
-	if c, ok := m.agent.(closer); ok {
-		c.Close()
-	}
-	if m.log != nil {
-		_ = m.log.Close()
-	}
+	m.sessionClosed()
 	return code
 }
 
@@ -268,9 +260,6 @@ func refuseConfig(errOut io.Writer, err error) bool {
 type agentWiring struct {
 	buf *streamBuffer
 	mu  *sync.Mutex
-	// hooks is the one status channel every loop on this screen writes to. The
-	// view holds it too, so it can report that sin is up without a loop.
-	hooks sin.Hooks
 }
 
 // agentOptions is the loop's half of the view's switches: the asker and prompts
@@ -289,23 +278,70 @@ func agentOptions(cfg sin.Config, o Options, prompts *sin.Prompts) sin.Options {
 // openFor opens one session's log and loop, and resumes it before anything is
 // sent. Every open goes through here, including a switch to another log: the
 // tree may have moved while that session was away.
-func openFor(cfg sin.Config, sessions string, o Options, id string, w agentWiring) (*sin.Session, chat, error) {
+func openFor(cfg sin.Config, sessions string, o Options, id string, w agentWiring) (opened, error) {
 	log, err := sin.OpenSession(sessions, id)
 	if err != nil {
-		return nil, nil, err
+		return opened{}, err
 	}
-	a := openAgent(cfg, log, o, w)
+	reportSession(o, w, log)
+	runner := newRunner(cfg, log)
+	// One status channel per session, built here and passed to both the loop
+	// and the view. The loop writes its own progress to it; the view writes the
+	// one startup idle report, because that report has to exist before any
+	// loop's turn runs and only the view knows when the first frame is painted.
+	// One value, one owner, two writers, and no second pair.
+	hooks := newHooks(o.Out, w.mu)
+	a := openAgent(cfg, log, o, w, runner, hooks)
 	beginResume(o.ErrOut, a, cfg.Workspace)
-	return log, a, nil
+	return opened{log: log, agent: a, release: releaseFunc(runner), hooks: hooks}, nil
+}
+
+// releaser is the runner that ends the pane its session ran commands in. A
+// local runner owns no pane, so it releases nothing and the close has no
+// surface to take.
+type releaser interface{ Release() }
+
+// releaseFunc names a runner's release, or nil when it owns nothing. The model
+// calls it once per close, whatever door closed the session.
+func releaseFunc(r sin.Runner) func() {
+	if rr, ok := r.(releaser); ok {
+		return rr.Release
+	}
+	return nil
+}
+
+// reportSession tells the pane's host which log this run writes. dm consumes the
+// frame and the web page reads the file, so a phone draws the session instead of
+// the screen. A run outside a pane reports nothing: there is no host to draw it.
+func reportSession(o Options, w agentWiring, log *sin.Session) {
+	if os.Getenv("DM_SESSION") == "" || o.Out == nil {
+		return
+	}
+	if w.mu != nil {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+	}
+	fmt.Fprint(o.Out, sessionSequence(log.Path(), log.ID()))
+}
+
+// sessionSequence is the OSC 7502 frame: the log's path, base64 so the frame
+// cannot be forged, and the id the session holds.
+func sessionSequence(path, id string) string {
+	return "\x1b]7502;session=" + base64.StdEncoding.EncodeToString([]byte(path)) + ";id=" + id + "\x07"
 }
 
 // openAgent builds one session's loop: sin's prompts and tools, dm's runner,
 // hooks and asker, and the stream buffer the view drains.
-func openAgent(cfg sin.Config, log *sin.Session, o Options, w agentWiring) *sin.Agent {
+func openAgent(cfg sin.Config, log *sin.Session, o Options, w agentWiring, runner sin.Runner, hooks sin.Hooks) *sin.Agent {
 	prompts := sin.LoadPrompts(sin.DefaultPromptPaths(cfg))
 	opt := agentOptions(cfg, o, &prompts)
-	opt.Runner = newRunner(cfg, log)
-	opt.Hooks = w.hooks
+	// Main's ownership: the runner arrives already built by openFor, so the
+	// session's shelf pane is released when the session ends. The hooks are
+	// main's too: openFor builds one per open, because a loop's status channel
+	// dies with the loop. They are passed in rather than built here so the same
+	// value reaches the view, which needs it for its startup report.
+	opt.Runner = runner
+	opt.Hooks = hooks
 	a := sin.NewAgent(cfg, log, opt)
 	a.Stream = w.buf.pushText
 	a.Think = w.buf.pushThink

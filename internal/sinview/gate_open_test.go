@@ -53,7 +53,7 @@ func TestGateAskOpensOverFakeDM(t *testing.T) {
 
 	a := newAsker(sin.Config{Workspace: t.TempDir()})
 	got, err := a.Ask(context.Background(), sin.AskRequest{
-		Questions: []sin.Question{{Question: "Continue?", Options: []string{"Continue", "Hand off"}}},
+		Questions: []sin.Question{{Question: "Continue?", Options: []sin.AskOption{{Label: "Continue"}, {Label: "Hand off"}}}},
 		Timeout:   time.Minute,
 		CallID:    "gate-1",
 		Gate:      true,
@@ -86,7 +86,7 @@ func TestGateAskWithoutAnIDIsRefused(t *testing.T) {
 
 	a := newAsker(sin.Config{Workspace: t.TempDir()})
 	_, err := a.Ask(context.Background(), sin.AskRequest{
-		Questions: []sin.Question{{Question: "Continue?", Options: []string{"Continue", "Hand off"}}},
+		Questions: []sin.Question{{Question: "Continue?", Options: []sin.AskOption{{Label: "Continue"}, {Label: "Hand off"}}}},
 		Timeout:   time.Minute,
 		Gate:      true,
 	})

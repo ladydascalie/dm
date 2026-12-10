@@ -504,10 +504,9 @@ func roundQuestion(round, block int, spend float64) Question {
 	return Question{
 		Header:   "turn gate",
 		Question: fmt.Sprintf("%s. Continue for %d more, or hand off?", q, block),
-		Options:  []string{"Continue", "Hand off"},
-		OptionDescriptions: []string{
-			fmt.Sprintf("run %d more rounds and carry on", block),
-			"stop here: the model says what is done, what is left and the next step",
+		Options: []AskOption{
+			{Label: "Continue", Description: fmt.Sprintf("run %d more rounds and carry on", block)},
+			{Label: "Hand off", Description: "stop here: the model says what is done, what is left and the next step"},
 		},
 	}
 }
@@ -522,10 +521,9 @@ func capQuestion(tokens, limit int, spend float64) Question {
 	return Question{
 		Header:   "turn gate",
 		Question: fmt.Sprintf("%s. Continue for %d more, or hand off?", q, limit),
-		Options:  []string{"Continue", "Hand off"},
-		OptionDescriptions: []string{
-			fmt.Sprintf("double the cap to %d tokens for this turn", limit*2),
-			"stop here: the model says what is done, what is left and the next step",
+		Options: []AskOption{
+			{Label: "Continue", Description: fmt.Sprintf("double the cap to %d tokens for this turn", limit*2)},
+			{Label: "Hand off", Description: "stop here: the model says what is done, what is left and the next step"},
 		},
 	}
 }

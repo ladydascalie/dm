@@ -16,6 +16,7 @@ import (
 	"sync"
 	"unicode"
 
+	"dm/internal/cells"
 	"dm/internal/palette"
 	"dm/internal/segment"
 	"dm/internal/sin"
@@ -204,11 +205,19 @@ type model struct {
 	// originals, and alt+up takes them so nothing is delivered twice.
 	queued []sin.QueuedLine
 
-	// hooks is the screen's status channel, and ready says this view has
+	// statusHooks is the screen's status channel, and ready says this view has
 	// already reported that sin is up. The report is what a launching harness
 	// polls for, so it is sent once, after the first frame.
-	hooks sin.Hooks
-	ready bool
+	//
+	// It is not called hooks: the session hooks below already carry that name,
+	// and they are main's. Two things are called a hook in this file and they
+	// are different things, so the status one is named for what it carries.
+	// It holds one value for the screen and is set once, before the first
+	// frame, because the ready report has to exist before any session's loop
+	// does: a loop owns its own hooks, and the frame is painted before a loop
+	// has run.
+	statusHooks sin.Hooks
+	ready       bool
 
 	// notice is one line for the footer: what the last action did.
 	notice    string
@@ -232,16 +241,88 @@ type model struct {
 
 	// log is the transcript's source. agent is the loop a plain line reaches.
 	// open opens another log and its loop, so /new and /session can move.
-	log    *sin.Session
-	agent  chat
-	open   func(id string) (*sin.Session, chat, error)
-	cancel context.CancelFunc
+	// release ends what the open session started outside this process.
+	log     *sin.Session
+	agent   chat
+	open    func(id string) (opened, error)
+	release func()
+	cancel  context.CancelFunc
+
+	// hooks are the behaviour this run attaches to every session's start and
+	// end. Every door fires them, so a behaviour has one home: the shelf panes
+	// a session made, the pool it dialled, the line it posts to the box.
+	hooks sessionHooks
 
 	// cache is the transcript rows built for the last frame. A cache is a frame
 	// of thousands of rows, so rebuilding it on every tick would be work the
 	// operator cannot see.
 	cache    [][]segment.Seg
 	cacheKey rowsKey
+}
+
+// opened is one session the opener built: the log, the loop reading it, and the
+// way it ends. A session with nothing outside this process to end leaves
+// release nil, which is what a frame run and a local runner leave behind.
+type opened struct {
+	log     *sin.Session
+	agent   chat
+	release func()
+	// hooks is this session's status channel, the same value the loop writes to.
+	// The view keeps a reference for its one startup report and owns nothing:
+	// the session owns the value and the close drops it.
+	hooks sin.Hooks
+}
+
+// sessionHooks is what a run does when a session log opens and when it closes.
+// A run registers what it needs and every door fires it, so the next behaviour
+// costs a registration and no new call site.
+type sessionHooks struct {
+	open  []func(*sin.Session)
+	close []func(*sin.Session)
+}
+
+// onOpen and onClose register one behaviour for each end of a session.
+func (m *model) onOpen(fn func(*sin.Session))  { m.hooks.open = append(m.hooks.open, fn) }
+func (m *model) onClose(fn func(*sin.Session)) { m.hooks.close = append(m.hooks.close, fn) }
+
+// sessionOpened records the log and its loop, then fires the open behaviours.
+// The history comes from the log, so a switch and a first open rebuild it the
+// same way.
+func (m *model) sessionOpened(o opened) {
+	m.log, m.agent, m.release = o.log, o.agent, o.release
+	// The ready report follows the session: a run that opens no log paints a
+	// frame with nothing to report, and the first paint after a session opens is
+	// the one that carries the idle status.
+	m.statusHooks = o.hooks
+	m.ready = false
+	m.hist = o.log.History()
+	for _, fn := range m.hooks.open {
+		fn(o.log)
+	}
+}
+
+// sessionClosed ends the open session: the behaviour the run attached, the
+// surface the session started, the loop and the file, in that order, so a hook
+// still has a log to write to and the pane is gone before the file closes. It
+// is safe with no session open, because every close path calls it once.
+func (m *model) sessionClosed() {
+	log := m.log
+	if log == nil {
+		m.agent, m.release = nil, nil
+		return
+	}
+	for _, fn := range m.hooks.close {
+		fn(log)
+	}
+	if m.release != nil {
+		m.release()
+		m.release = nil
+	}
+	if c, ok := m.agent.(closer); ok {
+		c.Close()
+	}
+	_ = log.Close()
+	m.log, m.agent = nil, nil
 }
 
 // newModel builds the frame at the default pipe size. A terminal resize, or an
@@ -725,11 +806,11 @@ func (m *model) applyTurn(done turnDone) {
 // The flag makes it once per view: a repaint is not news, and a status the
 // operator can see should not blink on every resize.
 func (m *model) announceReady() {
-	if m.ready || m.hooks == nil {
+	if m.ready || m.statusHooks == nil {
 		return
 	}
 	m.ready = true
-	m.hooks.Status(sin.StateIdle, "")
+	m.statusHooks.Status(sin.StateIdle, "")
 }
 
 // syncQueued re-reads the queue the loop still holds. It never takes: the lines
@@ -865,6 +946,7 @@ var commandTable = []commandEntry{
 	{Name: "/session", Hint: "switch to a session, or list them", Arg: true},
 	{Name: "/system-prompt", Hint: "show the prompt every call sends"},
 	{Name: "/timeline", Hint: "show the session's timetable"},
+	{Name: "/keybindings", Hint: "show the keys the frame answers"},
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
 }
 
@@ -922,6 +1004,8 @@ func (m *model) command(text string) []tui.Cmd {
 		m.showSystemPrompt()
 	case "/timeline":
 		m.showTimeline()
+	case "/keybindings":
+		m.showKeybindings()
 	case "/fold":
 		return m.fold()
 	}
@@ -1036,6 +1120,72 @@ func (m *model) showSystemPrompt() {
 	m.openPanel(append([]string{header}, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...))
 }
 
+// keyEntry is one key the frame answers and what it does, as the panel prints
+// it. The panel is the one place the keys are listed, so a binding and its
+// sentence cannot drift apart.
+type keyEntry struct {
+	keys  string
+	label string
+}
+
+// keySections groups the bindings by where they are live: the frame itself, the
+// command picker the line opens, and the session picker. The frame's footer
+// carries none of them: /keybindings is how the operator reads them.
+var keySections = []struct {
+	title string
+	keys  []keyEntry
+}{
+	{"the frame", []keyEntry{
+		{"enter", "send the line, or run the command it names"},
+		{"esc", "cancel: drop the line, or abort the turn in flight"},
+		{"ctrl+c", "quit, or abort the turn in flight"},
+		{"shift+enter", "break the line"},
+		{"up / down", "recall a sent line, newest first"},
+		{"left / right", "move the caret"},
+		{"ctrl+a / ctrl+e", "caret to the start / end of the line"},
+		{"ctrl+w", "delete the word before the caret"},
+		{"ctrl+u", "clear the line"},
+		{"pgup / pgdown", "scroll the conversation half a screen"},
+		{"home / end", "jump to the top / tail"},
+		{"ctrl+g", "edit the line in $EDITOR"},
+		{"ctrl+v", "attach a clipboard image"},
+		{"ctrl+x", "drop the attachments"},
+		{"ctrl+t", "show or hide thinking"},
+		{"ctrl+o", "expand or collapse tool output"},
+		{"/", "list the commands"},
+	}},
+	{"the commands, while the line starts with /", []keyEntry{
+		{"up / down", "move the selection"},
+		{"tab", "complete the highlighted command"},
+		{"enter", "run the highlighted command"},
+	}},
+	{"the session picker, at /session or -r", []keyEntry{
+		{"enter", "open the session"},
+		{"ctrl+d", "delete its log"},
+		{"esc", "close the list, or quit the start-up picker"},
+	}},
+}
+
+// showKeybindings puts the keys over the transcript until the next key. The
+// panel is reached by typing the command, so the frame teaches no key it does
+// not have to and the list can grow without spending a row of every frame.
+func (m *model) showKeybindings() {
+	col := 0
+	for _, s := range keySections {
+		for _, k := range s.keys {
+			col = max(col, cells.Cells(k.keys))
+		}
+	}
+	lines := []string{"keybindings  pgup/pgdown scroll  any other key closes"}
+	for _, s := range keySections {
+		lines = append(lines, "", "  "+s.title)
+		for _, k := range s.keys {
+			lines = append(lines, "  "+padTo(k.keys, col)+"   "+k.label)
+		}
+	}
+	m.openPanel(lines)
+}
+
 // showTimeline puts the timetable over the transcript until the next key.
 func (m *model) showTimeline() {
 	if m.log == nil {
@@ -1059,7 +1209,8 @@ func (m *model) newSession(name string) {
 }
 
 // switchSession moves the loop, the runner and the screen to another log. The
-// old log is closed; its shelf pane stays alive but is no longer ours.
+// next session opens before the old one closes, so a log that will not open
+// leaves the operator where they were.
 func (m *model) switchSession(id string) {
 	if m.busy {
 		m.notice, m.noticeErr = "busy: finish or esc first", true
@@ -1077,20 +1228,16 @@ func (m *model) switchSession(id string) {
 		m.notice, m.noticeErr = "session "+id, false
 		return
 	}
-	log, agent, err := m.open(id)
+	next, err := m.open(id)
 	if err != nil {
 		m.notice, m.noticeErr = "session: "+err.Error(), true
 		return
 	}
-	if c, ok := m.agent.(closer); ok {
-		c.Close()
-	}
-	if m.log != nil {
-		_ = m.log.Close()
-	}
-	m.log, m.agent = log, agent
+	// The close hooks, the release and the loop all run here, so a switch
+	// leaves nothing of the session it left behind.
+	m.sessionClosed()
+	m.sessionOpened(next)
 	m.session = id
-	m.hist = log.History()
 	m.histIdx, m.recalling, m.draft, m.draftPos = 0, false, "", 0
 	m.offset = 0
 	m.live, m.think = "", ""

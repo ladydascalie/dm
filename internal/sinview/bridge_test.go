@@ -644,11 +644,13 @@ func TestBoxKeyFollowsTheLogNotTheDoor(t *testing.T) {
 // TestAskPayload pins the body dm ask open reads: a label per option.
 func TestAskPayload(t *testing.T) {
 	body, err := askPayload([]sin.Question{{
-		Question:           "Which base?",
-		Header:             "base",
-		Options:            []string{"main", "old"},
-		OptionDescriptions: []string{"the trunk", ""},
-		MultiSelect:        true,
+		Question: "Which base?",
+		Header:   "base",
+		Options: []sin.AskOption{
+			{Label: "main", Description: "the trunk"},
+			{Label: "old"},
+		},
+		MultiSelect: true,
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -684,7 +686,7 @@ func TestAskPayload(t *testing.T) {
 // TestFormatAnswer pins the prose: the label, never the index, and the three
 // endings.
 func TestFormatAnswer(t *testing.T) {
-	questions := []sin.Question{{Question: "Which base?", Options: []string{"main", "old"}}}
+	questions := []sin.Question{{Question: "Which base?", Options: []sin.AskOption{{Label: "main"}, {Label: "old"}}}}
 
 	pending := formatAnswer(questions, dmAwaitReply{Pending: true})
 	if !strings.HasPrefix(pending, "pending:") {
@@ -757,7 +759,7 @@ esac
 	t.Setenv("DM_TEST_DIR", dir)
 	a := dmAsker{session: "s1", pane: "p1"}
 	got, err := a.Ask(context.Background(), sin.AskRequest{
-		Questions: []sin.Question{{Question: "Which?", Options: []string{"one", "two"}}},
+		Questions: []sin.Question{{Question: "Which?", Options: []sin.AskOption{{Label: "one"}, {Label: "two"}}}},
 		Timeout:   time.Minute,
 		CallID:    "call1",
 	})
@@ -930,7 +932,7 @@ func gateRequest() sin.AskRequest {
 		Questions: []sin.Question{{
 			Header:   "turn gate",
 			Question: "The turn has run 96 rounds and spent $0.42. Continue for 96 more, or hand off?",
-			Options:  []string{"Continue", "Hand off"},
+			Options:  []sin.AskOption{{Label: "Continue"}, {Label: "Hand off"}},
 		}},
 		Timeout:  time.Minute,
 		Gate:     true,
@@ -1059,5 +1061,83 @@ esac
 	}
 	if !strings.Contains(got, "picked: Hand off") {
 		t.Fatalf("the ask answered %q", got)
+	}
+}
+
+// TestReleaseClosesTheSessionPane proves a closed session leaves no shelf pane
+// behind: the pane it ran commands in is closed, and the next run starts from an
+// empty shelf. A shelf pane is not in a layout, so nothing else can close it.
+func TestReleaseClosesTheSessionPane(t *testing.T) {
+	dir := t.TempDir()
+	r := &dmRunner{session: "s1", name: "sin-x", root: dir, state: dir, pane: "w1p7"}
+	var closed []string
+	r.cli = func(_ context.Context, _ string, args ...string) (string, error) {
+		a := readAction(t, args)
+		if a.Action != "close-pane" {
+			t.Fatalf("release sent %q, want close-pane", a.Action)
+		}
+		closed = append(closed, a.Target)
+		return "", nil
+	}
+
+	r.Release()
+	if len(closed) != 1 || closed[0] != "w1p7" {
+		t.Fatalf("closed %v, want the session pane w1p7", closed)
+	}
+	if r.pane != "" {
+		t.Fatalf("the runner still names pane %q after the close", r.pane)
+	}
+	// A second close is a no-op: every close path calls it once, and a switch
+	// and an exit may both reach it.
+	r.Release()
+	if len(closed) != 1 {
+		t.Fatalf("a released runner closed %v again", closed)
+	}
+}
+
+// TestReleaseTakesTheBackgroundRuns proves a background run whose command
+// outlives sin goes with the session: the shelf holds no orphan of its own.
+func TestReleaseTakesTheBackgroundRuns(t *testing.T) {
+	dir := t.TempDir()
+	r := &dmRunner{session: "s1", name: "sin-x", root: dir, state: dir, pane: "w1p7"}
+	var closed []string
+	r.cli = func(_ context.Context, _ string, args ...string) (string, error) {
+		a := readAction(t, args)
+		if a.Action == "close-pane" {
+			closed = append(closed, a.Target)
+		}
+		return "", nil
+	}
+	r.shelf = []string{"w1p8", "w1p9"}
+
+	r.Release()
+	want := []string{"w1p7", "w1p8", "w1p9"}
+	if strings.Join(closed, ",") != strings.Join(want, ",") {
+		t.Fatalf("closed %v, want %v", closed, want)
+	}
+	if len(r.shelf) != 0 {
+		t.Fatalf("the runner still holds %v", r.shelf)
+	}
+}
+
+// TestReleaseNamesAFailedClose proves a pane that will not close is recorded
+// rather than forgotten: a shelf pane nobody closed is the leak this ends.
+func TestReleaseNamesAFailedClose(t *testing.T) {
+	log := fakeLog(t, "main")
+	dir := t.TempDir()
+	r := &dmRunner{session: "s1", name: "sin-x", root: dir, state: dir, pane: "w1p7", log: log}
+	r.cli = func(_ context.Context, _ string, _ ...string) (string, error) {
+		return "", errors.New("dm exec: exit status 1: close-pane: no pane")
+	}
+
+	r.Release()
+	fails := 0
+	for _, rec := range log.Transcript() {
+		if rec.Kind == "fail" && strings.Contains(rec.Body, "w1p7") {
+			fails++
+		}
+	}
+	if fails != 1 {
+		t.Fatalf("fail records = %d, want one naming the pane", fails)
 	}
 }

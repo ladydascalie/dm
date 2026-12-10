@@ -114,6 +114,12 @@ them.
 | activity | the same steps, one row each | the pane reported a session |
 | screen | the screen the pane printed | always |
 
+Both harnesses dm ships report a session. pi keeps its JSONL under
+`~/.pi/agent/sessions`, and sin keeps its log under the state tree, at
+`<state>/sin/sessions/<workspace>/`. The reader picks the format from the file's
+first record, so a sin pane opens on its transcript the way a pi pane does. It
+resolves the reported path and reads only inside those two trees.
+
 A pane that reported no session, a shell for example, opens on the screen and
 offers no other view. That screen is drawn from the record lane while the pane
 is on its primary screen: lines arrive with the wrap the pty applied, and the

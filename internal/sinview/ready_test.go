@@ -37,7 +37,7 @@ func TestPaintReportsIdleOnce(t *testing.T) {
 	hooks := &statusLog{}
 	m := newModel("main")
 	m.cols, m.rows = 80, 24
-	m.hooks = hooks
+	m.statusHooks = hooks
 	l := &live{m: m, mu: &sync.Mutex{}}
 
 	if err := l.Paint(&out); err != nil {
@@ -70,7 +70,7 @@ func TestReadyReportFollowsTheFrame(t *testing.T) {
 	hooks := &frameWatcher{seen: func() int { return out.Len() }, at: &seen}
 	m := newModel("main")
 	m.cols, m.rows = 80, 24
-	m.hooks = hooks
+	m.statusHooks = hooks
 	l := &live{m: m, mu: &sync.Mutex{}}
 
 	if err := l.Paint(&out); err != nil {
@@ -123,7 +123,7 @@ func TestReadyReportIsTheStatusSequence(t *testing.T) {
 	dm := newHooks(&buf, &sync.Mutex{})
 	m := newModel("main")
 	m.cols, m.rows = 40, 12
-	m.hooks = dm
+	m.statusHooks = dm
 
 	m.announceReady()
 
@@ -147,7 +147,7 @@ func TestPaintReportsWithoutThePaintLockHeld(t *testing.T) {
 	hooks := &lockWatchingHooks{mu: mu}
 	m := newModel("main")
 	m.cols, m.rows = 80, 24
-	m.hooks = hooks
+	m.statusHooks = hooks
 	l := &live{m: m, mu: mu}
 
 	done := make(chan error, 1)
@@ -179,3 +179,40 @@ func (h *lockWatchingHooks) Status(state, _ string) {
 }
 
 func (h *lockWatchingHooks) Post(string, string, string) {}
+
+// TestOpenForHandsTheViewItsHooks proves the wiring the merge had to keep: the
+// loop's status channel and the view's ready report are one value. openFor
+// builds it where main builds a session's hooks, and returns it with the
+// session, so a run that opens no log paints no report and a run that opens one
+// can.
+//
+// Without this, a report written through a second, separate hooks value would
+// still pass a test that sets the field directly, and the pane a fleet polls
+// would never see the status.
+func TestOpenForHandsTheViewItsHooks(t *testing.T) {
+	cfg := sin.Config{Workspace: t.TempDir(), State: t.TempDir()}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := agentWiring{buf: &streamBuffer{}, mu: &sync.Mutex{}}
+	o, err := openFor(cfg, sessions, Options{}, "ready-wiring", w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = o.log.Close() })
+
+	if o.hooks == nil {
+		t.Fatal("openFor returned no hooks, so the ready report can never fire")
+	}
+	// A view that takes the session reports through that value, once.
+	m := newModel("ready-wiring")
+	m.cols, m.rows = 60, 20
+	m.sessionOpened(o)
+	if m.statusHooks == nil {
+		t.Fatal("the view holds no status channel after the session opened")
+	}
+	if m.ready {
+		t.Fatal("the view claims it already reported before the first frame")
+	}
+}
