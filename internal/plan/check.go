@@ -44,6 +44,7 @@ const (
 	ELoopAcceptTree   Code = "E_LOOP_ACCEPT_TREE"
 	ELoopFocus        Code = "E_LOOP_FOCUS"
 	EOfNotWriter      Code = "E_OF_NOT_WRITER"
+	ESharedWorktree   Code = "E_SHARED_WORKTREE"
 
 	// An A_ code is advice. The plan runs, so no loader refuses on one; a
 	// command prints it where the operator already reads the round.
@@ -112,7 +113,8 @@ func Validate(p Plan) []Finding {
 	f = append(f, checkLoops(p.Loops, mi, ui.ids)...)
 	f = append(f, duplicatePanes(p.Minions)...)
 	f = append(f, duplicateAgentNames(p.Minions)...)
-	return append(f, cycles(p.Units, ui.first)...)
+	f = append(f, cycles(p.Units, ui.first)...)
+	return append(f, checkSharedWorktrees(p.Units, mi, ui)...)
 }
 
 // checkPlanHeader validates the plan-wide fields: the encounter name, the split

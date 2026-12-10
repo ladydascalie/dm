@@ -229,6 +229,17 @@ marks it `blocked`. A verdict unit cannot also set `accept`.
 Good units, in the order that matters:
 
 - **One concern.** If the goal needs an "and", it is two units.
+- **One writer per worktree.** Two writing units on one minion must be ordered
+  with `deps`. The commit guard counts every changed file in the worktree, so a
+  unit that starts beside a sibling's uncommitted work blocks for files it
+  never wrote. `dm plan check` refuses the shape with `E_SHARED_WORKTREE` and
+  names the dep that orders the pair. A reviewer or a scout has no worktree of
+  its own, so it pairs with nothing.
+- **A queue and its drain are one unit** when the consumer must empty the
+  queue. Split on what the change is, not on which directory holds the files: a
+  producer in one unit and its consumer in another leaves the seam unowned,
+  because the queue's contract sits in both and neither unit can be proved
+  alone.
 - **Disjoint paths.** Two units that touch one file are one unit, or they are
   ordered with `deps`.
 - **Paths wide enough to pass.** Paths must cover everything the accept
