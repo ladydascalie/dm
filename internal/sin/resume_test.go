@@ -185,21 +185,41 @@ func TestToolChangeNamesAddedAndRemoved(t *testing.T) {
 	}
 }
 
-// TestUnreadableTreeRecordsNothing: no repository and no git is not a failure
-// of the session, and no note is written for a tree nobody could read.
-func TestUnreadableTreeRecordsNothing(t *testing.T) {
-	a := resumeAgent(t, func(string, ...string) (string, error) {
+// TestUnreadableTreeRecordsThePath: no repository and no git is not a failure
+// of the session, but the workspace still has a path. The note carries it, so a
+// later open in another directory names the move instead of continuing unnamed.
+func TestUnreadableTreeRecordsThePath(t *testing.T) {
+	norepo := func(string, ...string) (string, error) {
 		return "", fmt.Errorf("not a git repository")
-	})
-	r, err := a.BeginResume("/tmp")
+	}
+	dir := t.TempDir()
+	a := resumeAgentOn(t, dir, t.TempDir(), norepo)
+	r, err := a.BeginResume("/tmp/somewhere")
 	if err != nil {
 		t.Fatalf("an unreadable tree failed the session: %v", err)
 	}
 	if !r.Empty() {
-		t.Fatalf("an unreadable tree resumed %+v", r)
+		t.Fatalf("a fresh log resumed %+v", r)
 	}
-	if note := a.log.LastNote("session"); note != "" {
-		t.Fatalf("an unreadable tree wrote a note: %q", note)
+	got := a.sessionPointFor(t)
+	if got.Root != "/tmp/somewhere" || got.Branch != "" || got.Head != "" {
+		t.Fatalf("session note = %+v, want the path and nothing else", got)
+	}
+
+	// A second open in another directory is the boundary this note exists for.
+	b := resumeAgentOn(t, dir, t.TempDir(), norepo)
+	r, err = b.BeginResume("/tmp/elsewhere")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Old.Root != "/tmp/somewhere" || r.New.Root != "/tmp/elsewhere" {
+		t.Fatalf("resume = %+v, want the two paths", r)
+	}
+	if want := "worktree /tmp/somewhere -> /tmp/elsewhere"; !strings.Contains(r.Line(), want) {
+		t.Fatalf("line = %q, want %q", r.Line(), want)
+	}
+	if !strings.Contains(b.prompts.System, "Paths you used before point at the old tree") {
+		t.Fatalf("the prompt did not carry the move: %q", b.prompts.System)
 	}
 }
 

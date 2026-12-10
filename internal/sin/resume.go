@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -153,9 +154,16 @@ func (a *Agent) BeginResume(workspace string) (Resume, error) {
 	}
 	now, trees, err := readPoint(git, workspace, a.Surface())
 	if err != nil {
-		// A tree nobody can read is not a fault of the session: a missing
-		// repository or a missing git says nothing changed.
-		return Resume{}, nil
+		// A tree nobody can read is not a fault of the session, but it is not
+		// nothing either: the workspace still has a path, and a log opened in
+		// another directory must not continue unnamed. The point carries the
+		// path alone; branch and head stay empty.
+		root, absErr := filepath.Abs(workspace)
+		if absErr != nil {
+			return Resume{}, nil
+		}
+		now = sessionPoint{Root: root, Tools: a.Surface()}
+		trees = nil
 	}
 	old, ok := a.sessionPoint()
 	// The note follows the run that just opened the log, so the boundary reads

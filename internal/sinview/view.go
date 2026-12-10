@@ -85,6 +85,10 @@ type model struct {
 	session    string
 	modelID    string
 	budget     int
+	// workspace is the directory this view runs in. The header names it
+	// because a view started in the wrong directory is otherwise
+	// indistinguishable from one started in the right one.
+	workspace string
 	// state is where the session logs live, so /session can list them.
 	state string
 

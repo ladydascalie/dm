@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -1101,18 +1102,44 @@ func (m *model) blockRow(width int, text string, fg theme.RGB) []segment.Seg {
 	}}
 }
 
-// headerRow names the session and the model on the left and pins the bill on
-// the right.
+// headerRow names the session, the workspace and the model on the left and
+// pins the bill on the right. The workspace is there because it is the fact an
+// operator needs to read: a view started in the wrong directory looks exactly
+// like the right one otherwise, and its tools are rooted in it.
 func (m *model) headerRow(l layout) []segment.Seg {
+	where := " · " + m.session
+	if ws := workspaceLabel(m.workspace); ws != "" {
+		where += " · " + ws
+	}
+	where += " · " + shortModel(m.modelID)
 	left := []segment.Seg{
 		{Text: "sin", FG: th.Palette.RailHeader, BG: th.Palette.RailBG, Bold: true},
-		{Text: " · " + m.session + " · " + shortModel(m.modelID), FG: th.Palette.RailDim, BG: th.Palette.RailBG},
+		{Text: where, FG: th.Palette.RailDim, BG: th.Palette.RailBG},
 	}
 	var right []segment.Seg
 	if meter := m.meter(); meter != "" {
 		right = []segment.Seg{{Text: meter, FG: th.Palette.RailDim, BG: th.Palette.RailBG}}
 	}
 	return m.row(l, spread(left, right, l.width))
+}
+
+// workspaceLabel is the working directory as the operator reads it: home
+// written as ~. The header's spread elides the tail when it does not fit.
+func workspaceLabel(path string) string {
+	if path == "" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	if rest, ok := strings.CutPrefix(path, home+string(filepath.Separator)); ok {
+		return "~" + string(filepath.Separator) + rest
+	}
+	if path == home {
+		return "~"
+	}
+	return path
 }
 
 // meter is the measured bill, read from the same snapshot the rows are built

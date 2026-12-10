@@ -158,6 +158,7 @@ func Run(ctx context.Context, o Options) int {
 	m.state = cfg.State
 	m.modelID = cfg.Model
 	m.budget = cfg.Budget
+	m.workspace = cfg.Workspace
 
 	if !interactive {
 		log, err := sin.OpenSession(cfg.State, id)

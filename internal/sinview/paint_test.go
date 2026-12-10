@@ -322,6 +322,41 @@ func TestSkillReadIsOneLine(t *testing.T) {
 	}
 }
 
+// TestWorkspaceLabelWritesHomeAsTilde pins the header's spelling of the
+// workspace: home is ~, and a path outside home is itself.
+func TestWorkspaceLabelWritesHomeAsTilde(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("no home directory")
+	}
+	for _, tc := range []struct{ path, want string }{
+		{"", ""},
+		{home, "~"},
+		{home + "/Code/Personal/dm", "~/Code/Personal/dm"},
+		{"/tmp/elsewhere", "/tmp/elsewhere"},
+	} {
+		if got := workspaceLabel(tc.path); got != tc.want {
+			t.Errorf("workspaceLabel(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}
+
+// TestHeaderNamesTheWorkspace proves the frame says where it runs: a view in
+// the wrong directory is otherwise indistinguishable from the right one.
+func TestHeaderNamesTheWorkspace(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 120, 20
+	m.workspace = "/tmp/elsewhere"
+	l := m.layoutOf()
+	if got := plainRow(m.headerRow(l)); !strings.Contains(got, "/tmp/elsewhere") {
+		t.Fatalf("header = %q, want the workspace", got)
+	}
+	m.workspace = ""
+	if got := plainRow(m.headerRow(l)); strings.Contains(got, "/tmp/elsewhere") {
+		t.Fatalf("header = %q, an empty workspace must not paint one", got)
+	}
+}
+
 // TestPromptRowHoldsTheCursor pins the caret: the prompt row carries a
 // reverse-video cell at the caret column, and the typed text sits before it.
 func TestPromptRowHoldsTheCursor(t *testing.T) {
