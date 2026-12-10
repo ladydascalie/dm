@@ -20,34 +20,51 @@ const codeOutputCap = 8 * 1024
 // codeTimeout bounds one script. It is a variable so a test can shorten it.
 var codeTimeout = 60 * time.Second
 
+// codeTimeoutCap is the longest a script may name. A script is a job, not a
+// session: work that outlives the turn belongs in a pane, which background on
+// bash hands back.
+const codeTimeoutCap = 10 * time.Minute
+
 // addCode registers the script door. A host that owns no pane has no bridge, so
 // the tool is absent rather than broken.
 func (r *registry) addCode() {
 	if r.code == nil {
 		return
 	}
-	r.add("code", "The script door: one async JS script per call. "+
-		"tools.<name>(args) calls any tool, and searchTools(query), describeTool(name) and ALL_TOOLS read the catalogue. "+
-		"text(x) and image(mime, base64) build the returned content, and console.log is the output. "+
-		"The value the script returns and what it printed are the result.",
+	r.add("code", "The script door: codemode. One async JS script per call. "+
+		"tools.<name>(args) calls any tool, and Promise.all runs independent calls together. "+
+		"Only what the script prints or returns reaches you, so filter a large result here instead of reading it into the turn. "+
+		"searchTools(query), describeTool(name) and ALL_TOOLS read the catalogue; text(x) and image(mime, base64) build the returned content; console.log is the output. "+
+		"timeout is the seconds to run, default 60 and at most 600.",
 		object(map[string]any{
-			"script": strProp("The whole job, in one async script. Return the value the next step needs."),
+			"script":  strProp("The whole job, in one async script. Return the value the next step needs."),
+			"timeout": intProp("Seconds the script may run. Default 60, at most 600."),
 		}, "script"), r.codeTool)
 }
 
 // codeTool runs one script and renders its result.
 func (r *registry) codeTool(ctx context.Context, raw json.RawMessage) string {
 	var a struct {
-		Script string `json:"script"`
+		Script  string `json:"script"`
+		Timeout int    `json:"timeout"`
 	}
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return "error: " + err.Error()
 	}
-	res, err := r.code.Job(ctx, a.Script, codeTimeout)
+	res, err := r.code.Job(ctx, a.Script, codeLimit(a.Timeout))
 	if err != nil {
 		return "error: " + err.Error()
 	}
 	return formatCodeResult(res)
+}
+
+// codeLimit is how long a script may run: the default when it names none, and
+// the cap when it asks for more than one job should hold a turn.
+func codeLimit(seconds int) time.Duration {
+	if seconds <= 0 {
+		return codeTimeout
+	}
+	return min(time.Duration(seconds)*time.Second, codeTimeoutCap)
 }
 
 // formatCodeResult is what the model reads: the script's output, then its

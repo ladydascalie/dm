@@ -278,6 +278,26 @@ func TestCodeToolTwoScriptsDoNotInterleave(t *testing.T) {
 	}
 }
 
+// TestCodeLimitIsTheDefaultOrTheCap pins the per-call budget: a script that
+// names none gets the default, and one that asks for more than a turn should
+// hold is clamped.
+func TestCodeLimitIsTheDefaultOrTheCap(t *testing.T) {
+	cases := []struct {
+		seconds int
+		want    time.Duration
+	}{
+		{0, codeTimeout},
+		{-5, codeTimeout},
+		{30, 30 * time.Second},
+		{6000, codeTimeoutCap},
+	}
+	for _, tc := range cases {
+		if got := codeLimit(tc.seconds); got != tc.want {
+			t.Errorf("codeLimit(%d) = %v, want %v", tc.seconds, got, tc.want)
+		}
+	}
+}
+
 // TestCodeToolTimeout proves the script's own bound: a silent bridge is a
 // timeout the tool reports, and the bridge is started again for the next call.
 func TestCodeToolTimeout(t *testing.T) {

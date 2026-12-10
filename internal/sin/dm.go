@@ -28,7 +28,7 @@ type DM interface {
 // dmVerbs is the one action enum. A verb the enum lacks is a bash call, and the
 // tool's description says so.
 var dmVerbs = []string{
-	"pane-read", "pane-write", "pane-status", "pane-list", "pane-wait",
+	"pane-read", "pane-write", "pane-status", "pane-list", "pane-wait", "pane-close",
 	"split", "focus", "box-post", "box-list", "box-wait",
 }
 
@@ -61,7 +61,7 @@ type dmToolArgs struct {
 // addDM registers the dm tool. A host with no door registers nothing: a tool
 // that cannot reach dm is worse than an absent one.
 func (r *registry) addDM() {
-	r.add("dm", "dm panes: pane-read, pane-write, pane-status, pane-list, pane-wait, split, focus. dm box: box-post, box-list, box-wait. Prefer this over the dm CLI; another verb, run dm llms.", object(map[string]any{
+	r.add("dm", "dm panes: pane-read, pane-write, pane-status, pane-list, pane-wait, pane-close, split, focus. dm box: box-post, box-list, box-wait. Prefer this over the dm CLI; another verb, run dm llms.", object(map[string]any{
 		"action": map[string]any{
 			"type":        "string",
 			"enum":        dmVerbs,
@@ -157,6 +157,17 @@ func (a dmToolArgs) argv() ([]string, error) {
 			argv = append(argv, "--argv", word)
 		}
 		return append(argv, "--json"), nil
+	case "pane-close":
+		// A pane is a runtime, and a runtime is disposable. The session's own
+		// pane is not: a close with no target would kill the harness asking.
+		if strings.TrimSpace(a.Target) == "" {
+			return nil, errors.New("target is required for pane-close")
+		}
+		body, err := json.Marshal(map[string]string{"action": "close-pane", "target": a.Target})
+		if err != nil {
+			return nil, err
+		}
+		return []string{"exec", string(body)}, nil
 	case "focus":
 		return []string{"focus", a.Target}, nil
 	case "box-post":

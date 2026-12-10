@@ -35,8 +35,12 @@ func TestSystemPromptRules(t *testing.T) {
 			want: []string{"Read a file before you edit it"},
 		},
 		{
+			rule: "codemode before a pile of calls",
+			want: []string{"Reach for `code` when a job takes more than one call", "only what it prints or returns reaches you"},
+		},
+		{
 			rule: "read output, not files",
-			want: []string{"`bash`: it waits and returns the output", "Never send output to a file"},
+			want: []string{"`bash`, which waits and returns the output", "Never send output to a file"},
 		},
 	}
 	for _, c := range cases {

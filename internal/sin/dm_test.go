@@ -114,6 +114,11 @@ func TestDMToolArgv(t *testing.T) {
 			want: []string{"focus", "w2"},
 		},
 		{
+			name: "pane-close disposes a runtime",
+			args: dmToolArgs{Action: "pane-close", Target: "w2"},
+			want: []string{"exec", `{"action":"close-pane","target":"w2"}`},
+		},
+		{
 			name: "box-post posts one entry",
 			args: dmToolArgs{Action: "box-post", Key: "build", State: "done", Msg: "all green", Body: "two tests"},
 			want: []string{"msg", "post", "--key", "build", "--state", "done", "--msg", "all green", "--body", "two tests"},
@@ -170,6 +175,7 @@ func TestDMToolRefusesAMissingFieldByName(t *testing.T) {
 	}{
 		{"a write with no msg", dmToolArgs{Action: "pane-write", Target: "w2"}, "msg is required for pane-write"},
 		{"a split with no dir", dmToolArgs{Action: "split", Target: "w2"}, "dir is required for split"},
+		{"a close with no target", dmToolArgs{Action: "pane-close"}, "target is required for pane-close"},
 		{"a post with no key", dmToolArgs{Action: "box-post", State: "done", Msg: "x"}, "key is required for box-post"},
 		{"a post with no state", dmToolArgs{Action: "box-post", Key: "k", Msg: "x"}, "state is required for box-post"},
 		{"a post with no msg", dmToolArgs{Action: "box-post", Key: "k", State: "done"}, "msg is required for box-post"},
