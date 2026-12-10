@@ -161,3 +161,49 @@ func TestOpenOutsideAPaneReportsNothing(t *testing.T) {
 		t.Fatalf("out = %q, want nothing outside a pane", out.String())
 	}
 }
+
+// TestOpenForWiresTheReloader proves the loop the view drives is the reloading
+// wrapper, so every line the operator types reads the settings file again. It
+// also proves the wrapper keeps the doors the view asserts: a wrapper that hid
+// one would drop steer, fold, prompts, notes or close in silence.
+func TestOpenForWiresTheReloader(t *testing.T) {
+	t.Setenv("DM_SESSION", "")
+	t.Setenv("DM_PANE", "")
+
+	cfg := sin.Config{Workspace: t.TempDir(), State: t.TempDir()}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := agentWiring{buf: &streamBuffer{}, mu: &sync.Mutex{}}
+	o, err := openFor(cfg, sessions, Options{}, "reload-wiring", w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = o.log.Close() })
+	if o.release != nil {
+		t.Cleanup(o.release)
+	}
+
+	loop, ok := o.agent.(*reloadingChat)
+	if !ok {
+		t.Fatalf("the view's loop is %T, want the reloading wrapper", o.agent)
+	}
+	if loop.caps == nil {
+		t.Fatal("the loop carries no reloader, so no turn would read the file")
+	}
+	for name, door := range map[string]any{
+		"steer":      any(loop).(steerer),
+		"follow-up":  any(loop).(followUpper),
+		"take":       any(loop).(taker),
+		"queue":      any(loop).(queuer),
+		"fold":       any(loop).(folder),
+		"prompts":    any(loop).(promptter),
+		"close":      any(loop).(closer),
+		"tool notes": any(loop).(noted),
+	} {
+		if door == nil {
+			t.Fatalf("the wrapper lost the %s door", name)
+		}
+	}
+}

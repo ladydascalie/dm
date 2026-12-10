@@ -1,6 +1,8 @@
 package sin
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -336,5 +338,162 @@ func TestLoadConfigRefusesZeroRounds(t *testing.T) {
 	}
 	if errors.As(err, &ce) && (ce.Path != "" || ce.Line != 0) {
 		t.Fatalf("ConfigError = %+v, want no file and no line for the environment", ce)
+	}
+}
+
+// rewriteConfig rewrites the seam's settings file, which is what an operator's
+// edit looks like to a running lane.
+func rewriteConfig(t *testing.T, body string) {
+	t.Helper()
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sin", configName)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// reloadNow does what a lane does at the start of a turn: read the file again
+// and apply the two settings a turn reads.
+func reloadNow(t *testing.T, a *Agent, roundsOverride int) {
+	t.Helper()
+	caps, err := ReadTurnCaps()
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	a.ApplyTurnCaps(caps, roundsOverride)
+}
+
+// TestRaisedCapReachesTheNextTurn proves the reload's whole point: the lane was
+// built with rounds 3, the file is raised to 12, and the next turn runs past 3
+// without asking, because it read the new number.
+func TestRaisedCapReachesTheNextTurn(t *testing.T) {
+	seamHome(t, "rounds 3\n")
+	srv := newAnswerServer(t,
+		streamCall("bogus", 10, 5),
+		streamCall("bogus", 10, 5),
+		streamCall("bogus", 10, 5),
+		streamText("done: the raised cap ran on", 10, 5),
+	)
+	ask := &stubAsker{answers: []string{answerContinue}}
+	a := gateAgent(t, srv.URL, Config{Rounds: 3}, Options{Asker: ask})
+
+	rewriteConfig(t, "rounds 12\n")
+	// The reloader is the call the view's wrapper makes at the start of a turn.
+	NewCapsReloader(a, 0, io.Discard).Reload()
+
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if ask.calls != 0 {
+		t.Fatalf("asks = %d, want none: the turn did not read the raised cap", ask.calls)
+	}
+	if recs := gates(a.log); len(recs) != 0 {
+		t.Fatalf("gate records = %+v, want none under 12 rounds", recs)
+	}
+	if srv.count() != 4 {
+		t.Fatalf("requests = %d, want 3 rounds and the answer", srv.count())
+	}
+}
+
+// TestLoweredCapAsksAboutTheNewNumber proves the reverse, and that the gate's
+// own wording moves with the file: built with 12, cut to 1, the turn asks at
+// round 1 and the question names 1 more, then 2 more after the Continue.
+func TestLoweredCapAsksAboutTheNewNumber(t *testing.T) {
+	seamHome(t, "rounds 12\n")
+	srv := newAnswerServer(t,
+		streamCall("bogus", 10, 5),
+		streamCall("bogus", 10, 5),
+		streamCall("bogus", 10, 5),
+		streamText("done: carried on", 10, 5),
+	)
+	ask := &stubAsker{answers: []string{answerContinue, answerContinue}}
+	a := gateAgent(t, srv.URL, Config{Rounds: 12}, Options{Asker: ask})
+
+	rewriteConfig(t, "rounds 1\n")
+	NewCapsReloader(a, 0, io.Discard).Reload()
+
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if ask.calls != 2 {
+		t.Fatalf("asks = %d, want one at round 1 and one at round 2", ask.calls)
+	}
+	if got := ask.requests[0].Boundary.Allowance; got != 1 {
+		t.Fatalf("the first boundary names allowance %d, want the file's 1", got)
+	}
+	if got := ask.requests[0].Questions[0].Question; !strings.Contains(got, "Continue for 1 more") {
+		t.Fatalf("the first gate asks %q, want it to name 1 more", got)
+	}
+	if got := ask.requests[1].Questions[0].Question; !strings.Contains(got, "Continue for 2 more") {
+		t.Fatalf("the second gate asks %q, want it to name 2 more", got)
+	}
+}
+
+// TestReloadKeepsTheRoundFlag proves a reload cannot take back the number the
+// operator gave this run: --rounds wins over the file at every turn.
+func TestReloadKeepsTheRoundFlag(t *testing.T) {
+	seamHome(t, "rounds 12\n")
+	a := gateAgent(t, "", Config{Rounds: 12}, Options{})
+	reloadNow(t, a, 3)
+	if a.rounds != 3 {
+		t.Fatalf("rounds = %d, want the flag's 3", a.rounds)
+	}
+}
+
+// TestReloadWithDefaultsIsNoCap proves an empty file still means no cap: the
+// reload invents nothing either.
+func TestReloadWithDefaultsIsNoCap(t *testing.T) {
+	seamHome(t, "")
+	a := gateAgent(t, "", Config{Rounds: 6}, Options{})
+	reloadNow(t, a, 0)
+	if a.rounds != 0 || a.limit != 0 {
+		t.Fatalf("caps = %d rounds, %d tokens, want no cap from a defaults-only file", a.rounds, a.limit)
+	}
+}
+
+// TestReloadKeepsTheLiveModel proves the boundary of the reload: the file's
+// model is not the live model, while the file's token cap is applied.
+func TestReloadKeepsTheLiveModel(t *testing.T) {
+	seamHome(t, "model \"someone/else\"\nrounds 4\nturn-limit 900\n")
+	a := gateAgent(t, "", Config{Rounds: 9}, Options{})
+	reloadNow(t, a, 0)
+	if a.client.Model != "test/model" {
+		t.Fatalf("model = %q, want the live session's test/model", a.client.Model)
+	}
+	if a.rounds != 4 || a.limit != 900 {
+		t.Fatalf("caps = %d rounds, %d tokens, want the file's 4 and 900", a.rounds, a.limit)
+	}
+}
+
+// TestReloadKeepsTheLastGoodCapsAndWarnsOnce proves a file caught mid-edit does
+// not fail the lane: the previous caps stay in force, one warning names the
+// file, a second reload of the same break says nothing, and a fixed file is
+// applied without another word.
+func TestReloadKeepsTheLastGoodCapsAndWarnsOnce(t *testing.T) {
+	seamHome(t, "rounds 7\nturn-limit 900\n")
+	a := gateAgent(t, "", Config{Rounds: 7, TurnLimit: 900}, Options{})
+	var warned bytes.Buffer
+	r := NewCapsReloader(a, 0, &warned)
+	r.Reload()
+
+	rewriteConfig(t, "rounds nope\n")
+	r.Reload()
+	r.Reload()
+	if a.rounds != 7 || a.limit != 900 {
+		t.Fatalf("caps = %d rounds, %d tokens, want the last good 7 and 900", a.rounds, a.limit)
+	}
+	if got := strings.Count(warned.String(), "sin: "); got != 1 {
+		t.Fatalf("warnings = %d, want one for one broken file:\n%s", got, warned.String())
+	}
+	if !strings.Contains(warned.String(), configName) {
+		t.Fatalf("the warning does not name the file:\n%s", warned.String())
+	}
+
+	rewriteConfig(t, "rounds 9\nturn-limit 700\n")
+	r.Reload()
+	if a.rounds != 9 || a.limit != 700 {
+		t.Fatalf("caps = %d rounds, %d tokens, want the fixed 9 and 700", a.rounds, a.limit)
+	}
+	if got := strings.Count(warned.String(), "sin: "); got != 1 {
+		t.Fatalf("warnings = %d after the fix, want still one:\n%s", got, warned.String())
 	}
 }
