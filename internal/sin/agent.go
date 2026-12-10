@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,8 @@ type Agent struct {
 	budget  int
 	limit   int
 	rounds  int
+	git     Git
+	resumed bool
 }
 
 // Tool is one registered tool: its name, whether it is a builtin or the
@@ -88,6 +91,8 @@ type Options struct {
 	// MCP overrides the MCP definition the tool surface connects. Nil reads
 	// sin's mcp.kdl.
 	MCP *MCPConfig
+	// Git is how a resumed session reads the tree. Nil runs the git on PATH.
+	Git Git
 }
 
 // NewAgent wires one session: the log, the tools confined to the workspace, and
@@ -126,6 +131,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		budget:  cfg.Budget,
 		limit:   cfg.TurnLimit,
 		rounds:  rounds,
+		git:     o.Git,
 	}
 	mcp, mcpNote := mcpForBuild(o.MCP)
 	a.tools = newRegistry(toolsConfig{
@@ -185,6 +191,18 @@ func (a *Agent) Close() { a.tools.closeMCP() }
 // Tools is every registered tool, so a view can list them.
 func (a *Agent) Tools() []Tool { return a.tools.list() }
 
+// Surface is the declared tool names, sorted: exactly what the model is offered
+// on the next call.
+func (a *Agent) Surface() []string {
+	decls := a.tools.decls()
+	names := make([]string, 0, len(decls))
+	for _, d := range decls {
+		names = append(names, d.Function.Name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 // ToolNotes is what external tool discovery complained about, for the startup
 // line.
 func (a *Agent) ToolNotes() []string { return a.notes }
@@ -211,7 +229,7 @@ func (a *Agent) Turn(ctx context.Context, input string) error {
 func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []string) error {
 	if input != "" || len(images) > 0 {
 		if err := a.log.appendInput(Message{Role: "user", Content: input, Images: images}, typed); err != nil {
-			return err
+			return a.fail("turn", err)
 		}
 		// The turn is in the log now; tell the screen before the first token, or
 		// the operator waits through thinking with no sign of their own line.
@@ -240,7 +258,9 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 			after := fmt.Sprintf("%d tokens of %d", spent, limit)
 			end, err := a.askGate(ctx, capQuestion(spent, limit, bill), gateBoundary(after, round, allowance, bill))
 			if err != nil {
-				return err
+				// The ask answered but its own record failed to write, so no
+				// gate record carries this failure.
+				return a.fail("gate", err)
 			}
 			if end != gateCarry {
 				return a.closeTurn(ctx, round, end, fmt.Sprintf("the %d token cap was passed", limit))
@@ -267,15 +287,17 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 			answer, usage, err = a.client.Chat(ctx, msgs, decls, sink)
 		}
 		if err != nil {
-			return err
+			// A refusal the fold repaired is in the log as the fold itself, so
+			// only the failure that stands is a provider failure.
+			return a.fail("provider", err)
 		}
 		if answer.Reasoning != "" {
 			if err := a.log.think(answer.Reasoning); err != nil {
-				return err
+				return a.fail("turn", err)
 			}
 		}
 		if err := a.log.append(*answer); err != nil {
-			return err
+			return a.fail("turn", err)
 		}
 		if usage != nil {
 			_ = a.log.noteUsage(usage, a.client.Model, chars)
@@ -298,7 +320,7 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 				ToolCallID: call.ID,
 				Content:    result,
 			}); err != nil {
-				return err
+				return a.fail("turn", err)
 			}
 			a.report(Turn{Kind: "result", Name: call.Function.Name, Text: result})
 		}
@@ -313,7 +335,7 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		end, err := a.askGate(ctx, roundQuestion(round, allowance, bill),
 			gateBoundary(fmt.Sprintf("%d rounds", round), round, allowance, bill))
 		if err != nil {
-			return err
+			return a.fail("gate", err)
 		}
 		if end != gateCarry {
 			return a.closeTurn(ctx, round, end, "the round allowance was spent")
@@ -458,15 +480,15 @@ func (a *Agent) handoff(ctx context.Context) error {
 	chars := requestChars(msgs, nil, len(a.prompts.System))
 	answer, usage, err := a.client.Chat(ctx, msgs, nil, StreamSink{Text: a.Stream, Think: a.Think})
 	if err != nil {
-		return fmt.Errorf("handoff: %w", err)
+		return a.fail("provider", fmt.Errorf("handoff: %w", err))
 	}
 	if answer.Reasoning != "" {
 		if err := a.log.think(answer.Reasoning); err != nil {
-			return err
+			return a.fail("turn", err)
 		}
 	}
 	if err := a.log.append(*answer); err != nil {
-		return err
+		return a.fail("turn", err)
 	}
 	if usage != nil {
 		// The handoff is a model call like any other, so the bill names it.
@@ -488,6 +510,8 @@ func (a *Agent) closeTurn(ctx context.Context, round int, end gateEnd, why strin
 		return err
 	}
 	if end == gateTruncated {
+		// The gate that truncated the turn already wrote its own record, so
+		// this failure writes none: one failure, one record kind.
 		err := fmt.Errorf("turn truncated at round %d after %s: no asker, so the answer is a handoff, not a finished turn", round, why)
 		a.report(Turn{Kind: "result", Name: "gate", Text: err.Error()})
 		a.hooks.Status(StateError, err.Error())
@@ -581,14 +605,14 @@ func (a *Agent) compact(ctx context.Context) error {
 		{Role: "user", Content: b.String()},
 	}, nil, StreamSink{})
 	if err != nil {
-		return fmt.Errorf("fold: %w", err)
+		return a.fail("fold", fmt.Errorf("fold: %w", err))
 	}
 	if usage != nil {
 		// The fold is a model call like any other, so the bill names it.
 		_ = a.log.noteUsage(usage, a.client.Model, ReqChars{Sys: len(a.prompts.Fold), Msgs: b.Len()})
 	}
 	if strings.TrimSpace(summary.Content) == "" {
-		return fmt.Errorf("fold: the model returned no summary")
+		return a.fail("fold", fmt.Errorf("fold: the model returned no summary"))
 	}
 
 	// A rewritten context is worth the operator's eyes: it changes what the
@@ -597,7 +621,10 @@ func (a *Agent) compact(ctx context.Context) error {
 	a.hooks.Post(StateNote, fmt.Sprintf("%s: folded %d messages into a summary (%d bytes)",
 		a.log.ID(), len(abs)-keep, len(summary.Content)), a.log.ID())
 
-	return a.log.compact(len(abs)-keep, summary.Content)
+	if err := a.log.compact(len(abs)-keep, summary.Content); err != nil {
+		return a.fail("fold", err)
+	}
+	return nil
 }
 
 // requestChars counts what the request is made of, so the timetable can say how
@@ -618,6 +645,17 @@ func requestChars(msgs []Message, decls []ToolDecl, sysChars int) ReqChars {
 		}
 	}
 	return c
+}
+
+// fail writes the one record a failure gets: its source and the full text. It
+// hands the error back unchanged, so the caller reports it and returns it
+// without writing a second record for the same failure.
+func (a *Agent) fail(source string, err error) error {
+	if err == nil {
+		return nil
+	}
+	_ = a.log.Fail(source, err.Error())
+	return err
 }
 
 func (a *Agent) report(s Turn) {

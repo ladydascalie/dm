@@ -145,6 +145,7 @@ func runOneShot(ctx context.Context, o Options, cfg sin.Config, cfgErr error, id
 	defer func() { _ = log.Close() }()
 
 	a := openOneShot(cfg, log, o)
+	beginResume(o.ErrOut, a, cfg.Workspace)
 	reportToolNotes(o.ErrOut, a)
 	// The turn's tool surface holds MCP connections; the pipe ends with them.
 	defer a.Close()

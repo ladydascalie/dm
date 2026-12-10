@@ -153,6 +153,227 @@ func readLines(t *testing.T, path string) []string {
 	return strings.Split(strings.TrimRight(string(b), "\n"), "\n")
 }
 
+// seamAction is one action a dmRunner's seam receives.
+type seamAction struct {
+	Action string `json:"action"`
+	Target string `json:"target"`
+	Msg    string `json:"msg"`
+}
+
+// readAction decodes the action in a dm exec argv.
+func readAction(t *testing.T, args []string) seamAction {
+	t.Helper()
+	if len(args) < 2 || args[0] != "exec" {
+		t.Fatalf("dm argv %q is not an exec", args)
+	}
+	var a seamAction
+	if err := json.Unmarshal([]byte(args[1]), &a); err != nil {
+		t.Fatalf("action %q: %v", args[1], err)
+	}
+	return a
+}
+
+// playLine runs a pane line the way a live shell would: it leaves the output
+// and status files Exec then reads.
+func playLine(t *testing.T, ctx context.Context, root, line string) {
+	t.Helper()
+	if _, _, err := (sin.LocalRunner{Root: root}).Exec(ctx, line); err != nil {
+		t.Fatalf("playing the pane line: %v", err)
+	}
+}
+
+// TestExecRetriesTheWriteOnce proves a refused write costs one retry, not the
+// command: the second write carries it and its output returns.
+func TestExecRetriesTheWriteOnce(t *testing.T) {
+	var writes []string
+	r := &dmRunner{session: "s1", name: "sin-x", root: t.TempDir()}
+	r.cli = func(ctx context.Context, dir string, args ...string) (string, error) {
+		a := readAction(t, args)
+		switch a.Action {
+		case "split":
+			return `{"pane":"p1"}`, nil
+		case "read":
+			return "x", nil
+		case "write-to":
+			writes = append(writes, a.Msg)
+			if len(writes) == 1 {
+				return "", errors.New("dm exec: exit status 1: write-to: pane busy")
+			}
+			playLine(t, ctx, r.root, a.Msg)
+			return "", nil
+		}
+		return "", nil
+	}
+	out, code, err := r.Exec(context.Background(), "echo hi")
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if code != 0 || strings.TrimSpace(out) != "hi" {
+		t.Fatalf("Exec = %q, exit %d, want hi", out, code)
+	}
+	if len(writes) != 2 {
+		t.Fatalf("writes = %d, want one retry", len(writes))
+	}
+}
+
+// TestExecRecreatesADeadPane proves the retry's other half: a write that fails
+// because the pane died makes ensure a new pane, and the line lands there.
+func TestExecRecreatesADeadPane(t *testing.T) {
+	splits, writes := 0, 0
+	r := &dmRunner{session: "s1", name: "sin-x", root: t.TempDir()}
+	r.cli = func(ctx context.Context, dir string, args ...string) (string, error) {
+		a := readAction(t, args)
+		switch a.Action {
+		case "split":
+			splits++
+			pane := `{"pane":"p1"}`
+			if splits > 1 {
+				pane = `{"pane":"p2"}`
+			}
+			return pane, nil
+		case "read":
+			return "", errors.New("dm exec: exit status 1: read: no such pane")
+		case "write-to":
+			writes++
+			if writes == 1 {
+				return "", errors.New("dm exec: exit status 1: write-to: pane gone")
+			}
+			playLine(t, ctx, r.root, a.Msg)
+			return "", nil
+		}
+		return "", nil
+	}
+	out, code, err := r.Exec(context.Background(), "echo after-recreate")
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if code != 0 || strings.TrimSpace(out) != "after-recreate" {
+		t.Fatalf("Exec = %q, exit %d, want after-recreate", out, code)
+	}
+	if splits != 2 {
+		t.Fatalf("splits = %d, want a second pane after the first died", splits)
+	}
+	if r.pane != "p2" {
+		t.Fatalf("pane = %q, want the re-created pane", r.pane)
+	}
+}
+
+// TestExecFallsBackLocallyWhenBothWritesFail proves the last resort: two
+// refused writes run the command locally, and the output's first line names
+// the transport failure and says the pane was bypassed.
+func TestExecFallsBackLocallyWhenBothWritesFail(t *testing.T) {
+	writes := 0
+	r := &dmRunner{session: "s1", name: "sin-x", root: t.TempDir()}
+	r.cli = func(ctx context.Context, dir string, args ...string) (string, error) {
+		a := readAction(t, args)
+		switch a.Action {
+		case "split":
+			return `{"pane":"p1"}`, nil
+		case "read":
+			return "x", nil
+		case "write-to":
+			writes++
+			return "", errors.New("dm exec: exit status 1: write-to: no such pane")
+		}
+		return "", nil
+	}
+	out, code, err := r.Exec(context.Background(), "echo from-local")
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	if writes != 2 {
+		t.Fatalf("writes = %d, want two attempts before the fallback", writes)
+	}
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("output = %q, want one note line and the command's", out)
+	}
+	if !strings.Contains(lines[0], "pane write failed") || !strings.Contains(lines[0], "bypassed") {
+		t.Fatalf("note = %q, want the transport failure and the bypass", lines[0])
+	}
+	if !strings.Contains(lines[0], "no such pane") {
+		t.Fatalf("note = %q, want dm's output", lines[0])
+	}
+	if lines[1] != "from-local" {
+		t.Fatalf("command output = %q, want from-local", lines[1])
+	}
+}
+
+// TestExecDoesNotRetryANonzeroCommand proves exit code belongs to the command:
+// a nonzero result is not a transport failure, so nothing is retried.
+func TestExecDoesNotRetryANonzeroCommand(t *testing.T) {
+	writes := 0
+	r := &dmRunner{session: "s1", name: "sin-x", root: t.TempDir()}
+	r.cli = func(ctx context.Context, dir string, args ...string) (string, error) {
+		a := readAction(t, args)
+		switch a.Action {
+		case "split":
+			return `{"pane":"p1"}`, nil
+		case "write-to":
+			writes++
+			playLine(t, ctx, r.root, a.Msg)
+			return "", nil
+		}
+		return "", nil
+	}
+	_, code, err := r.Exec(context.Background(), "exit 3")
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if code != 3 {
+		t.Fatalf("exit = %d, want the command's 3", code)
+	}
+	if writes != 1 {
+		t.Fatalf("writes = %d, want no retry for a nonzero command", writes)
+	}
+}
+
+// TestDMCLIErrorCarriesTheOutput proves a bare exit status is not the whole
+// story: dm's own words ride in the error.
+func TestDMCLIErrorCarriesTheOutput(t *testing.T) {
+	fakeDM(t, `
+echo 'session not found' >&2
+exit 1
+`)
+	out, err := dmCLI(context.Background(), "", "exec", "{}")
+	if err == nil {
+		t.Fatal("a failing dm returned no error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"dm exec", "exit status 1", "session not found"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error = %q, want %q", msg, want)
+		}
+	}
+	if !strings.Contains(out, "session not found") {
+		t.Fatalf("output = %q, want dm's words", out)
+	}
+}
+
+// TestEnsureLadderCarriesTheOutput proves the pane ladder keeps dm's words in
+// its last error, so a split that never worked says why.
+func TestEnsureLadderCarriesTheOutput(t *testing.T) {
+	fakeDM(t, `
+echo 'no shelf to split' >&2
+exit 1
+`)
+	t.Setenv("DM_PANE", "")
+	r := &dmRunner{session: "s1", name: "sin-x", root: "/work"}
+	err := r.ensure(context.Background())
+	if err == nil {
+		t.Fatal("a ladder with no successful split returned no error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"dm exec", "exit status 1", "no shelf to split"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error = %q, want %q", msg, want)
+		}
+	}
+}
+
 // TestStatusAndPostAreInertWithoutAPane pins the guards: a run outside dm
 // writes no escape and posts no box entry.
 func TestStatusAndPostAreInertWithoutAPane(t *testing.T) {

@@ -1,12 +1,167 @@
 package sin
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+// fails returns every fail record in the log, oldest first.
+func fails(log *Session) []Record {
+	var out []Record
+	for _, r := range log.Transcript() {
+		if r.Kind == "fail" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// TestSessionFailRecordReplays keeps a failure in the log across a restart: the
+// source and the full text, and no cost to the model.
+func TestSessionFailRecordReplays(t *testing.T) {
+	const text = "openrouter 500: upstream is busy\nafter a retry"
+	dir := t.TempDir()
+	s, err := OpenSession(dir, "fail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.append(Message{Role: "user", Content: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Fail("provider", text); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	re, err := OpenSession(dir, "fail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = re.Close() }()
+
+	recs := re.Transcript()
+	if len(recs) != 2 {
+		t.Fatalf("transcript = %+v, want the message and the failure", recs)
+	}
+	got := recs[1]
+	if got.Kind != "fail" || got.Note != "provider" || got.Body != text {
+		t.Fatalf("fail record = %+v, want the source and the exact text", got)
+	}
+	// A failure is not a turn: neither the model nor the context reads it.
+	if n := len(re.messages()); n != 1 {
+		t.Fatalf("messages = %d, want 1", n)
+	}
+	if n := len(re.contextMessages()); n != 1 {
+		t.Fatalf("context = %d, want 1", n)
+	}
+}
+
+// TestTurnErrorWritesOneFailRecord pins the turn that ends in a provider's
+// refusal: one record, the provider as its source, and the whole error.
+func TestTurnErrorWritesOneFailRecord(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":{"message":"invalid model id"}}`, http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	a := testAgent(t, srv.URL)
+	err := a.Turn(context.Background(), "go")
+	if err == nil {
+		t.Fatal("a refused request ended the turn as done")
+	}
+	recs := fails(a.log)
+	if len(recs) != 1 {
+		t.Fatalf("fail records = %d, want exactly one: %+v", len(recs), recs)
+	}
+	if recs[0].Note != "provider" || recs[0].Body != err.Error() {
+		t.Fatalf("fail record = %+v, want provider and the full text %q", recs[0], err.Error())
+	}
+}
+
+// TestFoldErrorWritesOneFailRecord pins the fold's own failure: the turn runs
+// on without its summary, and the log carries one failure for the fold.
+func TestFoldErrorWritesOneFailRecord(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		// The fold is the call whose system prompt is the fold prompt; the
+		// turn's own calls answer.
+		if strings.Contains(string(body), "test fold prompt") {
+			http.Error(w, `{"error":{"message":"no summary model"}}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, streamText("ok", 5, 2))
+	}))
+	defer srv.Close()
+
+	a := testAgent(t, srv.URL)
+	a.budget = 1 // the first measured prompt is past it, so the fold runs
+	for i := range 10 {
+		if err := a.log.append(Message{Role: "user", Content: fmt.Sprintf("m%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatalf("the fold's failure ended a turn that could carry on: %v", err)
+	}
+	recs := fails(a.log)
+	if len(recs) != 1 {
+		t.Fatalf("fail records = %d, want exactly one: %+v", len(recs), recs)
+	}
+	if recs[0].Note != "fold" || !strings.Contains(recs[0].Body, "no summary model") {
+		t.Fatalf("fail record = %+v, want the fold and the provider's word", recs[0])
+	}
+}
+
+// TestSuccessfulTurnWritesNoFailRecord keeps a healthy turn's log clean.
+func TestSuccessfulTurnWritesNoFailRecord(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, streamText("ok", 5, 2))
+	}))
+	defer srv.Close()
+
+	a := testAgent(t, srv.URL)
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if recs := fails(a.log); len(recs) != 0 {
+		t.Fatalf("a successful turn wrote %+v", recs)
+	}
+}
+
+// TestGatedTurnWritesNoSecondFailure proves the gate's carve-out: the turn ends
+// in an error, but the gate record already carries it, so the log holds one
+// record for the failure, not two.
+func TestGatedTurnWritesNoSecondFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, streamCall("bogus", 900, 200))
+	}))
+	defer srv.Close()
+
+	a := testAgent(t, srv.URL)
+	a.limit = 1000 // past the cap the gate asks; with no asker the turn truncates
+	err := a.Turn(context.Background(), "go")
+	if err == nil {
+		t.Fatal("the turn ran past its cap")
+	}
+	if recs := fails(a.log); len(recs) != 0 {
+		t.Fatalf("fail records = %+v, want none: the gate record carries it", recs)
+	}
+	if recs := gates(a.log); len(recs) != 1 || recs[0].Note != "no asker" {
+		t.Fatalf("gate records = %+v, want the one no asker record", recs)
+	}
+}
 
 func TestSessionKeepsTheTypedLine(t *testing.T) {
 	dir := t.TempDir()

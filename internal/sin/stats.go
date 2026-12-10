@@ -27,6 +27,7 @@ type Stats struct {
 	locals     int
 	surface    surface
 	folds      int
+	fails      []failure
 }
 
 type turnStats struct {
@@ -45,6 +46,14 @@ type ReqChars struct {
 	Sys   int `json:"sys"`
 	Tools int `json:"tools"`
 	Msgs  int `json:"msgs"`
+}
+
+// failure is one fail record: when it happened, which part of the harness
+// raised it, and what it said.
+type failure struct {
+	at     time.Time
+	source string
+	text   string
 }
 
 type surface struct {
@@ -210,6 +219,9 @@ func BuildStats(recs []Record) *Stats {
 				cur.cost += r.Usage.Cost
 			}
 
+		case "fail":
+			st.fails = append(st.fails, failure{at: ts, source: r.Note, text: r.Body})
+
 		case "cmd":
 			if cur == nil {
 				// A local command can run before the first prompt.
@@ -349,6 +361,22 @@ func (s *Stats) Render(w io.Writer, id string) {
 	fmt.Fprintf(w, "wall %s · %s in turns · model %s · tools %s\n",
 		dur(s.wall), dur(active), dur(modelDur), dur(toolDur))
 	fmt.Fprintf(w, "%s in / %s out · $%.5f\n", comma(s.in), comma(s.out), s.cost)
+
+	// A failure is the one thing a reader needs without the log: the count so
+	// the shape is plain, and the last three so the cause is too.
+	if len(s.fails) > 0 {
+		fmt.Fprintf(w, "\n%s\n", plural(len(s.fails), "failure"))
+		shown := s.fails
+		if len(shown) > 3 {
+			shown = shown[len(shown)-3:]
+		}
+		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
+		for _, f := range shown {
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n",
+				f.at.Local().Format("15:04:05"), f.source, clipLine(f.text, 96))
+		}
+		_ = tw.Flush()
+	}
 
 	if s.surface.calls > 0 {
 		fmt.Fprintln(w, "\nsurface")
