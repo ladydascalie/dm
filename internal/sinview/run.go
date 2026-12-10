@@ -155,13 +155,21 @@ func Run(ctx context.Context, o Options) int {
 		fmt.Fprintf(o.ErrOut, "sin: %v\n", cfgErr)
 		return 1
 	}
-	m.state = cfg.State
 	m.modelID = cfg.Model
 	m.budget = cfg.Budget
 	m.workspace = cfg.Workspace
 
+	// A session belongs to the workspace it was opened in, so the same name in
+	// two checkouts is two logs.
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
+		return 1
+	}
+	m.state = sessions
+
 	if !interactive {
-		log, err := sin.OpenSession(cfg.State, id)
+		log, err := sin.OpenSession(sessions, id)
 		if err != nil {
 			fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
 			return 1
@@ -180,7 +188,7 @@ func Run(ctx context.Context, o Options) int {
 	buf := &streamBuffer{}
 	m.stream = buf
 	open := func(id string) (*sin.Session, chat, error) {
-		return openFor(cfg, o, id, agentWiring{buf: buf, mu: mu})
+		return openFor(cfg, sessions, o, id, agentWiring{buf: buf, mu: mu})
 	}
 	m.open = open
 
@@ -243,8 +251,8 @@ func agentOptions(cfg sin.Config, o Options, prompts *sin.Prompts) sin.Options {
 // openFor opens one session's log and loop, and resumes it before anything is
 // sent. Every open goes through here, including a switch to another log: the
 // tree may have moved while that session was away.
-func openFor(cfg sin.Config, o Options, id string, w agentWiring) (*sin.Session, chat, error) {
-	log, err := sin.OpenSession(cfg.State, id)
+func openFor(cfg sin.Config, sessions string, o Options, id string, w agentWiring) (*sin.Session, chat, error) {
+	log, err := sin.OpenSession(sessions, id)
 	if err != nil {
 		return nil, nil, err
 	}

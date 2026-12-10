@@ -42,13 +42,15 @@ func sinWork(t *testing.T) (work, state string) {
 	skill(t, work, "demo", "A demo skill.", false)
 	skill(t, work, "quiet", "An operator-only skill.", true)
 
-	// One session log, so --stats has a timetable to read.
+	// One session log, so --stats has a timetable to read. It lives under the
+	// workspace's own session root, which is where the headless doors look.
 	sinDir := filepath.Join(state, "sin")
-	if err := os.MkdirAll(sinDir, 0o755); err != nil {
+	sessions, err := sin.SessionRoot(sinDir, work)
+	if err != nil {
 		t.Fatal(err)
 	}
 	line := `{"kind":"msg","ts":"2025-01-02T03:04:05Z","seq":1,"msg":{"role":"user","content":"hello"}}`
-	if err := os.WriteFile(filepath.Join(sinDir, "main.jsonl"), []byte(line+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(sessions, "main.jsonl"), []byte(line+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return work, sinDir

@@ -65,6 +65,11 @@ func runHeadless(ctx context.Context, o Options, id string) int {
 		fmt.Fprintf(o.ErrOut, "sin: no session directory: %v\n", cfgErr)
 		return 1
 	}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
+		return 1
+	}
 	prompts := sin.LoadPrompts(sin.DefaultPromptPaths(cfg))
 	switch {
 	case o.Headless.Config:
@@ -91,9 +96,9 @@ func runHeadless(ctx context.Context, o Options, id string) int {
 			return 1
 		}
 	case o.Headless.Stats:
-		return runStats(o, cfg, id)
+		return runStats(o, cfg, sessions, id)
 	default:
-		return runOneShot(ctx, o, cfg, cfgErr, id)
+		return runOneShot(ctx, o, cfg, sessions, cfgErr, id)
 	}
 	return 0
 }
@@ -115,13 +120,13 @@ func runMCPCall(ctx context.Context, o Options, call MCPCall) int {
 
 // runStats writes the timetable of an existing session. A missing log is
 // refused: an empty file made by the report would say nothing.
-func runStats(o Options, cfg sin.Config, id string) int {
-	path := filepath.Join(cfg.State, id+".jsonl")
+func runStats(o Options, cfg sin.Config, sessions, id string) int {
+	path := filepath.Join(sessions, id+".jsonl")
 	if _, err := os.Stat(path); err != nil {
 		fmt.Fprintf(o.ErrOut, "sin: no session %q at %s\n", id, path)
 		return 1
 	}
-	log, err := sin.OpenSession(cfg.State, id)
+	log, err := sin.OpenSession(sessions, id)
 	if err != nil {
 		fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
 		return 1
@@ -133,12 +138,12 @@ func runStats(o Options, cfg sin.Config, id string) int {
 
 // runOneShot streams one turn to the pipe and exits. stdout carries the answer
 // alone; tool traffic goes to stderr, so a script can consume the answer.
-func runOneShot(ctx context.Context, o Options, cfg sin.Config, cfgErr error, id string) int {
+func runOneShot(ctx context.Context, o Options, cfg sin.Config, sessions string, cfgErr error, id string) int {
 	if cfgErr != nil {
 		fmt.Fprintf(o.ErrOut, "sin: %v\n", cfgErr)
 		return 1
 	}
-	log, err := sin.OpenSession(cfg.State, id)
+	log, err := sin.OpenSession(sessions, id)
 	if err != nil {
 		fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
 		return 1

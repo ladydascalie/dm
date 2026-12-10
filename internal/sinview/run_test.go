@@ -55,12 +55,16 @@ func TestResumeLineReachesStderr(t *testing.T) {
 	first := gitAt(t, repo, "rev-parse", "HEAD")
 
 	cfg := sin.Config{Workspace: repo, State: t.TempDir()}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	w := agentWiring{buf: &streamBuffer{}, mu: &sync.Mutex{}}
 
 	// The first open records the tree and prints nothing: there is no earlier
 	// run to compare with.
 	var fresh bytes.Buffer
-	_, firstAgent, err := openFor(cfg, Options{ErrOut: &fresh}, "resume", w)
+	_, firstAgent, err := openFor(cfg, sessions, Options{ErrOut: &fresh}, "resume", w)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +79,7 @@ func TestResumeLineReachesStderr(t *testing.T) {
 	second := gitAt(t, repo, "rev-parse", "HEAD")
 
 	var moved bytes.Buffer
-	_, a, err := openFor(cfg, Options{ErrOut: &moved}, "resume", w)
+	_, a, err := openFor(cfg, sessions, Options{ErrOut: &moved}, "resume", w)
 	if err != nil {
 		t.Fatal(err)
 	}

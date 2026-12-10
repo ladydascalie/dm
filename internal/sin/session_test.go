@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,6 +22,54 @@ func fails(log *Session) []Record {
 		}
 	}
 	return out
+}
+
+// TestSessionRootBindsTheWorkspace pins the layout: a session belongs to the
+// directory it was opened in, so the same name in two checkouts is two logs,
+// and two paths that spell one key are refused rather than sharing it.
+func TestSessionRootBindsTheWorkspace(t *testing.T) {
+	state := t.TempDir()
+	one, err := SessionRoot(state, "/home/b/Code/one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(state, "sessions", "--home-b-Code-one--"); one != want {
+		t.Fatalf("root = %q, want %q", one, want)
+	}
+	b, err := os.ReadFile(filepath.Join(one, "root"))
+	if err != nil {
+		t.Fatalf("root file: %v", err)
+	}
+	if got := strings.TrimSpace(string(b)); got != "/home/b/Code/one" {
+		t.Fatalf("root file = %q, want the workspace path", got)
+	}
+
+	two, err := SessionRoot(state, "/home/b/Code/two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if two == one {
+		t.Fatal("two workspaces share one session directory")
+	}
+
+	// The same name under two roots is two logs, which is the point.
+	for _, dir := range []string{one, two} {
+		log, err := OpenSession(dir, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := log.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if filepath.Dir(filepath.Join(one, "main.jsonl")) == filepath.Dir(filepath.Join(two, "main.jsonl")) {
+		t.Fatal("main landed in one directory for both workspaces")
+	}
+
+	// A key collision is refused: two paths whose dashes spell it alike.
+	if _, err := SessionRoot(state, "/home-b-Code-one"); err == nil || !strings.Contains(err.Error(), "belongs to") {
+		t.Fatalf("collision = %v, want a refusal naming the owner", err)
+	}
 }
 
 // TestSessionFailRecordReplays keeps a failure in the log across a restart: the

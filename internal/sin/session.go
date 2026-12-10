@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -58,7 +59,47 @@ type Record struct {
 	Prompt string `json:"prompt,omitempty"`
 }
 
-// OpenSession opens the log for id under dir, creating it, and replays it.
+// SessionRoot is where one workspace keeps its logs: a directory under the
+// state root, named after the absolute workspace path with its separators
+// written as dashes. A session belongs to the directory it was opened in, so
+// the same name in two checkouts is two conversations; a `root` file holds the
+// exact path so a key that collides is refused rather than shared.
+func SessionRoot(state, workspace string) (string, error) {
+	abs, err := filepath.Abs(workspace)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(state, "sessions", sessionKey(abs))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "root")
+	if b, err := os.ReadFile(path); err == nil {
+		if have := strings.TrimSpace(string(b)); have != abs {
+			return "", fmt.Errorf("session directory %s belongs to %s, not %s", dir, have, abs)
+		}
+		return dir, nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if err := os.WriteFile(path, []byte(abs+"\n"), 0o644); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// sessionKey is a workspace path as a directory name. Two paths whose dashes
+// spell the same key collide here, which is what the root file settles.
+func sessionKey(abs string) string {
+	trimmed := strings.Trim(strings.ReplaceAll(abs, string(filepath.Separator), "-"), "-")
+	if trimmed == "" {
+		trimmed = "root"
+	}
+	return "--" + trimmed + "--"
+}
+
+// OpenSession opens the log for id under dir, creating it, and replays it. dir
+// is a workspace's session root, never the whole state root.
 func OpenSession(dir, id string) (*Session, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
