@@ -39,10 +39,10 @@ func TestPiIsPiEitherWay(t *testing.T) {
 	}
 }
 
-// A sin lane runs dm sin, resumes its own session, and carries the tools list
-// untouched. sin does not enforce the list yet, but the lane still starts: the
-// list rides the environment because dm sin's --tools is its report switch and
-// refuses a value.
+// A sin lane runs dm sin and opens its own session by name, and carries the
+// tools list untouched. sin does not enforce the list yet, but the lane still
+// starts: the list rides the environment because dm sin's --tools is its report
+// switch and refuses a value.
 func TestSinLaunchLineNamesDmSin(t *testing.T) {
 	h, err := HarnessFor("sin")
 	if err != nil {
@@ -52,9 +52,32 @@ func TestSinLaunchLineNamesDmSin(t *testing.T) {
 		[]string{"DM_ENCOUNTER=enc", "DM_MINION=w2", "DM_UNIT=u1"},
 		"scout", "read,bash", "/tmp/sessions/w2",
 	))
-	want := `exec env 'DM_ENCOUNTER=enc' 'DM_MINION=w2' 'DM_UNIT=u1' 'DM_TOOLS=read,bash' 'dm' 'sin' '--resume' '-s' 'enc-w2'`
+	want := `exec env 'DM_ENCOUNTER=enc' 'DM_MINION=w2' 'DM_UNIT=u1' 'DM_TOOLS=read,bash' 'dm' 'sin' '-s' 'enc-w2'`
 	if got != want {
 		t.Fatalf("sin line = %q, want %q", got, want)
+	}
+}
+
+// The sin line names the session and never asks for the resume picker. --resume
+// empties the session id and lists sessions, so -s is discarded, the brief
+// lands in a fuzzy filter, and the unit hangs with no error. This pin keeps the
+// picker door from coming back by hand.
+func TestSinLaunchLineOpensTheSessionNotThePicker(t *testing.T) {
+	h, err := HarnessFor("sin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := launchLine(h.Args(
+		[]string{"DM_ENCOUNTER=enc", "DM_MINION=w2", "DM_UNIT=u1"},
+		"scout", "read,bash", "/tmp/sessions/w2",
+	))
+	if !strings.Contains(got, "'-s' 'enc-w2'") {
+		t.Fatalf("sin line = %q, want it to open -s enc-w2", got)
+	}
+	for _, flag := range strings.Fields(got) {
+		if flag == "--resume" || strings.Trim(flag, "'\"") == "--resume" {
+			t.Fatalf("sin line = %q, want no --resume: the picker discards -s", got)
+		}
 	}
 }
 

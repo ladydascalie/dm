@@ -788,14 +788,20 @@ from an example:
 pane=$(dm split "$DM_PANE" --dir right)
 ```
 
-Start the child in that pane with an explicit tool allowlist. A read-only child
-gets `read,bash`, no `edit` and no writer, so its findings go in its final reply.
-A writer child may keep a report under
-`${TMPDIR:-/tmp}/dungeon-handoffs/<slug>/`, outside the checkout:
+Start the child in the harness the parent runs: a pi parent starts pi, and a sin
+parent starts `dm sin`. The child must be the harness the parent runs: one
+encounter is one harness. A read-only child gets `read,bash`, no `edit`
+and no writer, so its findings go in its final reply. A writer child may keep a
+report under `${TMPDIR:-/tmp}/dungeon-handoffs/<slug>/`, outside the checkout.
+
+The pi case names the allowlist, because pi enforces it:
 
 ```bash
 dm write-to "$pane" --msg 'pi --no-skills --no-mcp --tools read,bash' --enter
 ```
+
+A sin parent starts the child with `dm sin -s <session>` and a session name of
+its own. sin has no allowlist flag, so that line carries no tools list.
 
 Prompt it to read the handoff and do it, then wait on the box:
 

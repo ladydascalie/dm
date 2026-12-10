@@ -101,12 +101,14 @@ func piArgv(h Harness, _ []string, role, tools, sessionDir string) []string {
 
 // sinArgv is sin's part of the line. dm sin has no flag that takes an
 // allowlist: --tools is its report switch and refuses a value, so the list
-// rides the environment untouched until sin enforces it. The resume names the
-// lane's session.
+// rides the environment untouched until sin enforces it. -s opens the lane's
+// session by name, so the brief lands in the agent. --resume is the startup
+// picker: it empties the session id and lists sessions, which discards -s and
+// leaves the brief in a fuzzy filter.
 func sinArgv(h Harness, env []string, role, tools, sessionDir string) []string {
 	return []string{
 		"DM_TOOLS=" + toolsOrDefault(role, tools),
-		h.binary, "sin", "--resume", "-s", laneSession(env, sessionDir),
+		h.binary, "sin", "-s", laneSession(env, sessionDir),
 	}
 }
 
@@ -122,7 +124,7 @@ func toolsOrDefault(role, tools string) string {
 	return "read,bash"
 }
 
-// laneSession is the sin session a lane resumes: the encounter and the minion,
+// laneSession is the sin session a lane opens: the encounter and the minion,
 // so two encounters whose lanes share a workspace never share a log. The
 // session directory is the fallback, and main is the last resort, which is
 // what dm sin itself defaults to.

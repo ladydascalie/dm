@@ -20,8 +20,9 @@ bytes and `gopkg.in/yaml.v3` for the converter only.
 The top-level nodes name the encounter: `version`, `encounter`, `repo`, `base`,
 `project`, `concurrency`, `split` and `harness`. `split` picks the direction a
 role's panes grow. `harness` names the agent binary every lane runs, and it is
-`pi` or `sin`. A plan that sets no `harness` runs pi
-(`internal/plan/plan.go#Plan.HarnessOrDefault`). A plan-level field covers every
+`pi` or `sin`. An explicit `harness` node wins; with no node the run uses the
+harness it was started in, and falls back to pi when nothing names one
+(`internal/dispatch/detect.go#runHarness`). A plan-level field covers every
 lane: one encounter is one harness. `checkPlanHeader` refuses any other value
 with `E_UNKNOWN_HARNESS`, and the finding names the two it accepts
 (`internal/plan/check.go#EUnknownHarness`).
