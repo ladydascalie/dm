@@ -139,10 +139,10 @@ func TestSuccessfulTurnWritesNoFailRecord(t *testing.T) {
 	}
 }
 
-// TestGatedTurnWritesNoSecondFailure proves the gate's carve-out: the turn ends
-// in an error, but the gate record already carries it, so the log holds one
-// record for the failure, not two.
-func TestGatedTurnWritesNoSecondFailure(t *testing.T) {
+// TestGatedTurnWritesOneFailure proves the gate's record is not the failure the
+// turn ends on: the log holds exactly one record for that failure, under turn,
+// beside the gate record that says no asker.
+func TestGatedTurnWritesOneFailure(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, streamCall("bogus", 900, 200))
@@ -155,11 +155,12 @@ func TestGatedTurnWritesNoSecondFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("the turn ran past its cap")
 	}
-	if recs := fails(a.log); len(recs) != 0 {
-		t.Fatalf("fail records = %+v, want none: the gate record carries it", recs)
+	recs := fails(a.log)
+	if len(recs) != 1 || recs[0].Note != "turn" || recs[0].Body != err.Error() {
+		t.Fatalf("fail records = %+v, want one turn record with %q", recs, err.Error())
 	}
-	if recs := gates(a.log); len(recs) != 1 || recs[0].Note != "no asker" {
-		t.Fatalf("gate records = %+v, want the one no asker record", recs)
+	if got := gates(a.log); len(got) != 1 || got[0].Note != "no asker" {
+		t.Fatalf("gate records = %+v, want the one no asker record", got)
 	}
 }
 
