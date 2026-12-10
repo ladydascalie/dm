@@ -82,7 +82,7 @@ a fuzzy filter while the unit hangs with no error
 sin reports its session file on OSC 7502 when it opens a log
 (`internal/sinview/run.go#reportSession`), so `dm web` draws sin's transcript
 instead of its screen. The file sits in sin's state tree, which is the second
-root `/api/session` may read (`internal/webui/session.go#sessionRoots`).
+root `/api/session` may read (`internal/webui/session.go#Handler.sessionRoots`).
 
 The ready poll reads OSC 7501, and a harness whose program never reports one
 cannot answer it. sin reports only around a turn
