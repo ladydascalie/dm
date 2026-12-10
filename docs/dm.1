@@ -304,6 +304,41 @@ print a pane's output since the last Enter
 .br
 Example: \fBdm yank w1p1\fP
 .TP
+\fBdm mcp <serve|ensure|status|stop> [-s name]\fP
+run the session's MCP pool: serve it, ensure it, report it, stop it
+.br
+Example: \fBdm mcp ensure\fP
+.TP
+\fBdm mcp serve [-s name]\fP
+run the pool host in the foreground, so a pane can carry it
+.br
+\fB--s name\fP session name
+.br
+Example: \fBdm mcp serve -s main\fP
+.TP
+\fBdm mcp ensure [-s name]\fP
+start the pool host detached unless it already answers, then print its socket
+.br
+\fB--s name\fP session name
+.br
+Example: \fBdm mcp ensure\fP
+.TP
+\fBdm mcp status [-s name] [--json]\fP
+print the socket and each server's tool count, read from the host
+.br
+\fB--s name\fP session name
+.br
+\fB--json\fP print JSON
+.br
+Example: \fBdm mcp status\fP
+.TP
+\fBdm mcp stop [-s name]\fP
+signal the pool host and remove its socket, or say there was nothing to stop
+.br
+\fB--s name\fP session name
+.br
+Example: \fBdm mcp stop\fP
+.TP
 \fBdm msg post --state S [--key K] [--msg T] [--body T | --body-file P]\fP
 post one entry to the box
 .br

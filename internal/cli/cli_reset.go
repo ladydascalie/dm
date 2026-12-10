@@ -115,15 +115,24 @@ func runPurge(c *cmdFlags) error {
 	return nil
 }
 
-// pidAlive reports whether a pid file names a running process. A missing or
-// malformed file is not alive.
-func pidAlive(path string) bool {
+// readPID reads one pid file. A missing or malformed file is an error.
+func readPID(path string) (int, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return 0, err
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil || pid <= 0 {
+		return 0, fmt.Errorf("%s: %q is not a pid", path, strings.TrimSpace(string(b)))
+	}
+	return pid, nil
+}
+
+// pidAlive reports whether a pid file names a running process. A missing or
+// malformed file is not alive.
+func pidAlive(path string) bool {
+	pid, err := readPID(path)
+	if err != nil {
 		return false
 	}
 	p, err := os.FindProcess(pid)
