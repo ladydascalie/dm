@@ -35,6 +35,10 @@ var mcpHelperTracked struct {
 // TestMain fails the run when any helper survived it. Each test's cleanup
 // proves its own child is gone; this proves the whole process left none.
 func TestMain(m *testing.M) {
+	// The test binary never inherits the operator's dm session: the pool client
+	// would reach the operator's own pool and every MCP test would change
+	// meaning under it. A test that wants a pool sets DM_SESSION itself.
+	os.Unsetenv("DM_SESSION")
 	code := m.Run()
 	if survivors := mcpHelperSurvivors(); len(survivors) > 0 {
 		fmt.Fprintf(os.Stderr, "helper-reap: helpers survived the run: %v\n", survivors)
