@@ -46,9 +46,14 @@ const (
 	// mcpStopWait bounds how long stop waits for a signalled host before it is
 	// killed.
 	mcpStopWait = 5 * time.Second
-	// mcpProbeWait bounds one status read: the host may dial a server it has
-	// not opened yet, and that server has its own timeout.
-	mcpProbeWait = 60 * time.Second
+	// mcpDialWait bounds the connect to the host's socket. A unix connect is
+	// local: it finds the listener now or never, so waiting longer cannot make
+	// a dead socket answer.
+	mcpDialWait = 1 * time.Second
+	// mcpAnswerWait bounds the wait for the host's answer after the connection
+	// is made. The host may dial a server it has not opened yet, and that
+	// server has its own timeout, so this bound is the long one.
+	mcpAnswerWait = 60 * time.Second
 	// mcpFrameCap bounds one reply line, so a runaway reply cannot exhaust the
 	// verb's memory.
 	mcpFrameCap = 1 << 20
@@ -358,7 +363,7 @@ func dialMCPHost(root, session string) (*mcpHostConn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mcp status: session %q published no nonce", session)
 	}
-	conn, err := net.DialTimeout("unix", paths.MCPSockAt(root, session), mcpProbeWait)
+	conn, err := net.DialTimeout("unix", paths.MCPSockAt(root, session), mcpDialWait)
 	if err != nil {
 		return nil, fmt.Errorf("mcp status: %w", err)
 	}
@@ -378,7 +383,7 @@ func (h *mcpHostConn) tools(server string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := h.conn.SetDeadline(time.Now().Add(mcpProbeWait)); err != nil {
+	if err := h.conn.SetDeadline(time.Now().Add(mcpAnswerWait)); err != nil {
 		return 0, err
 	}
 	if _, err := h.conn.Write(append(line, '\n')); err != nil {
