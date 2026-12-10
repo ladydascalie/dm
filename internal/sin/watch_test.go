@@ -378,3 +378,105 @@ func argAfter(args []string, flag string) string {
 	}
 	return ""
 }
+
+// TestBoxWatchKeysTheCursorBySessionAndPrefix proves two prefixes keep their own
+// cursors, and that the note kind names the session and the prefix: a kind that
+// dropped either would share one cursor between two watches.
+func TestBoxWatchKeysTheCursorBySessionAndPrefix(t *testing.T) {
+	dir := t.TempDir()
+	box := &fakeBox{entries: []boxEntry{entryAt(4, "lane/x/w1", "done", "w1p1", "finished")}}
+	main, mainLog := watchRegistry(t, dir, "main", box)
+
+	watch(t, main, `{}`)
+	if n, ok := main.boxCursor(boxWatchPrefix); !ok || n != 4 {
+		t.Fatalf("lane/ cursor = %d, %v, want 4", n, ok)
+	}
+
+	// A second prefix has no note yet, so it starts at the newest entry and
+	// waits from there without moving the first prefix's cursor.
+	box.entries = append(box.entries, entryAt(5, "gate/x", "blocked", "w1p1", "need a decision"))
+	watch(t, main, `{"prefix":"gate/"}`)
+	if n, _ := main.boxCursor(boxWatchPrefix); n != 4 {
+		t.Fatalf("lane/ cursor = %d, want it untouched by the gate/ watch", n)
+	}
+	if n, ok := main.boxCursor("gate/"); !ok || n != 5 {
+		t.Fatalf("gate/ cursor = %d, %v, want 5", n, ok)
+	}
+
+	// A second session over the same state directory keeps its own notes, and
+	// its own kind: the session is in the note's kind, not only in the file name.
+	other, otherLog := watchRegistry(t, dir, "other", box)
+	watch(t, other, `{}`)
+	if n, ok := other.boxCursor(boxWatchPrefix); !ok || n != 5 {
+		t.Fatalf("other session's lane/ cursor = %d, %v, want the newest seq 5", n, ok)
+	}
+
+	for _, want := range []string{
+		"box/main/" + boxWatchPrefix,
+		"box/main/gate/",
+		"box/other/" + boxWatchPrefix,
+	} {
+		log := mainLog
+		if want == "box/other/"+boxWatchPrefix {
+			log = otherLog
+		}
+		if !hasKind(log, want) {
+			t.Fatalf("no %q note in the session log; kinds are %v", want, kindsOf(log))
+		}
+	}
+	if hasKind(mainLog, "box/other/"+boxWatchPrefix) {
+		t.Fatalf("session main holds session other's cursor kind: %v", kindsOf(mainLog))
+	}
+	if hasKind(mainLog, "box/"+boxWatchPrefix) {
+		t.Fatalf("a note kind drops the session: %v", kindsOf(mainLog))
+	}
+}
+
+// hasKind reports whether the log carries a record of that kind.
+func hasKind(log *Session, kind string) bool {
+	for _, r := range log.Transcript() {
+		if r.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// kindsOf is every box note kind in the log, for a failure message.
+func kindsOf(log *Session) []string {
+	var out []string
+	for _, r := range log.Transcript() {
+		if strings.HasPrefix(r.Kind, "box/") {
+			out = append(out, r.Kind)
+		}
+	}
+	return out
+}
+
+// TestBoxWatchAnEmptyBoxKeepsTheCursor proves a box with no rows is not a reset:
+// the newest seq is 0, so a stored cursor cannot be ahead of it, and the reply
+// says the box is empty instead of blaming a reset.
+func TestBoxWatchAnEmptyBoxKeepsTheCursor(t *testing.T) {
+	box := &fakeBox{}
+	r, log := watchRegistry(t, t.TempDir(), "main", box)
+	if err := log.Note(boxCursorKind("main", boxWatchPrefix), "5"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := watch(t, r, `{"timeout":2}`)
+	if strings.Contains(got, "ahead of the box") || strings.Contains(got, "reset") {
+		t.Fatalf("watch = %q, want no reset claimed for an empty box", got)
+	}
+	if !strings.Contains(got, "The box is empty") {
+		t.Fatalf("watch = %q, want the empty box named", got)
+	}
+	if !strings.Contains(got, "cursor stays at 5") {
+		t.Fatalf("watch = %q, want the cursor kept at 5", got)
+	}
+	if n, ok := r.boxCursor(boxWatchPrefix); !ok || n != 5 {
+		t.Fatalf("cursor = %d, %v, want the kept 5", n, ok)
+	}
+	if got := afterOf(box.calls[len(box.calls)-1]); got != 5 {
+		t.Fatalf("wait read from %d, want the kept cursor 5", got)
+	}
+}

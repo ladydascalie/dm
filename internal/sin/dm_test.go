@@ -43,6 +43,11 @@ func TestDMToolArgv(t *testing.T) {
 		name string
 		args dmToolArgs
 		want []string
+		// reply is the door's answer; empty is "ok". A wait reads its answer
+		// as JSON, so those rows carry the object.
+		reply string
+		// result is what the tool returns; empty is the reply unchanged.
+		result string
 	}{
 		{
 			name: "pane-read shows the screen",
@@ -50,9 +55,9 @@ func TestDMToolArgv(t *testing.T) {
 			want: []string{"read", "w2", "--lines", "20"},
 		},
 		{
-			name: "pane-read shows history",
+			name: "pane-read shows history and trims it",
 			args: dmToolArgs{Action: "pane-read", Target: "w2", Scrollback: 200, Lines: 20},
-			want: []string{"read", "w2", "--scrollback", "200"},
+			want: []string{"read", "w2", "--scrollback", "200", "--lines", "20"},
 		},
 		{
 			name: "pane-read with no target leaves the slot for the door",
@@ -75,7 +80,7 @@ func TestDMToolArgv(t *testing.T) {
 			want: []string{"status", "w2"},
 		},
 		{
-			name: "pane-status with no target is every pane",
+			name: "pane-status with no target reports every pane",
 			args: dmToolArgs{Action: "pane-status"},
 			want: []string{"status"},
 		},
@@ -85,14 +90,18 @@ func TestDMToolArgv(t *testing.T) {
 			want: []string{"list", "--json"},
 		},
 		{
-			name: "pane-wait defaults its timeout",
-			args: dmToolArgs{Action: "pane-wait", Target: "w2"},
-			want: []string{"wait", "w2", "--timeout", "1m0s"},
+			name:   "pane-wait defaults its timeout and asks for JSON",
+			args:   dmToolArgs{Action: "pane-wait", Target: "w2"},
+			want:   []string{"wait", "w2", "--timeout", "1m0s", "--json"},
+			reply:  `{"exit":0,"reason":"mark","timed_out":false}`,
+			result: "pane w2: exit 0 (mark)",
 		},
 		{
-			name: "pane-wait carries the timeout and clamps it",
-			args: dmToolArgs{Action: "pane-wait", Target: "w2", Timeout: 5000},
-			want: []string{"wait", "w2", "--timeout", "15m0s"},
+			name:   "pane-wait carries the timeout and clamps it",
+			args:   dmToolArgs{Action: "pane-wait", Target: "w2", Timeout: 5000},
+			want:   []string{"wait", "w2", "--timeout", "15m0s", "--json"},
+			reply:  `{"exit":0,"reason":"mark","timed_out":false}`,
+			result: "pane w2: exit 0 (mark)",
 		},
 		{
 			name: "split carries the direction, the argv and JSON",
@@ -128,11 +137,18 @@ func TestDMToolArgv(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			door := &fakeDoor{reply: "ok"}
+			reply, want := tc.reply, tc.result
+			if reply == "" {
+				reply = "ok"
+			}
+			if want == "" {
+				want = reply
+			}
+			door := &fakeDoor{reply: reply}
 			raw, _ := json.Marshal(tc.args)
 			got, calls := dmCall(t, door, string(raw))
-			if got != "ok" {
-				t.Fatalf("result = %q, want the door's reply", got)
+			if got != want {
+				t.Fatalf("result = %q, want %q", got, want)
 			}
 			if len(calls) != 1 {
 				t.Fatalf("calls = %v, want one", calls)
@@ -255,5 +271,86 @@ func TestDMDescriptionStaysShort(t *testing.T) {
 		if !strings.Contains(desc, verb) {
 			t.Errorf("dm description omits %q: %q", verb, desc)
 		}
+	}
+}
+
+// TestDMPaneWaitAnswersTheWait proves a wait's ending is a result whatever the
+// door's exit code said: dm mirrors the waited command's code, so a timeout and
+// a nonzero exit both arrive as failures with the JSON object in the reply.
+func TestDMPaneWaitAnswersTheWait(t *testing.T) {
+	tests := []struct {
+		name  string
+		reply string
+		err   error
+		want  string
+	}{
+		{
+			name:  "a timeout",
+			reply: `{"exit":null,"reason":"timeout","timed_out":true}` + "\n",
+			err:   errors.New("dm wait: exit status 124: * timeout"),
+			want:  "pane w2: timeout",
+		},
+		{
+			name:  "a command's exit code",
+			reply: `{"exit":7,"reason":"mark","timed_out":false}` + "\n",
+			err:   errors.New("dm wait: exit status 7: * done, exit 7"),
+			want:  "pane w2: exit 7 (mark)",
+		},
+		{
+			name:  "a dead pane",
+			reply: `{"exit":null,"reason":"dead","timed_out":false}` + "\n",
+			err:   errors.New("dm wait: exit status 1: * dead"),
+			want:  "pane w2: exit unknown (dead)",
+		},
+		{
+			name:  "the pane's stream ahead of the object",
+			reply: "line one\nline two\n" + `{"exit":3,"reason":"mark","timed_out":false}` + "\n",
+			err:   errors.New("dm wait: exit status 3: line one\nline two"),
+			want:  "pane w2: exit 3 (mark)",
+		},
+		{
+			name: "no object at all",
+			err:  errors.New("dm wait: exit status 1: pane ghost not found"),
+			want: "error: dm wait: exit status 1: pane ghost not found",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			door := &fakeDoor{reply: tc.reply, err: tc.err}
+			raw, _ := json.Marshal(dmToolArgs{Action: "pane-wait", Target: "w2"})
+			got, _ := dmCall(t, door, string(raw))
+			if got != tc.want {
+				t.Fatalf("result = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDMPaneWaitNamesTheSessionPane proves an omitted target names the pane the
+// door filled in, without inventing its id.
+func TestDMPaneWaitNamesTheSessionPane(t *testing.T) {
+	door := &fakeDoor{reply: `{"exit":null,"reason":"timeout","timed_out":true}`}
+	got, _ := dmCall(t, door, `{"action":"pane-wait"}`)
+	if got != "the session pane: timeout" {
+		t.Fatalf("result = %q, want the session pane named", got)
+	}
+}
+
+// TestDMTargetDescriptionNamesPaneStatus proves the target no longer promises
+// one pane where pane-status reports the fleet: the schema says which action
+// reads a missing target as every pane.
+func TestDMTargetDescriptionNamesPaneStatus(t *testing.T) {
+	r := dmRegistry(t, &fakeDoor{})
+	props, ok := r.fns["dm"].decl.Function.Parameters["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("the dm schema has no properties")
+	}
+	target, ok := props["target"].(map[string]any)
+	if !ok {
+		t.Fatal("the dm schema has no target")
+	}
+	desc, _ := target["description"].(string)
+	if !strings.Contains(desc, "pane-status") || !strings.Contains(desc, "every pane") {
+		t.Fatalf("target description = %q, want it to say pane-status reports every pane", desc)
 	}
 }

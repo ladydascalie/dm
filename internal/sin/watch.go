@@ -54,6 +54,8 @@ type boxWatchRead struct {
 	Trimmed bool
 	// Reset is true when the stored cursor sat ahead of the box.
 	Reset bool
+	// Empty is true when the box held no rows at all.
+	Empty bool
 	// Seconds is the wait this call allowed.
 	Seconds int
 }
@@ -110,7 +112,9 @@ func (r *registry) boxWatchTool(ctx context.Context, raw json.RawMessage) string
 			cursor = stored
 		}
 	}
-	if cursor > ceiling {
+	// An empty box has no newest seq, so no cursor can be ahead of it: a
+	// cleared box keeps the cursor and resumes at the next entry's seq.
+	if ceiling > 0 && cursor > ceiling {
 		cursor, read.Reset = ceiling, true
 	}
 	read.Since = cursor
@@ -134,6 +138,7 @@ func (r *registry) boxWatchTool(ctx context.Context, raw json.RawMessage) string
 	// call filtered out, so the next call does not see them again.
 	r.setBoxCursor(prefix, read.Next)
 	read.Trimmed = trimmed
+	read.Empty = ceiling == 0 && len(entries) == 0
 	read.Entries = keepBoxState(entries, a.State)
 
 	if len(read.Entries) == 0 {
@@ -152,6 +157,7 @@ func (r *registry) boxWatchTool(ctx context.Context, raw json.RawMessage) string
 		if len(got) > 0 {
 			read.Entries = got
 			read.Next = got[len(got)-1].Seq
+			read.Empty = false
 			r.setBoxCursor(prefix, read.Next)
 		}
 	}
@@ -307,6 +313,9 @@ func (read boxWatchRead) notes(out string) string {
 	}
 	if read.Reset {
 		out += fmt.Sprintf("\nThe cursor was ahead of the box (newest seq %d), so it was reset: the box was reset or the cursor came from another session.", read.Ceiling)
+	}
+	if read.Empty {
+		out += "\nThe box is empty: it holds no entries, so the cursor was kept."
 	}
 	return clip(out, 32*1024)
 }
