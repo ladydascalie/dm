@@ -66,3 +66,15 @@ func (q *queue) pending() []queued {
 	defer q.mu.Unlock()
 	return append([]queued(nil), q.items...)
 }
+
+// take empties the queue and hands back everything it held, in arrival order.
+// It is the operator's door, not the loop's: a view that restores the queued
+// lines to the field must remove them here, or the turn would deliver a line
+// the operator has already taken back.
+func (q *queue) take() []queued {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := q.items
+	q.items = nil
+	return out
+}

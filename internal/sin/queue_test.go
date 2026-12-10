@@ -332,3 +332,23 @@ func TestQueueIsSafeUnderTheKeyPath(t *testing.T) {
 		t.Fatalf("a blank line was queued: %+v", left)
 	}
 }
+
+// TestTakeEmptiesTheQueue proves the operator's door: it hands back every line
+// in arrival order and leaves nothing for the turn to deliver.
+func TestTakeEmptiesTheQueue(t *testing.T) {
+	var q queue
+	q.add(queueSteer, "one")
+	q.add(queueFollowUp, "two")
+	q.add(queueSteer, "three")
+
+	got := q.take()
+	if len(got) != 3 || got[0].input != "one" || got[1].input != "two" || got[2].input != "three" {
+		t.Fatalf("take = %+v, want every line in arrival order", got)
+	}
+	if left := q.pending(); len(left) != 0 {
+		t.Fatalf("take left %+v, want an empty queue", left)
+	}
+	if again := q.take(); len(again) != 0 {
+		t.Fatalf("a second take returned %+v, want nothing", again)
+	}
+}

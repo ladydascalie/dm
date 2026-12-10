@@ -208,8 +208,12 @@ func Run(ctx context.Context, o Options) int {
 	// writes must not land inside a frame.
 	buf := &streamBuffer{}
 	m.stream = buf
+	// One status channel for the screen: every loop on it writes here, and the
+	// view writes its own ready report here too.
+	hooks := newHooks(o.Out, mu)
+	m.hooks = hooks
 	open := func(id string) (*sin.Session, chat, error) {
-		return openFor(cfg, sessions, o, id, agentWiring{buf: buf, mu: mu})
+		return openFor(cfg, sessions, o, id, agentWiring{buf: buf, mu: mu, hooks: hooks})
 	}
 	m.open = open
 
@@ -263,6 +267,9 @@ func refuseConfig(errOut io.Writer, err error) bool {
 type agentWiring struct {
 	buf *streamBuffer
 	mu  *sync.Mutex
+	// hooks is the one status channel every loop on this screen writes to. The
+	// view holds it too, so it can report that sin is up without a loop.
+	hooks sin.Hooks
 }
 
 // agentOptions is the loop's half of the view's switches: the asker and prompts
@@ -297,7 +304,7 @@ func openAgent(cfg sin.Config, log *sin.Session, o Options, w agentWiring) *sin.
 	prompts := sin.LoadPrompts(sin.DefaultPromptPaths(cfg))
 	opt := agentOptions(cfg, o, &prompts)
 	opt.Runner = newRunner(cfg, log)
-	opt.Hooks = newHooks(o.Out, w.mu)
+	opt.Hooks = w.hooks
 	a := sin.NewAgent(cfg, log, opt)
 	a.Stream = w.buf.pushText
 	a.Think = w.buf.pushThink
@@ -369,8 +376,29 @@ func (l *live) Tick() []tui.Cmd {
 // Apply takes the loop's answer to a turn.
 func (l *live) Apply(msg any) { l.m.apply(msg) }
 
+// Paint draws one frame and, on the first one, reports sin idle.
+//
+// The report is the readiness sign a launching harness polls for. It has to be
+// here and nowhere earlier: until OpenTerminal made stdin raw, a CR the harness
+// typed became an LF under the line discipline, sin read that as ctrl+j, and
+// the brief landed in the field as a newline instead of being sent. Raw mode
+// happens inside tui.Run, and the first frame is this call, so the earliest
+// honest moment is after this write.
+//
+// The order inside the call is the point: the frame goes out first, so a report
+// that arrives means a frame the operator can see is already on screen. A
+// report before the paint would let a harness type into a terminal that is raw
+// but still blank, which is a different race, not a fix.
 func (l *live) Paint(w io.Writer) error {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.m.paint(w)
+	err := l.m.paint(w)
+	l.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	// After the lock, not inside it. The status channel is guarded by this same
+	// mutex, so a report taken under it would wait on itself and the loop would
+	// never paint another frame.
+	l.m.announceReady()
+	return nil
 }

@@ -53,6 +53,39 @@ func (a *Agent) Steer(input string) { a.q.add(queueSteer, input) }
 // work to finish, so nothing is delivered out of order.
 func (a *Agent) FollowUp(input string) { a.q.add(queueFollowUp, input) }
 
+// QueuedLine is one line waiting in the queue, and the door it came through:
+// "steer" or "follow-up". A view paints these, so the operator sees what the
+// turn has not read yet.
+type QueuedLine struct {
+	Kind  string
+	Input string
+}
+
+// Queued is every line still waiting, in arrival order, without taking any. A
+// view reads it to paint the queue; the turn keeps the lines, so a paint can
+// never steal one.
+func (a *Agent) Queued() []QueuedLine {
+	items := a.q.pending()
+	out := make([]QueuedLine, 0, len(items))
+	for _, it := range items {
+		out = append(out, QueuedLine{Kind: it.kind, Input: it.input})
+	}
+	return out
+}
+
+// Take empties the queue and hands back everything it held, in arrival order.
+// It is the operator's door: a view that restores the queued lines to the field
+// must take them here, because a line left in the queue would also be delivered
+// by the turn, and the operator would read their own words twice.
+func (a *Agent) Take() []QueuedLine {
+	items := a.q.take()
+	out := make([]QueuedLine, 0, len(items))
+	for _, it := range items {
+		out = append(out, QueuedLine{Kind: it.kind, Input: it.input})
+	}
+	return out
+}
+
 // Tool is one registered tool: its name, whether it is a builtin or the
 // program that provides it, and how far it reaches the model.
 type Tool struct {

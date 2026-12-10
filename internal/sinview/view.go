@@ -55,6 +55,32 @@ type noted interface {
 	ToolNotes() []string
 }
 
+// steerer is a loop that takes a line into the turn in flight, delivered after
+// the tool batch it arrives during. The view asks for this alone, so a loop
+// without it is a loop that cannot steer.
+type steerer interface {
+	Steer(input string)
+}
+
+// followUpper is a loop that takes a line into the turn in flight, delivered
+// when the turn would otherwise end.
+type followUpper interface {
+	FollowUp(input string)
+}
+
+// queuer is a loop that can say what it still holds, so the frame paints the
+// queue without taking it.
+type queuer interface {
+	Queued() []sin.QueuedLine
+}
+
+// taker is a loop that hands its queue back and empties it. alt+up needs this
+// one and not queuer: restoring the lines to the field while the loop still
+// held them would deliver them a second time.
+type taker interface {
+	Take() []sin.QueuedLine
+}
+
 // reportToolNotes writes the tool surface's complaints once, where a startup
 // line belongs. A note nobody prints is a failure nobody sees.
 func reportToolNotes(w io.Writer, c chat) {
@@ -171,6 +197,18 @@ type model struct {
 	busy    bool
 	aborted bool
 	label   string
+
+	// queued is every line the turn has not read yet, in arrival order, as the
+	// loop reported it on the last key that added one. The view holds a copy so
+	// the paint can show the queue and alt+up can restore it; the loop keeps the
+	// originals, and alt+up takes them so nothing is delivered twice.
+	queued []sin.QueuedLine
+
+	// hooks is the screen's status channel, and ready says this view has
+	// already reported that sin is up. The report is what a launching harness
+	// polls for, so it is sent once, after the first frame.
+	hooks sin.Hooks
+	ready bool
 
 	// notice is one line for the footer: what the last action did.
 	notice    string
@@ -367,6 +405,19 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		}
 	case "enter":
 		return m.enter()
+	case "alt+enter":
+		// The other door into the turn in flight: this line is the operator's
+		// next, read when the model asks for no tools. With no turn running
+		// there is nothing to queue into, so it is an ordinary send.
+		if !m.busy {
+			return m.enter()
+		}
+		return m.queueLine(sin.QueuedLine{Kind: "follow-up"})
+	case "alt+up":
+		// Take every queued line back, the way pi's dequeue does, so nothing
+		// the operator typed is lost to a turn that ends early.
+		m.dequeue()
+		return nil
 	case "shift+enter", "ctrl+j":
 		// A newline is content, not a send: the prompt block breaks its row
 		// here and the caret moves to the start of the next one.
@@ -484,10 +535,19 @@ func (m *model) maxOffset() int {
 // enter sends the line, or runs the command it names. The trim takes the
 // leading and trailing whitespace only, so a newline inside the line stays in
 // the content the model receives.
+//
+// While a turn runs, plain enter steers instead of refusing: the line joins the
+// turn after its current tool batch. A slash command still refuses, because it
+// acts on the session the turn owns.
 func (m *model) enter() []tui.Cmd {
 	if m.busy {
-		m.notice, m.noticeErr = "busy: finish or esc first", true
-		return nil
+		text := strings.TrimSpace(string(m.prompt))
+		// A command is the session's, not the turn's, so it waits.
+		if strings.HasPrefix(text, "/") {
+			m.notice, m.noticeErr = "busy: finish or esc first", true
+			return nil
+		}
+		return m.queueLine(sin.QueuedLine{Kind: "steer"})
 	}
 	text := strings.TrimSpace(string(m.prompt))
 	if text == "" && len(m.images) == 0 {
@@ -501,6 +561,78 @@ func (m *model) enter() []tui.Cmd {
 		return m.command(text)
 	}
 	return m.send(text)
+}
+
+// queueLine hands the line to the turn in flight and clears the field. An
+// attached image is not part of the queue: a steer carries text alone, so an
+// image stays on the frame for the next turn rather than being dropped here.
+//
+// A loop that cannot steer is not a failure: the view says it is busy and keeps
+// the line in the field, so the operator can send it when the turn ends. Losing
+// it would be the one outcome a queue exists to prevent.
+func (m *model) queueLine(want sin.QueuedLine) []tui.Cmd {
+	text := strings.TrimSpace(string(m.prompt))
+	if text == "" {
+		return nil
+	}
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return nil
+	}
+	switch want.Kind {
+	case "steer":
+		s, ok := m.agent.(steerer)
+		if !ok {
+			m.notice, m.noticeErr = "busy: this session cannot steer, so the line is still yours", true
+			return nil
+		}
+		s.Steer(text)
+	default:
+		f, ok := m.agent.(followUpper)
+		if !ok {
+			m.notice, m.noticeErr = "busy: this session cannot queue a follow-up, so the line is still yours", true
+			return nil
+		}
+		f.FollowUp(text)
+	}
+	// The line is the loop's now, so the field lets it go.
+	m.prompt, m.caret = nil, 0
+	m.queued = append(m.queued, sin.QueuedLine{Kind: want.Kind, Input: text})
+	if want.Kind == "steer" {
+		m.notice, m.noticeErr = "queued: steer", false
+	} else {
+		m.notice, m.noticeErr = "queued: follow-up", false
+	}
+	return nil
+}
+
+// dequeue takes every queued line back into the field, oldest first, joined by
+// a newline, with the field's own text kept after them. It empties both queues:
+// the view's copy and the loop's, because a line left in the loop would also be
+// delivered, and the operator would read their own words twice.
+func (m *model) dequeue() {
+	held := m.queued
+	if t, ok := m.agent.(taker); ok {
+		held = t.Take()
+	}
+	m.queued = nil
+	if len(held) == 0 {
+		m.notice, m.noticeErr = "no queued messages to restore", false
+		return
+	}
+	parts := make([]string, 0, len(held)+1)
+	for _, line := range held {
+		parts = append(parts, line.Input)
+	}
+	if own := string(m.prompt); strings.TrimSpace(own) != "" {
+		parts = append(parts, own)
+	}
+	text := strings.Join(parts, "\n")
+	m.setInput(text, len([]rune(text)))
+	m.notice, m.noticeErr = fmt.Sprintf("restored %d queued message", len(held)), false
+	if len(held) > 1 {
+		m.notice += "s"
+	}
 }
 
 // send starts one turn off the key path. The turn streams into the model's
@@ -575,8 +707,39 @@ func (m *model) applyTurn(done turnDone) {
 	case done.err != nil:
 		m.notice, m.noticeErr = "error: "+done.err.Error(), true
 	}
+	// The turn drained what it read, so the view's copy is stale: read it back
+	// from the loop. A cut-short turn kept its lines, and this is what makes
+	// them visible and restorable again.
+	m.syncQueued()
 	// A turn writes to the tail; the operator sees what they just did.
 	m.offset = 0
+}
+
+// announceReady reports sin idle, once, after the first frame is painted. It is
+// the launch seam: a harness polls the pane's status to know the program is up,
+// and until this report arrives there is no honest sign. sin used to send
+// nothing at startup, so fleet's poll settled on its first pass and a brief
+// typed into a terminal that was not yet raw arrived as a newline instead of a
+// send.
+//
+// The flag makes it once per view: a repaint is not news, and a status the
+// operator can see should not blink on every resize.
+func (m *model) announceReady() {
+	if m.ready || m.hooks == nil {
+		return
+	}
+	m.ready = true
+	m.hooks.Status(sin.StateIdle, "")
+}
+
+// syncQueued re-reads the queue the loop still holds. It never takes: the lines
+// belong to the turn until the operator asks for them back.
+func (m *model) syncQueued() {
+	q, ok := m.agent.(queuer)
+	if !ok {
+		return
+	}
+	m.queued = q.Queued()
 }
 
 // edit opens the line in $EDITOR. The loop hands the terminal to the program and
@@ -934,6 +1097,9 @@ func (m *model) switchSession(id string) {
 	m.panel = nil
 	m.prompt, m.caret = nil, 0
 	m.images = nil
+	// A new loop holds a new queue, and the old one's lines belong to the old
+	// log's turn.
+	m.queued = nil
 	m.cache, m.cacheKey = nil, rowsKey{}
 	m.bill, m.used, m.known = "", 0, false
 	if m.stream != nil {

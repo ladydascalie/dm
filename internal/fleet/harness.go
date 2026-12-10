@@ -34,7 +34,7 @@ const ReadyTimeout = 30 * time.Second
 // the bytes it always got.
 var harnesses = map[string]Harness{
 	plan.HarnessPi:  {name: plan.HarnessPi, binary: "pi", reports: true, argv: piArgv},
-	plan.HarnessSin: {name: plan.HarnessSin, binary: "dm", reports: false, argv: sinArgv},
+	plan.HarnessSin: {name: plan.HarnessSin, binary: "dm", reports: true, argv: sinArgv},
 }
 
 // HarnessFor resolves the name a plan carries. Empty is pi, because that is
@@ -64,6 +64,10 @@ func (h Harness) Binary() string { return h.binary }
 // ReportsStatus reports whether the program answers OSC 7501 when it starts.
 // A program that never reports cannot answer the ready poll, and its ready
 // sign is the line landing.
+//
+// sin answers it from its first painted frame, after its terminal is raw, so a
+// sin lane keeps the full ReadyTimeout and a brief typed into it is sent rather
+// than inserted as a newline.
 func (h Harness) ReportsStatus() bool { return h.reports }
 
 // readyDeadline is when the launch poll gives up on a status: ReadyTimeout from
