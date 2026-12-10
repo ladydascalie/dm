@@ -35,7 +35,11 @@ type toolSpec struct {
 }
 
 type registry struct {
-	root     string
+	root string
+	// mu guards the tool surface: fns and notes. The background MCP connect
+	// writes them while the turn goroutine reads them. A reader copies what it
+	// needs and lets the lock go, so no dial and no tool run holds it.
+	mu       sync.RWMutex
 	fns      map[string]toolSpec
 	sh       Runner
 	shelf    ShelfRunner
@@ -143,7 +147,7 @@ func newRegistry(c toolsConfig) *registry {
 	// the directory leaves a note and no absolute path.
 	if r.scratch != "" {
 		if err := os.MkdirAll(r.scratch, 0o755); err != nil {
-			r.notes = append(r.notes, "scratch: "+err.Error())
+			r.note("scratch: " + err.Error())
 			r.scratch = ""
 		}
 	}
@@ -154,11 +158,11 @@ func newRegistry(c toolsConfig) *registry {
 	// they go to state, never to the operator's config directory.
 	if c.toolsDir != "" {
 		if err := InstallKit(c.toolsDir); err != nil {
-			r.notes = append(r.notes, "kit: "+err.Error())
+			r.note("kit: " + err.Error())
 		}
 	}
 	if c.mcpNote != "" {
-		r.notes = append(r.notes, c.mcpNote)
+		r.note(c.mcpNote)
 	}
 	// The MCP surface is either connected now, for a report or a test that
 	// reads it immediately, or warmed in the background by an agent, which
@@ -210,7 +214,7 @@ func newRegistry(c toolsConfig) *registry {
 	if bridge, err := NewCodeBridge(c.sh, c.log, c.stateDir); err == nil {
 		r.code = bridge
 	} else {
-		r.notes = append(r.notes, err.Error())
+		r.note(err.Error())
 	}
 	if r.code != nil {
 		r.code.OnCall(r.scriptCall)
@@ -245,21 +249,41 @@ func newRegistry(c toolsConfig) *registry {
 }
 
 func (r *registry) add(name, desc string, params map[string]any, fn toolFn) {
-	r.fns[name] = toolSpec{
+	r.registerTool(name, toolSpec{
 		origin:   "builtin",
 		exposure: ExposureDirect,
 		decl:     ToolDecl{Type: "function", Function: FuncDecl{Name: name, Description: desc, Parameters: params}},
 		run:      fn,
-	}
+	})
+}
+
+// registerTool records one tool on the surface. The build writes it and so does
+// the background MCP connect, so every write holds the surface lock.
+func (r *registry) registerTool(name string, spec toolSpec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fns[name] = spec
+}
+
+// note appends one line to the registry's notes. The background connect and the
+// build both write them, so the append holds the surface lock and a reader never
+// sees a half-built slice.
+func (r *registry) note(line string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notes = append(r.notes, line)
 }
 
 // decls is the tool surface the model is offered: a direct tool, and a tool a
 // search already declared. A deferred tool waits for a search, a codemode tool
 // waits for a script, and a hidden tool waits for nothing.
 func (r *registry) decls() []ToolDecl {
-	out := make([]ToolDecl, 0, len(r.fns))
-	for _, name := range r.names() {
-		if r.declared(name) {
+	names := r.names()
+	out := make([]ToolDecl, 0, len(names))
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, name := range names {
+		if r.declaredLocked(name) {
 			out = append(out, r.fns[name].decl)
 		}
 	}
@@ -269,6 +293,15 @@ func (r *registry) decls() []ToolDecl {
 // declared reports whether the model is offered this tool: its exposure is
 // direct, or a search loaded it.
 func (r *registry) declared(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.declaredLocked(name)
+}
+
+// declaredLocked is declared for a caller that already holds the surface lock.
+// A read lock can never be taken twice in one goroutine, so the nested call has
+// to be this one.
+func (r *registry) declaredLocked(name string) bool {
 	return r.fns[name].exposure == ExposureDirect || r.loaded[name]
 }
 
@@ -282,10 +315,12 @@ func (r *registry) names() []string {
 // handshake would put the whole connect back on the open path, and the note is
 // about the tools the run was offered, not the ones still arriving.
 func (r *registry) currentNames() []string {
+	r.mu.RLock()
 	names := make([]string, 0, len(r.fns))
 	for name := range r.fns {
 		names = append(names, name)
 	}
+	r.mu.RUnlock()
 	sort.Strings(names)
 	return names
 }
@@ -294,9 +329,13 @@ func (r *registry) currentNames() []string {
 // far it reaches. A tool a search loaded is listed as direct, because that is
 // what it now is.
 func (r *registry) list() []Tool {
-	out := make([]Tool, 0, len(r.fns))
-	for _, name := range r.names() {
-		t := Tool{Name: name, Origin: r.fns[name].origin, Exposure: string(r.fns[name].exposure)}
+	names := r.names()
+	out := make([]Tool, 0, len(names))
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, name := range names {
+		spec := r.fns[name]
+		t := Tool{Name: name, Origin: spec.origin, Exposure: string(spec.exposure)}
 		if r.loaded[name] {
 			t.Exposure = string(ExposureDirect)
 		}
@@ -310,7 +349,9 @@ func (r *registry) list() []Tool {
 // reaches it.
 func (r *registry) callTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	r.ensureMCP()
+	r.mu.RLock()
 	spec, ok := r.fns[name]
+	r.mu.RUnlock()
 	if !ok {
 		return "", fmt.Errorf("no tool named %q", name)
 	}
