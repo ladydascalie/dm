@@ -6,6 +6,7 @@ package sinview
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -286,9 +287,30 @@ func openFor(cfg sin.Config, sessions string, o Options, id string, w agentWirin
 	if err != nil {
 		return nil, nil, err
 	}
+	reportSession(o, w, log)
 	a := openAgent(cfg, log, o, w)
 	beginResume(o.ErrOut, a, cfg.Workspace)
 	return log, a, nil
+}
+
+// reportSession tells the pane's host which log this run writes. dm consumes the
+// frame and the web page reads the file, so a phone draws the session instead of
+// the screen. A run outside a pane reports nothing: there is no host to draw it.
+func reportSession(o Options, w agentWiring, log *sin.Session) {
+	if os.Getenv("DM_SESSION") == "" || o.Out == nil {
+		return
+	}
+	if w.mu != nil {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+	}
+	fmt.Fprint(o.Out, sessionSequence(log.Path(), log.ID()))
+}
+
+// sessionSequence is the OSC 7502 frame: the log's path, base64 so the frame
+// cannot be forged, and the id the session holds.
+func sessionSequence(path, id string) string {
+	return "\x1b]7502;session=" + base64.StdEncoding.EncodeToString([]byte(path)) + ";id=" + id + "\x07"
 }
 
 // openAgent builds one session's loop: sin's prompts and tools, dm's runner,

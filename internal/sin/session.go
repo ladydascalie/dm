@@ -173,6 +173,10 @@ func OpenSession(dir, id string) (*Session, error) {
 // ID is the session's name, and its log's file name.
 func (s *Session) ID() string { return s.id }
 
+// Path is the log's file on disk. A host reads it to draw the session, so the
+// pane reports this path and never the id alone.
+func (s *Session) Path() string { return s.file.Name() }
+
 // load replays the log. A record interrupted by a crash is cut off the tail
 // before anything new is appended, so the next record cannot fuse with it.
 func (s *Session) load() error {
