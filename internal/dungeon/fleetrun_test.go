@@ -22,6 +22,7 @@ import (
 const fleetUnitPlan = `encounter: %ENC%
 repo: %REPO%
 base: %BASE%
+harness: pi
 minions:
   - {id: w1, role: worker, worktree: w1}
 units:

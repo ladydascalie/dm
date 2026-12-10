@@ -63,6 +63,7 @@ func encounter(t *testing.T, repo, p string) (planPath, statePath, dir string) {
 const dispatchPlan = `encounter: enc
 repo: %REPO%
 base: main
+harness: pi
 concurrency: 1
 minions:
   - {id: w1, role: worker, worktree: w1}
@@ -1257,6 +1258,7 @@ func TestLaneCommitOutsidePathsBlocks(t *testing.T) {
 const twoUnitPlan = `encounter: enc
 repo: %REPO%
 base: main
+harness: pi
 concurrency: 1
 minions:
   - {id: w1, role: worker, worktree: w1}
