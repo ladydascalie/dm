@@ -225,3 +225,98 @@ func equalStrings(a, b []string) bool {
 	}
 	return true
 }
+
+// movableGit answers like a repository whose HEAD the test moves.
+func movableGit(root, branch string, head *string, trees ...string) Git {
+	return func(dir string, args ...string) (string, error) {
+		return fakeGit(root, branch, *head, trees...)(dir, args...)
+	}
+}
+
+// openAgain opens the same log again, as a later run would, and resumes it.
+func openAgain(t *testing.T, dir, workspace string, git Git) (Resume, *Agent) {
+	t.Helper()
+	a := resumeAgentOn(t, dir, workspace, git)
+	t.Cleanup(func() { _ = a.log.Close() })
+	r, err := a.BeginResume(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, a
+}
+
+// TestResumeRefreshesTheNote proves the boundary is "since you last ran": each
+// open records where it stood, so the next one names only the move since then.
+func TestResumeRefreshesTheNote(t *testing.T) {
+	head := "1111111111111111"
+	git := movableGit("/repo", "main", &head, "/repo")
+	dir, ws := t.TempDir(), t.TempDir()
+
+	// The first run records the tree and compares against nothing.
+	first := resumeAgentOn(t, dir, ws, git)
+	_ = first.log.Close()
+	if r, a := openAgain(t, dir, ws, git); !r.Empty() || a.sessionPointFor(t).Head != head {
+		t.Fatalf("the first move = %+v, want nothing", r)
+	}
+
+	// A move since the first run: one paragraph naming it, and the note now
+	// holds the new HEAD.
+	head = "2222222222222222"
+	r, a := openAgain(t, dir, ws, git)
+	if !strings.Contains(r.Paragraph(), "1111111 to 2222222") {
+		t.Fatalf("paragraph does not name the first move:\n%s", r.Paragraph())
+	}
+	if got := a.sessionPointFor(t).Head; got != head {
+		t.Fatalf("note holds %q, want the HEAD just opened", got)
+	}
+
+	// A second move: the paragraph names it alone. The first move is spent,
+	// because the run between the two wrote the note.
+	head = "3333333333333333"
+	r2, a2 := openAgain(t, dir, ws, git)
+	para := r2.Paragraph()
+	if !strings.Contains(para, "2222222 to 3333333") {
+		t.Fatalf("paragraph does not name the second move:\n%s", para)
+	}
+	if strings.Contains(para, "1111111") {
+		t.Fatalf("paragraph repeated the spent move:\n%s", para)
+	}
+	if got := a2.sessionPointFor(t).Head; got != head {
+		t.Fatalf("note holds %q, want the HEAD just opened", got)
+	}
+}
+
+// TestSecondOpenWithNoMoveStillWritesTheNote: an unchanged tree says nothing but
+// still moves the boundary forward, so a later move is measured from this run.
+func TestSecondOpenWithNoMoveStillWritesTheNote(t *testing.T) {
+	head := "1111111111111111"
+	git := movableGit("/repo", "main", &head, "/repo")
+	dir, ws := t.TempDir(), t.TempDir()
+
+	// The first open records the tree and reports nothing.
+	first := resumeAgentOn(t, dir, ws, git)
+	if r, err := first.BeginResume("/repo"); err != nil || !r.Empty() {
+		t.Fatalf("the first open resumed %+v, err %v", r, err)
+	}
+	_ = first.log.Close()
+
+	// The second open moved nothing, reports nothing, and still writes the note.
+	r, a := openAgain(t, dir, ws, git)
+	if !r.Empty() {
+		t.Fatalf("an unchanged tree resumed %+v", r)
+	}
+	if n := sessionNotes(a.log); n != 2 {
+		t.Fatalf("session notes = %d, want one per open", n)
+	}
+}
+
+// sessionNotes counts the session note records in a log.
+func sessionNotes(log *Session) int {
+	n := 0
+	for _, r := range log.Transcript() {
+		if r.Kind == "session" {
+			n++
+		}
+	}
+	return n
+}
