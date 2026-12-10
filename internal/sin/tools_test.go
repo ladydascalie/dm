@@ -2,6 +2,8 @@ package sin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -241,5 +243,140 @@ func TestToolDescriptionsNameScratch(t *testing.T) {
 		if !strings.Contains(desc, scratch) {
 			t.Fatalf("%s description = %q, want the scratch path", name, desc)
 		}
+	}
+}
+
+// guardedRegistry is a registry with a session log, so a read, write or edit
+// leaves the file records the guard reads back.
+func guardedRegistry(t *testing.T) (*registry, *Session) {
+	t.Helper()
+	root := t.TempDir()
+	log, err := OpenSession(t.TempDir(), "guard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	r := newRegistry(toolsConfig{
+		root: root, sh: LocalRunner{Root: root}, session: "guard", log: log,
+	})
+	return r, log
+}
+
+// hashOf is the digest the guard records for content.
+func hashOf(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+// fileRecords returns every file record in the log, oldest first.
+func fileRecords(log *Session) []Record {
+	var out []Record
+	for _, r := range log.Transcript() {
+		if r.Kind == "file" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// TestEditRefusesAFileChangedSinceRead proves a read arms the guard: a file
+// changed under the session is refused, the path is named, and the message
+// says to read it again.
+func TestEditRefusesAFileChangedSinceRead(t *testing.T) {
+	r, log := guardedRegistry(t)
+	path := filepath.Join(r.root, "a.txt")
+	if err := os.WriteFile(path, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	read, _ := json.Marshal(map[string]string{"path": "a.txt"})
+	if got := r.run(context.Background(), "read", string(read)); !strings.Contains(got, "\tone") {
+		t.Fatalf("read = %q, want the line", got)
+	}
+	recs := fileRecords(log)
+	if len(recs) != 1 || recs[0].Note != path || recs[0].Body != hashOf("one\n") {
+		t.Fatalf("file records = %+v, want one hash of the read content at %q", recs, path)
+	}
+
+	if err := os.WriteFile(path, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	edit, _ := json.Marshal(map[string]string{"path": "a.txt", "old": "two", "new": "three"})
+	got := r.run(context.Background(), "edit", string(edit))
+	if !strings.HasPrefix(got, "error: ") ||
+		!strings.Contains(got, "a.txt") || !strings.Contains(got, "read it again") {
+		t.Fatalf("edit = %q, want the changed-file refusal naming the path", got)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "two\n" {
+		t.Fatalf("file = %q, want it unchanged after the refusal", b)
+	}
+}
+
+// TestEditAfterReadSucceedsAndRecords proves the guard passes on an untouched
+// file and the edit records its own result, so the next edit needs no re-read.
+func TestEditAfterReadSucceedsAndRecords(t *testing.T) {
+	r, log := guardedRegistry(t)
+	path := filepath.Join(r.root, "a.txt")
+	if err := os.WriteFile(path, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	read, _ := json.Marshal(map[string]string{"path": "a.txt"})
+	r.run(context.Background(), "read", string(read))
+	edit, _ := json.Marshal(map[string]string{"path": "a.txt", "old": "one", "new": "two"})
+	if got := r.run(context.Background(), "edit", string(edit)); got != "edited a.txt" {
+		t.Fatalf("edit = %q, want success", got)
+	}
+	if h, ok := log.FileHash(path); !ok || h != hashOf("two\n") {
+		t.Fatalf("recorded hash = %q, %v, want the edit's result", h, ok)
+	}
+
+	again, _ := json.Marshal(map[string]string{"path": "a.txt", "old": "two", "new": "three"})
+	if got := r.run(context.Background(), "edit", string(again)); got != "edited a.txt" {
+		t.Fatalf("second edit = %q, want the recorded hash to pass", got)
+	}
+}
+
+// TestWriteWithoutAReadIsNotGuarded proves a file the session never read keeps
+// today's behaviour: the write goes through.
+func TestWriteWithoutAReadIsNotGuarded(t *testing.T) {
+	r, _ := guardedRegistry(t)
+	path := filepath.Join(r.root, "a.txt")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]string{"path": "a.txt", "content": "new"})
+	if got := r.run(context.Background(), "write", string(args)); !strings.HasPrefix(got, "wrote ") {
+		t.Fatalf("write = %q, want no guard without a read", got)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "new" {
+		t.Fatalf("file = %q, want the write", b)
+	}
+}
+
+// TestWriteRecordsItsHash proves a successful write leaves the new hash, so a
+// later edit compares against what the write left and passes.
+func TestWriteRecordsItsHash(t *testing.T) {
+	r, log := guardedRegistry(t)
+	args, _ := json.Marshal(map[string]string{"path": "a.txt", "content": "fresh\n"})
+	if got := r.run(context.Background(), "write", string(args)); !strings.HasPrefix(got, "wrote ") {
+		t.Fatalf("write = %q", got)
+	}
+	path := filepath.Join(r.root, "a.txt")
+	if h, ok := log.FileHash(path); !ok || h != hashOf("fresh\n") {
+		t.Fatalf("recorded hash = %q, %v, want the written content", h, ok)
+	}
+
+	edit, _ := json.Marshal(map[string]string{"path": "a.txt", "old": "fresh", "new": "stale"})
+	if got := r.run(context.Background(), "edit", string(edit)); got != "edited a.txt" {
+		t.Fatalf("edit after write = %q, want the write's record to pass", got)
 	}
 }

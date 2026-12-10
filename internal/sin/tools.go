@@ -3,6 +3,8 @@ package sin
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -171,7 +173,7 @@ func newRegistry(c toolsConfig) *registry {
 		"new":  strProp("Replacement text."),
 	}, "path", "old", "new"), r.edit)
 
-	r.add("bash", "Run a shell command in the workspace.", object(map[string]any{
+	r.add("bash", "Run a shell command in the workspace. A shell's own file writes are not guarded by the read record.", object(map[string]any{
 		"command": strProp("Command, run with /bin/sh."),
 	}, "command"), r.bash)
 
@@ -342,6 +344,9 @@ func (r *registry) read(_ context.Context, raw json.RawMessage) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
+	// The read records what it saw, so a later write or edit can tell whether
+	// the file changed under the session.
+	r.recordFile(path, b)
 	lines := strings.Split(string(b), "\n")
 	start := max(a.Offset-1, 0)
 	if start > len(lines) {
@@ -374,12 +379,16 @@ func (r *registry) write(_ context.Context, raw json.RawMessage) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
+	if err := r.fileGuard(path, a.Path); err != nil {
+		return "error: " + err.Error()
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "error: " + err.Error()
 	}
 	if err := os.WriteFile(path, []byte(a.Content), 0o644); err != nil {
 		return "error: " + err.Error()
 	}
+	r.recordFile(path, []byte(a.Content))
 	return fmt.Sprintf("wrote %d bytes to %s", len(a.Content), a.Path)
 }
 
@@ -396,6 +405,9 @@ func (r *registry) edit(_ context.Context, raw json.RawMessage) string {
 	if err != nil {
 		return "error: " + err.Error()
 	}
+	if err := r.fileGuard(path, a.Path); err != nil {
+		return "error: " + err.Error()
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return "error: " + err.Error()
@@ -410,10 +422,44 @@ func (r *registry) edit(_ context.Context, raw json.RawMessage) string {
 	case n > 1:
 		return fmt.Sprintf("error: that text occurs %d times; add context to make it unique", n)
 	}
-	if err := os.WriteFile(path, []byte(strings.Replace(body, a.Old, a.New, 1)), 0o644); err != nil {
+	next := []byte(strings.Replace(body, a.Old, a.New, 1))
+	if err := os.WriteFile(path, next, 0o644); err != nil {
 		return "error: " + err.Error()
 	}
+	r.recordFile(path, next)
 	return "edited " + a.Path
+}
+
+// fileGuard refuses a write or edit when the file changed since the session
+// last recorded its hash. A file the session never read has no record, so the
+// guard keeps today's behaviour there.
+func (r *registry) fileGuard(path, shown string) error {
+	if r.log == nil {
+		return nil
+	}
+	last, ok := r.log.FileHash(path)
+	if !ok {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%s changed since the session read it; read it again", shown)
+	}
+	sum := sha256.Sum256(b)
+	if hex.EncodeToString(sum[:]) != last {
+		return fmt.Errorf("%s changed since the session read it; read it again", shown)
+	}
+	return nil
+}
+
+// recordFile writes the hash of content for the resolved path. A registry with
+// no log records nothing, which is what a listing wants.
+func (r *registry) recordFile(path string, content []byte) {
+	if r.log == nil {
+		return
+	}
+	sum := sha256.Sum256(content)
+	_ = r.log.RecordFile(path, hex.EncodeToString(sum[:]))
 }
 
 func (r *registry) bash(ctx context.Context, raw json.RawMessage) string {

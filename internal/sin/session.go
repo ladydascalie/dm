@@ -25,6 +25,10 @@ type Session struct {
 	msgs  []Message
 	recs  []Record
 	notes map[string]string
+	// files is the last hash recorded for each path, keyed by the resolved
+	// path. The read tool records one, and write and edit compare against it.
+	// A replay restores them, so a resumed session keeps the guard.
+	files map[string]string
 	// loaded is every tool a search declared early. A replay restores it, so a
 	// resumed session declares the same tools its first run did.
 	loaded map[string]bool
@@ -64,7 +68,7 @@ func OpenSession(dir, id string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{id: id, file: f, notes: map[string]string{}, loaded: map[string]bool{}}
+	s := &Session{id: id, file: f, notes: map[string]string{}, files: map[string]string{}, loaded: map[string]bool{}}
 	if err := s.load(); err != nil {
 		_ = f.Close()
 		return nil, err
@@ -110,6 +114,9 @@ func (s *Session) load() error {
 		}
 		if r.Kind == "tool-load" && r.Note != "" {
 			s.loaded[r.Note] = true
+		}
+		if r.Kind == "file" && r.Note != "" {
+			s.files[r.Note] = r.Body
 		}
 		if r.Note != "" {
 			s.notes[r.Kind] = r.Note
@@ -191,6 +198,23 @@ func (s *Session) Fail(source, text string) error {
 	return s.write(Record{Kind: "fail", Note: source, Body: text})
 }
 
+// RecordFile records one file's hash under its resolved path. A read records
+// what it saw, and a successful write or edit records what it left, so the
+// next write or edit can tell whether the file changed under the session.
+func (s *Session) RecordFile(path, hash string) error {
+	return s.write(Record{Kind: "file", Note: path, Body: hash})
+}
+
+// FileHash is the hash the session last recorded for path, and whether it has
+// one. The last record for a path wins, so a read after an edit compares
+// against what the model then saw.
+func (s *Session) FileHash(path string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	hash, ok := s.files[path]
+	return hash, ok
+}
+
 func (s *Session) write(r Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -213,6 +237,9 @@ func (s *Session) write(r Record) error {
 	}
 	if r.Kind == "tool-load" && r.Note != "" {
 		s.loaded[r.Note] = true
+	}
+	if r.Kind == "file" && r.Note != "" {
+		s.files[r.Note] = r.Body
 	}
 	if r.Note != "" {
 		s.notes[r.Kind] = r.Note
