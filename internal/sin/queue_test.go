@@ -1,8 +1,9 @@
 package sin
 
-// The steer and the follow-up queue: the two moments a running turn takes new
-// lines. A steer lands after a tool batch, a follow-up when the model asks for
-// no tools, and a turn cut short reports what it left waiting.
+// The steer and the follow-up queue: the moments a turn takes new lines. A
+// steer lands at the top of a turn, after a tool batch, and before a turn that
+// would stop on a tool-less answer returns; a follow-up lands when the model
+// asks for no tools. A turn cut short reports what it left waiting.
 
 import (
 	"context"
@@ -69,6 +70,122 @@ func TestSteerLandsAfterTheToolBatch(t *testing.T) {
 	}
 	if msgs[at-1].Role != "tool" {
 		t.Fatalf("the steer landed after %q, want the tool result", msgs[at-1].Role)
+	}
+}
+
+// TestSteerQueuedBetweenTurnsLandsInTheFirstCall proves pi's first drain: a line
+// typed while the lane sat idle is in the run's first model call, not waiting
+// for a tool batch that may never come.
+func TestSteerQueuedBetweenTurnsLandsInTheFirstCall(t *testing.T) {
+	srv := newAnswerServer(t, streamText("done", 10, 5))
+	a := gateAgent(t, srv.URL, Config{}, Options{})
+	a.Steer("read the brief first")
+	var steps []Turn
+	a.Steps = func(s Turn) { steps = append(steps, s) }
+
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if srv.count() != 1 {
+		t.Fatalf("requests = %d, want the one call that carries the steer", srv.count())
+	}
+	first := srv.body(t, 0)
+	if !strings.Contains(first, "read the brief first") {
+		t.Fatalf("the steer never reached the first call: %s", first)
+	}
+	// The opening line is still first: the steer follows it.
+	if strings.Index(first, `"content":"go"`) > strings.Index(first, "read the brief first") {
+		t.Fatalf("the steer arrived before the opening line: %s", first)
+	}
+	if left := a.q.pending(); len(left) != 0 {
+		t.Fatalf("the queue still holds %+v", left)
+	}
+	// Delivered once, through the opening line's path: one record, no report.
+	count := 0
+	for _, m := range a.log.messages() {
+		if m.Content == "read the brief first" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the steer is in the log %d times, want once", count)
+	}
+	users := stepsOf(steps, "user")
+	if len(users) != 2 || users[1].Name != "steer" {
+		t.Fatalf("user steps = %+v, want the opening line and the steer", users)
+	}
+}
+
+// TestSteerQueuedWhileTheAnswerStreamsLandsInThatTurn proves pi's second drain:
+// a steer that arrives as the model finishes is appended and delivered before
+// the turn returns, so it is not left for an unrelated turn's tool batch.
+func TestSteerQueuedWhileTheAnswerStreamsLandsInThatTurn(t *testing.T) {
+	srv := newAnswerServer(t,
+		streamText("first answer", 10, 5),
+		streamText("second answer", 10, 5),
+	)
+	a := gateAgent(t, srv.URL, Config{}, Options{})
+	var once sync.Once
+	a.Stream = func(string) { once.Do(func() { a.Steer("stop and write the report") }) }
+
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if srv.count() != 2 {
+		t.Fatalf("requests = %d, want the answer and the steer's call", srv.count())
+	}
+	if second := srv.body(t, 1); !strings.Contains(second, "stop and write the report") {
+		t.Fatalf("the steer never reached the model: %s", second)
+	}
+	if left := a.q.pending(); len(left) != 0 {
+		t.Fatalf("the turn returned with %+v still queued", left)
+	}
+	// The steer follows the answer it interrupted, so the transcript reads in
+	// the order the turn ran.
+	msgs := a.log.messages()
+	at := -1
+	for i, m := range msgs {
+		if m.Role == "user" && m.Content == "stop and write the report" {
+			at = i
+		}
+	}
+	if at < 1 || msgs[at-1].Role != "assistant" {
+		t.Fatalf("the steer landed at %d in %+v, want it after the answer", at, msgs)
+	}
+}
+
+// TestSteerIsReadBeforeTheFollowUpAtAStop proves the ordering at the moment the
+// model stops: the steer lands first because it changes the work in flight, and
+// the follow-up is read once no steer is left.
+func TestSteerIsReadBeforeTheFollowUpAtAStop(t *testing.T) {
+	srv := newAnswerServer(t,
+		streamText("first answer", 10, 5),
+		streamText("second answer", 10, 5),
+		streamText("third answer", 10, 5),
+	)
+	a := gateAgent(t, srv.URL, Config{}, Options{})
+	var once sync.Once
+	a.Stream = func(string) {
+		once.Do(func() {
+			a.Steer("a steer")
+			a.FollowUp("next line")
+		})
+	}
+
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if srv.count() != 3 {
+		t.Fatalf("requests = %d, want the answer, the steer's call and the follow-up's", srv.count())
+	}
+	if second := srv.body(t, 1); !strings.Contains(second, "a steer") || strings.Contains(second, "next line") {
+		t.Fatalf("the second call = %s, want the steer alone", second)
+	}
+	if third := srv.body(t, 2); !strings.Contains(third, "next line") {
+		t.Fatalf("the follow-up never reached the model: %s", third)
+	}
+	if left := a.q.pending(); len(left) != 0 {
+		t.Fatalf("the queue still holds %+v", left)
 	}
 }
 

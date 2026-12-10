@@ -45,10 +45,11 @@ type Agent struct {
 }
 
 // Steer queues a line for the turn in flight. The loop appends it as a user
-// message after the last tool result of a batch and before the next model call,
-// so the model reads it with the results it just produced. A turn that is not
-// running keeps it for the next drain, and a caller may add from the key path
-// while the turn goroutine reads.
+// message at three moments, and always before a model call: at the top of a
+// turn, after the last tool result of a batch, and before a turn that would end
+// on an answer with no tools returns. The model therefore reads the line in the
+// call it was meant to change, not one turn later. A caller may add from the key
+// path while the turn goroutine reads.
 func (a *Agent) Steer(input string) { a.q.add(queueSteer, input) }
 
 // FollowUp queues the operator's next line. The loop reads it when the model
@@ -308,6 +309,14 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 	limit := a.limit
 	round := 0
 
+	// A steer typed while the lane sat idle has no batch to land after, so it
+	// lands here, before the first model call. pi drains steering once at the
+	// start of a run for exactly this case: a line queued between turns belongs
+	// to the turn that follows, not to some later turn's tool batch.
+	if _, err := a.deliver(queueSteer); err != nil {
+		return a.fail("turn", err)
+	}
+
 	for {
 		// The cap is asked, not obeyed: past the limit the operator decides
 		// whether the turn runs on, and a Continue doubles the cap.
@@ -356,19 +365,32 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 
 		if len(answer.ToolCalls) == 0 {
-			// The turn is about to end, so this is where a follow-up belongs:
-			// the model asked for no tools, and the operator's next line turns
-			// that answer into one more call instead of a return.
-			n, err := a.deliver(queueFollowUp)
+			// The model asked for no tools, so the turn is about to end. A steer
+			// that arrived while this answer streamed belongs to this turn: it
+			// lands here and the loop runs one more call, which is pi's
+			// `hasMoreToolCalls || pendingMessages.length > 0`. Letting it wait
+			// for a later tool batch would strand it for an unrelated turn.
+			steered, err := a.deliver(queueSteer)
 			if err != nil {
 				return a.fail("turn", err)
 			}
-			if n > 0 {
+			if steered > 0 {
 				continue
 			}
-			// A steer that arrived after the last batch had no moment to land
-			// in. It stays queued for the next drain, and the report says so
-			// rather than letting the line vanish.
+			// No steer is left, so this is where a follow-up belongs: the
+			// operator's next line turns that answer into one more call instead
+			// of a return. It is read only after the steers, which keeps it
+			// behind the steered work still flowing.
+			followed, err := a.deliver(queueFollowUp)
+			if err != nil {
+				return a.fail("turn", err)
+			}
+			if followed > 0 {
+				continue
+			}
+			// A line the key path added after those drains is still waiting. It
+			// stays queued for the next turn, and the report names it rather than
+			// letting the line vanish.
 			a.reportHeld()
 			a.hooks.Status(StateIdle, "")
 			return nil
