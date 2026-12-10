@@ -29,9 +29,10 @@ type shelfView struct {
 
 // shelfChip is one chip on the strip row: the cell span it paints, counted from
 // the strip's first cell, and what a press there names. A member chip carries
-// the pane's id; a folded group's chip carries the group's name instead, and
-// answers the group's fold rather than a selection. active records that the chip
-// carries the focus ground, so a test can read the mark without the palette.
+// the pane's id; a switch chip carries another group's name, and a press there
+// moves the strip's scope rather than selecting a member. active records that
+// the chip carries the focus ground, so a test can read the mark without the
+// palette.
 type shelfChip struct {
 	id      string
 	group   string

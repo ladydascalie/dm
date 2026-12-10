@@ -57,33 +57,36 @@ Closing the shelf leaves every member running. Closing is not popping.
 
 ## The chip strip
 
-The strip on the first row carries a shelf mark, then the shelf's groups, each
-one opened by a dim bar. An open group is one chip per member, with the member's
-state glyph and name. A folded group is one chip: its arrow, its name and its
-member count, `▸ sin (2)`, painted the way the sidebar's group row is. The
-active member's screen fills the space under the strip, and its chip reads as
-selected.
+The strip on the first row shows one group: the group of the active member. A
+shelf mark opens the row, then the group's name, then one chip per member of
+that group in shelf order, with the member's state glyph and name. The other
+groups follow as one switch chip each, a dim bar between them and the scope:
+the group's name and its member count, `sin (2)`. The active member's screen
+fills the space under the strip, and its chip reads as selected. The shelf's
+header keeps the total member count.
+
+The scope is the active member's group. With no active member it is the first
+group in the sidebar's order. A press on a switch chip focuses that group's
+first member, and the next snapshot re-scopes the strip.
 
 The groups are the sidebar's groups, in the sidebar's order: the default group
-first, the named groups in name order, and the members in shelf order. A shelf
-with no named group is one flat strip of chips with no bar, the strip it always
-drew.
+first, the named groups in name order. A member of another group is never a
+member chip in this float.
 
-Folding a group around the active member hides that member's chip and puts the
-selected mark on the group's chip instead, so the strip always names the member
-the screen shows. The member stays active: its screen keeps the box, and `prefix
-G` still pops it.
+The sidebar's group folds are the sidebar's fact. Folding or unfolding a group
+there leaves the strip as it was, and moving the scope folds nothing.
 
-A box too narrow for the whole strip drops whole chips and ends the row with `…`.
-When the chips that fit would leave the active member out, the strip keeps it
-whole and elides the rest instead.
+A box too narrow for the scope drops the trailing switch chips first, so the
+members stay. A scope that still does not fit drops whole chips and ends the row
+with `…`; when the chips that fit would leave the active member out, the strip
+keeps it whole and elides the rest instead.
 
 ## The pointer
 
 | event | what it does |
 | --- | --- |
 | a click on a member's chip | make that member active |
-| a click on a folded group's chip | unfold that group |
+| a click on a switch chip | move the scope to that group |
 | a double click on a chip | open the rename prompt for that pane |
 | a drag over the screen | select text and copy it on release |
 | a right press | open the shelf's own menu |

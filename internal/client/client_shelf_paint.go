@@ -20,7 +20,8 @@ import (
 // shelfPaint is the shelf float's content painter: the chip strip on its first
 // row and the active member's screen under it. The strip is composed from the
 // same helpers the dashboard paints with: segment runs over cells, one chip per
-// member, and the rail's own group order so the two read alike.
+// member of the scope group, and the rail's own group order so the two read
+// alike.
 func (t *tui) shelfPaint() func(*bytes.Buffer, layout.Rect) {
 	return func(buf *bytes.Buffer, inner layout.Rect) {
 		sv := t.shelf
@@ -60,16 +61,18 @@ func (t *tui) paintShelfStrip(buf *bytes.Buffer, inner layout.Rect) {
 	buf.WriteString("\x1b[0m")
 }
 
-// shelfBlock is one chip on the strip: the runs it paints, the runs painted
+// shelfBlock is one block on the strip: the runs it paints, the runs painted
 // before it as its separator, and what a press there names. The shelf mark opens
-// the strip as a block that answers no press. A folded group is one block that
-// answers the group's fold; every other chip names a member.
+// the strip and the scope group's name follows it; neither answers a press. A
+// member chip carries the pane's id. A switch chip names another group with its
+// count, and a press there moves the scope rather than selecting a member.
 type shelfBlock struct {
 	segs    []segment.Seg
 	sep     []segment.Seg
 	id      string
 	group   string
 	isGroup bool
+	scope   bool
 	active  bool
 	chip    bool
 }
@@ -79,15 +82,22 @@ func blockCells(b shelfBlock) int {
 	return segment.SegCells(b.sep) + segment.SegCells(b.segs)
 }
 
+// switchBlock reports whether b is one other group's chip, the block elision
+// drops before the scope's own row.
+func switchBlock(b shelfBlock) bool {
+	return b.chip && b.isGroup
+}
+
 // shelfBlocks builds the strip's blocks in paint order. The shelf mark leads,
-// then the groups in the rail's order: the default group first, the named ones
-// in name order, each member in shelf order. A gap joins the members of one
-// group, and one dim bar opens every group, the shelf mark standing to the left
-// of the first: the bar answers no press and keeps the row's own ground. A
-// folded group is one chip painted the way the rail's subheader is, and it
-// carries the active mark when the member the body shows is inside it. A shelf
-// with no named group is one flat group and no bar: the strip it drew before
-// groups existed.
+// then the scope group's name, then one chip per member of that group in shelf
+// order, then one switch chip per other group in the rail's order: the default
+// group first, the named ones in name order. The scope is the group of the
+// member the body shows, so the strip names one group at a time. A gap joins the
+// chips, and one dim bar divides the scope from the other groups.
+//
+// The strip reads no group fold. Folding a group in the rail leaves the strip as
+// it was, and switching the scope folds nothing: the folds are the rail's fact
+// and the strip's scope is the active member's group.
 func (t *tui) shelfBlocks() []shelfBlock {
 	if t.snap == nil {
 		return nil
@@ -104,6 +114,10 @@ func (t *tui) shelfBlocks() []shelfBlock {
 	blocks := []shelfBlock{{
 		segs: []segment.Seg{{Text: rail.ShelfMark(set), FG: pal.BarAccent, BG: pal.RailBG}},
 	}}
+	groups := rail.ShelfGroups(members)
+	if len(groups) == 0 {
+		return blocks
+	}
 	memberBlock := func(p wire.PaneInfo, sep []segment.Seg) shelfBlock {
 		status := p.Status
 		if status == "" {
@@ -133,45 +147,65 @@ func (t *tui) shelfBlocks() []shelfBlock {
 		return b
 	}
 
-	groups := rail.ShelfGroups(members)
-	if !rail.ShelfGroupNamed(groups) {
-		sep := gap
-		for _, p := range members {
-			blocks = append(blocks, memberBlock(p, sep))
-			sep = gap
-		}
-		return blocks
+	scope := shelfScopeGroup(groups, active)
+	blocks = append(blocks, shelfBlock{
+		sep:   gap,
+		scope: true,
+		segs:  shelfScopeSegs(th, rail.ShelfGroupLabel(scope.Name)),
+	})
+	for _, p := range scope.Panes {
+		blocks = append(blocks, memberBlock(p, gap))
 	}
+	sep := bar
 	for _, gr := range groups {
-		// One dim bar opens every group, so the shelf mark and each group
-		// after it are divided from what follows.
-		sep := bar
-		if !wire.ShelfGroupIsFolded(t.snap.ShelfGroupFolded, gr.Name) {
-			for j, p := range gr.Panes {
-				s := sep
-				if j > 0 {
-					s = gap
-				}
-				blocks = append(blocks, memberBlock(p, s))
-			}
+		if gr.Name == scope.Name {
 			continue
 		}
-		inGroup := false
-		for _, p := range gr.Panes {
-			if p.ID == active {
-				inGroup = true
-			}
-		}
-		blocks = append(blocks, shelfBlock{
-			sep:     sep,
-			chip:    true,
-			isGroup: true,
-			group:   gr.Name,
-			active:  inGroup,
-			segs:    rail.ShelfGroupHeaderSegs(th, rail.ShelfGroupLabel(gr.Name), len(gr.Panes), true, inGroup),
-		})
+		blocks = append(blocks, shelfSwitchBlock(th, gr, sep))
+		sep = gap
 	}
 	return blocks
+}
+
+// shelfScopeGroup is the group the strip is scoped to: the group of the member
+// the body shows. An empty scope, or an active id no member carries, falls back
+// to the first group in the rail's order, so the strip always names one group.
+func shelfScopeGroup(groups []rail.ShelfGroup, active string) rail.ShelfGroup {
+	if len(groups) == 0 {
+		return rail.ShelfGroup{}
+	}
+	for _, gr := range groups {
+		for _, p := range gr.Panes {
+			if p.ID == active {
+				return gr
+			}
+		}
+	}
+	return groups[0]
+}
+
+// shelfScopeSegs is the scope group's name, painted as the strip's one group
+// label. It carries no caret and no count: the fold is the rail's, and the count
+// belongs to a switch chip.
+func shelfScopeSegs(th theme.Theme, label string) []segment.Seg {
+	p := th.Palette
+	return []segment.Seg{{Text: label, FG: p.RailHeader, BG: p.RailBG, Bold: true}}
+}
+
+// shelfSwitchBlock is one other group's chip: its name and its member count. A
+// press there moves the strip's scope to that group's first member.
+func shelfSwitchBlock(th theme.Theme, gr rail.ShelfGroup, sep []segment.Seg) shelfBlock {
+	p := th.Palette
+	return shelfBlock{
+		sep:     sep,
+		chip:    true,
+		isGroup: true,
+		group:   gr.Name,
+		segs: []segment.Seg{
+			{Text: rail.ShelfGroupLabel(gr.Name), FG: p.RailDim, BG: p.RailBG},
+			{Text: fmt.Sprintf(" (%d)", len(gr.Panes)), FG: p.RailDim, BG: p.RailBG},
+		},
+	}
 }
 
 // shelfStrip builds the strip row's runs and the cell span of each painted
@@ -186,10 +220,13 @@ func (t *tui) shelfStrip(w int) ([]segment.Seg, []shelfChip) {
 }
 
 // shelfStripFit lays the blocks out to w cells. A row that fits is painted
-// whole. A row too wide keeps a prefix of whole chips and ends it with the set's
-// elision mark, so no chip is ever cut in half. When that prefix holds no active
-// chip, the row paints the shelf mark, the elision mark and the active chip
-// instead, because the strip exists to name the member the body shows.
+// whole. A row too wide drops the trailing switch chips first, because the
+// scope's members outrank another group's name, and ends with the set's elision
+// mark. A scope that still does not fit keeps a prefix of whole chips and ends
+// it with the elision mark, so no chip is ever cut in half. When that prefix
+// holds no active chip, the row paints the shelf mark, the scope's name, the
+// elision mark and the active chip instead, because the strip exists to name the
+// member the body shows.
 func shelfStripFit(th theme.Theme, blocks []shelfBlock, w int) ([]segment.Seg, []shelfChip) {
 	if w < 1 || len(blocks) == 0 {
 		return nil, nil
@@ -202,22 +239,39 @@ func shelfStripFit(th theme.Theme, blocks []shelfBlock, w int) ([]segment.Seg, [
 		return paintShelfBlocks(blocks)
 	}
 	elide := segment.Seg{Text: th.Glyphs.ElideMark(), FG: th.Palette.RailDim, BG: th.Palette.RailBG}
-	budget := w - cells.Cells(elide.Text)
-	var kept []shelfBlock
+	mark := cells.Cells(elide.Text)
+	// Drop the trailing switch chips first: the scope's own row outranks
+	// another group's name, so the members stay and the switches go.
+	kept := blocks
+	for blockCellsOf(kept)+mark > w && switchBlock(kept[len(kept)-1]) {
+		kept = kept[:len(kept)-1]
+	}
+	if blockCellsOf(kept)+mark <= w {
+		segs, chips := paintShelfBlocks(kept)
+		return append(segs, elide), chips
+	}
+	// The scope alone is too wide: keep a prefix of whole chips and end it with
+	// the elision mark, as the strip has always elided its tail.
+	budget := w - mark
+	var prefix []shelfBlock
 	used := 0
-	for _, b := range blocks {
+	for _, b := range kept {
 		if used+blockCells(b) > budget {
 			break
 		}
-		kept = append(kept, b)
+		prefix = append(prefix, b)
 		used += blockCells(b)
 	}
-	active, keptActive := activeBlockIndex(blocks), activeBlockIndex(kept)
+	active, keptActive := activeBlockIndex(kept), activeBlockIndex(prefix)
 	if active > 0 && keptActive < 0 {
-		// The prefix skips the active chip. Paint the shelf mark, the elision
-		// mark and the active chip alone, when the three of them fit.
-		b := blocks[active]
-		head := append(append([]segment.Seg{}, blocks[0].segs...), elide)
+		// The prefix skips the active chip. Paint the shelf mark, the scope's
+		// name, the elision mark and the active chip alone, when they fit.
+		b := kept[active]
+		head := append([]segment.Seg{}, kept[0].segs...)
+		if len(kept) > 1 && kept[1].scope {
+			head = append(head, kept[1].segs...)
+		}
+		head = append(head, elide)
 		if segment.SegCells(head)+blockCells(b) <= w {
 			out := append(head, b.sep...)
 			lo := segment.SegCells(out)
@@ -228,8 +282,17 @@ func shelfStripFit(th theme.Theme, blocks []shelfBlock, w int) ([]segment.Seg, [
 			}}
 		}
 	}
-	segs, chips := paintShelfBlocks(kept)
+	segs, chips := paintShelfBlocks(prefix)
 	return append(segs, elide), chips
+}
+
+// blockCellsOf is the width a whole block list takes, separators included.
+func blockCellsOf(blocks []shelfBlock) int {
+	total := 0
+	for _, b := range blocks {
+		total += blockCells(b)
+	}
+	return total
 }
 
 // paintShelfBlocks writes blocks left to right and reports the span of every
@@ -265,8 +328,8 @@ func activeBlockIndex(blocks []shelfBlock) int {
 }
 
 // shelfChipUnder is the chip holding the zero-based point, and false when the
-// point rests elsewhere: the strip's own ground, a group's bar, an elided cell
-// or another row.
+// point rests elsewhere: the strip's own ground, the scope's name, a group's
+// bar, an elided cell or another row.
 func (t *tui) shelfChipUnder(x, y int) (shelfChip, bool) {
 	sv := t.shelf
 	if sv == nil || y != sv.float.Rect.Y {
@@ -289,7 +352,7 @@ func (t *tui) shelfChipUnder(x, y int) (shelfChip, bool) {
 }
 
 // shelfChipHit is the member whose chip holds the zero-based point, "" when the
-// point rests on the strip's own ground, on a group's chip, on an elided chip or
+// point rests on the strip's own ground, on a switch chip, on an elided chip or
 // on another row.
 func (t *tui) shelfChipHit(x, y int) string {
 	c, ok := t.shelfChipUnder(x, y)
@@ -299,9 +362,9 @@ func (t *tui) shelfChipHit(x, y int) string {
 	return c.id
 }
 
-// shelfFoldChipHit is the folded group whose chip holds the zero-based point. A
-// press there folds the group the way a press on the rail's subheader does.
-func (t *tui) shelfFoldChipHit(x, y int) (string, bool) {
+// shelfSwitchChipHit is the other group whose chip holds the zero-based point. A
+// press there moves the strip's scope to that group.
+func (t *tui) shelfSwitchChipHit(x, y int) (string, bool) {
 	c, ok := t.shelfChipUnder(x, y)
 	if !ok || !c.isGroup {
 		return "", false

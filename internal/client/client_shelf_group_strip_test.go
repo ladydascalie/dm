@@ -1,16 +1,16 @@
 package client
 
-// The shelf float's chip strip mirrors the rail's shelf groups: one chip per
-// member of an unfolded group, one chip per folded group, and a dim bar opening
-// every group.
+// The shelf float's chip strip is scoped to the active member's group: the
+// scope's name, one chip per member of it, then one switch chip per other group.
+// A press on a switch chip moves the scope; the rail's group folds are the
+// rail's fact and the strip reads none of them.
 
 import (
-	"bytes"
+	"reflect"
 	"strings"
 	"testing"
 
 	"dm/internal/cells"
-	"dm/internal/layout"
 	"dm/internal/rail"
 	"dm/internal/segment"
 	"dm/internal/testutil"
@@ -18,7 +18,7 @@ import (
 )
 
 // groupStripTUI is the switcher fixture with four panes set aside: two in the
-// default group and two in sin, which starts folded.
+// default group and two in sin, which starts folded in the rail.
 func groupStripTUI(t *testing.T) (*tui, chan wire.Msg) {
 	t.Helper()
 	tui, got := switcherTUI(t)
@@ -33,14 +33,28 @@ func groupStripTUI(t *testing.T) (*tui, chan wire.Msg) {
 	return tui, got
 }
 
-// openGroupStrip opens the shelf float and takes the summon frames off the wire,
-// so a later assertion sees only what the press under test sent.
-func openGroupStrip(t *testing.T) (*tui, chan wire.Msg) {
+// openScopedShelf opens the shelf float on the member at index active and takes
+// the summon frames off the wire, so a later assertion sees only what the press
+// under test sent.
+func openScopedShelf(t *testing.T, active int) (*tui, chan wire.Msg) {
 	t.Helper()
 	tui, got := groupStripTUI(t)
+	tui.snap.ShelfActive = active
 	feed(tui, "\x02F")
-	drainSummon(t, tui, got)
+	drainScopedSummon(t, got, tui.shelf.active)
 	return tui, got
+}
+
+// drainScopedSummon takes the resize and the screen request a summon sends for
+// one member, in that order.
+func drainScopedSummon(t *testing.T, got chan wire.Msg, id string) {
+	t.Helper()
+	if m := nextMsg(t, got); m.Type != "resize" || m.Target != id {
+		t.Fatalf("first summon frame = %+v, want a resize for %s", m, id)
+	}
+	if m := nextMsg(t, got); m.Type != "req" || m.Action != "screen" || m.Target != id {
+		t.Fatalf("second summon frame = %+v, want a screen request for %s", m, id)
+	}
 }
 
 // stripText is a run set's text, escapes aside.
@@ -74,20 +88,6 @@ func chipText(segs []segment.Seg, c shelfChip) string {
 	return b.String()
 }
 
-// chipRuns is the runs one chip paints, so a test can read its ground.
-func chipRuns(segs []segment.Seg, c shelfChip) []segment.Seg {
-	var out []segment.Seg
-	col := 0
-	for _, s := range segs {
-		n := cells.Cells(s.Text)
-		if col >= c.lo && col+n <= c.hi {
-			out = append(out, s)
-		}
-		col += n
-	}
-	return out
-}
-
 // barCell is the zero-based cell of the n-th group bar a run set paints, and the
 // bar's own colour.
 func barCell(segs []segment.Seg, glyph string, n int) (int, segment.Seg, bool) {
@@ -104,57 +104,284 @@ func barCell(segs []segment.Seg, glyph string, n int) (int, segment.Seg, bool) {
 	return 0, segment.Seg{}, false
 }
 
-// TestShelfStripFoldsAGroupToOneChip proves a shelf of four members in two groups
-// with sin folded draws three chips and a bar per group: the two default members
-// one chip each, and sin one chip carrying its caret, its name and its count the
-// way the rail's subheader does.
-func TestShelfStripFoldsAGroupToOneChip(t *testing.T) {
+// switchChip is the switch chip naming group, nil when the strip paints none.
+func switchChip(chips []shelfChip, group string) *shelfChip {
+	for i := range chips {
+		if chips[i].isGroup && chips[i].group == group {
+			return &chips[i]
+		}
+	}
+	return nil
+}
+
+// memberIDs is the member chips' ids in paint order.
+func memberIDs(chips []shelfChip) []string {
+	var out []string
+	for _, c := range chips {
+		if !c.isGroup {
+			out = append(out, c.id)
+		}
+	}
+	return out
+}
+
+// TestShelfStripScopesToOneGroup proves dev-b active draws the default scope:
+// its name first, one chip per default member, and one sin switch chip carrying
+// sin's name and count. No sin member is a chip, and the header keeps all four.
+func TestShelfStripScopesToOneGroup(t *testing.T) {
 	t.Parallel()
-	tui, _ := openGroupStrip(t)
-	th, set := tui.theme(), tui.glyphSet()
+	tui, _ := openScopedShelf(t, 1) // dev-b
+	set := tui.glyphSet()
 	segs, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
 
+	want := []string{"w1p7", "w1p8"}
+	if got := memberIDs(chips); !reflect.DeepEqual(got, want) {
+		t.Fatalf("member chips = %v, want the default group's two in shelf order", got)
+	}
+	mark := rail.ShelfMark(set)
+	txt := stripText(segs)
+	if !strings.HasPrefix(txt, mark+" default ") {
+		t.Fatalf("strip = %q, want the scope's name %q first", txt, "default")
+	}
+	sin := switchChip(chips, "sin")
+	if sin == nil {
+		t.Fatalf("chips = %+v, want one switch chip for sin", chips)
+	}
+	if got, want := chipText(segs, *sin), "sin (2)"; got != want {
+		t.Fatalf("the sin switch chip paints %q, want %q", got, want)
+	}
 	if len(chips) != 3 {
-		t.Fatalf("chips = %+v, want three: two default members and the folded sin group", chips)
+		t.Fatalf("chips = %+v, want two members and one switch", chips)
 	}
-	if got := stripBars(t, tui, segs); got != 2 {
-		t.Fatalf("bars = %d, want one opening each group: %q", got, stripText(segs))
+	if strings.Contains(txt, "sin-a") || strings.Contains(txt, "sin-b") {
+		t.Fatalf("strip = %q, want no member chip of another group", txt)
 	}
-	if chips[0].isGroup || chips[0].id != "w1p7" {
-		t.Fatalf("first chip = %+v, want dev-a", chips[0])
-	}
-	if chips[1].isGroup || chips[1].id != "w1p8" {
-		t.Fatalf("second chip = %+v, want dev-b", chips[1])
-	}
-	if !chips[2].isGroup || chips[2].group != "sin" {
-		t.Fatalf("third chip = %+v, want one chip for the folded sin group", chips[2])
-	}
-	want := th.Glyphs.For(set).FoldClosed + " sin (2)"
-	if got := chipText(segs, chips[2]); got != want {
-		t.Fatalf("the folded chip paints %q, want %q", got, want)
-	}
-	// The folded group keeps a member each: the strip names it once, and the
-	// float's header still counts all four.
-	if strings.Contains(stripText(segs), "sin-a") || strings.Contains(stripText(segs), "sin-b") {
-		t.Fatalf("strip = %q, want no member chip for a folded group", stripText(segs))
+	if got := stripBars(t, tui, segs); got != 1 {
+		t.Fatalf("bars = %d, want one dividing the scope from the other groups: %q", got, txt)
 	}
 	if !strings.Contains(tui.shelf.float.Title, "4") {
 		t.Fatalf("title = %q, want the member total", tui.shelf.float.Title)
 	}
 }
 
-// TestShelfStripBarIsDimAndAnswersNoPress proves the bar opening a group takes
-// the row's own ground and no hit: a press there folds nothing and selects
-// nothing.
+// TestShelfStripSwitchChipFocusesTheFirstMember proves a press on the sin switch
+// chip asks the server to focus sin's first member, sends no fold, and leaves
+// the float up on the member it already shows.
+func TestShelfStripSwitchChipFocusesTheFirstMember(t *testing.T) {
+	t.Parallel()
+	tui, got := openScopedShelf(t, 1) // dev-b
+	segs, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
+	sin := switchChip(chips, "sin")
+	if sin == nil {
+		t.Fatalf("strip = %q, chips = %+v, want a sin switch chip", stripText(segs), chips)
+	}
+	r := tui.shelf.float.Rect
+	tui.handleMouse(mouseEvent{btn: 0, x: r.X + sin.lo + 1, y: r.Y + 1})
+	m := nextMsg(t, got)
+	if m.Type != "req" || m.Action != "focus" || m.Target != "w1p9" {
+		t.Fatalf("a press on the sin switch chip sent %+v, want a focus request for w1p9", m)
+	}
+	tui.handleMouse(mouseEvent{btn: 0, release: true, x: r.X + sin.lo + 1, y: r.Y + 1})
+	testutil.NoMsg(t, got)
+	if tui.shelf == nil || tui.mode != "shelf" {
+		t.Fatalf("the switch press left shelf %v in mode %q, want the float up", tui.shelf, tui.mode)
+	}
+	if tui.shelf.active != "w1p8" {
+		t.Fatalf("the switch press moved the member to %q, want the server's snapshot to move it", tui.shelf.active)
+	}
+}
+
+// TestShelfStripScopesToTheActiveGroupsName proves sin-a active draws the sin
+// scope and one default switch chip carrying its name and count, and that a
+// press there focuses the default group's first member.
+func TestShelfStripScopesToTheActiveGroupsName(t *testing.T) {
+	t.Parallel()
+	tui, got := openScopedShelf(t, 2) // sin-a
+	_, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
+	if want := []string{"w1p9", "w1p10"}; !reflect.DeepEqual(memberIDs(chips), want) {
+		t.Fatalf("member chips = %v, want the sin group's two in shelf order", memberIDs(chips))
+	}
+	def := switchChip(chips, "")
+	if def == nil {
+		t.Fatalf("chips = %+v, want one switch chip for the default group", chips)
+	}
+	segs, _ := tui.shelfStrip(tui.shelf.float.Rect.W)
+	if got, want := chipText(segs, *def), "default (2)"; got != want {
+		t.Fatalf("the default switch chip paints %q, want %q", got, want)
+	}
+	txt := stripText(segs)
+	if strings.Contains(txt, "dev-a") || strings.Contains(txt, "dev-b") {
+		t.Fatalf("strip = %q, want no default member chip while sin is the scope", txt)
+	}
+	if !strings.HasPrefix(txt, rail.ShelfMark(tui.glyphSet())+" sin ") {
+		t.Fatalf("strip = %q, want the sin scope named first", txt)
+	}
+	r := tui.shelf.float.Rect
+	tui.handleMouse(mouseEvent{btn: 0, x: r.X + def.lo + 1, y: r.Y + 1})
+	if m := nextMsg(t, got); m.Type != "req" || m.Action != "focus" || m.Target != "w1p7" {
+		t.Fatalf("a press on the default switch chip sent %+v, want a focus request for w1p7", m)
+	}
+}
+
+// TestShelfStripIgnoresTheRailGroupFold proves the rail's shelf group folds are
+// not read by the float: folding or unfolding sin leaves the strip's runs and
+// chips exactly as they were.
+func TestShelfStripIgnoresTheRailGroupFold(t *testing.T) {
+	t.Parallel()
+	tui, _ := openScopedShelf(t, 2) // sin-a
+	segs, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
+	for _, folds := range []map[string]bool{
+		{"sin": true}, {"sin": false}, {}, nil, {"": true, "sin": true},
+	} {
+		tui.snap.ShelfGroupFolded = folds
+		gotSegs, gotChips := tui.shelfStrip(tui.shelf.float.Rect.W)
+		if !reflect.DeepEqual(gotSegs, segs) {
+			t.Fatalf("folds %v changed the strip to %q, want %q", folds, stripText(gotSegs), stripText(segs))
+		}
+		if !reflect.DeepEqual(gotChips, chips) {
+			t.Fatalf("folds %v changed the chips to %+v, want %+v", folds, gotChips, chips)
+		}
+	}
+}
+
+// TestShelfStripNoActiveMemberScopesToTheFirstGroup proves a shelf with no
+// active member scopes to the first group in the rail's order and marks no chip
+// as active.
+func TestShelfStripNoActiveMemberScopesToTheFirstGroup(t *testing.T) {
+	t.Parallel()
+	tui, _ := openScopedShelf(t, 1) // dev-b
+	tui.snap.ShelfGroupFolded = map[string]bool{"sin": true}
+	first := shelfScopeGroup(rail.ShelfGroups(rail.ShelfPanes(tui.snap)), "")
+	if first.Name != "" {
+		t.Fatalf("the empty scope named group %q, want the default group first", first.Name)
+	}
+	for _, gone := range []string{"", "w9p9"} {
+		tui.shelf.active = gone
+		segs, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
+		if want := []string{"w1p7", "w1p8"}; !reflect.DeepEqual(memberIDs(chips), want) {
+			t.Fatalf("active %q gave member chips %v, want the first group's members", gone, memberIDs(chips))
+		}
+		for _, c := range chips {
+			if c.active {
+				t.Fatalf("active %q marked chip %+v active, want no active chip", gone, c)
+			}
+		}
+		if !strings.HasPrefix(stripText(segs), rail.ShelfMark(tui.glyphSet())+" default ") {
+			t.Fatalf("strip = %q, want the first group's name", stripText(segs))
+		}
+		if switchChip(chips, "sin") == nil {
+			t.Fatalf("chips = %+v, want sin still one switch chip", chips)
+		}
+	}
+}
+
+// TestShelfStripScopeStaysOnTheRemainingGroup proves a group that empties leaves
+// the scope on the group that is still there: sin-a active, then both sin
+// members leave the shelf.
+func TestShelfStripScopeStaysOnTheRemainingGroup(t *testing.T) {
+	t.Parallel()
+	tui, got := openScopedShelf(t, 2)   // sin-a
+	tui.snap.Panes = tui.snap.Panes[:3] // the two sin members leave the shelf
+	tui.syncShelf(tui.snap)
+	drainScopedSummon(t, got, "w1p7")
+
+	segs, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
+	if tui.shelf.active != "w1p7" {
+		t.Fatalf("active member = %q, want the remaining group's first member", tui.shelf.active)
+	}
+	if want := []string{"w1p7", "w1p8"}; !reflect.DeepEqual(memberIDs(chips), want) {
+		t.Fatalf("member chips = %v, want the remaining group's two", memberIDs(chips))
+	}
+	if len(chips) != 2 {
+		t.Fatalf("chips = %+v, want no switch chip for a group that emptied", chips)
+	}
+	if !strings.HasPrefix(stripText(segs), rail.ShelfMark(tui.glyphSet())+" default ") {
+		t.Fatalf("strip = %q, want the remaining group's name", stripText(segs))
+	}
+}
+
+// TestShelfStripDropsSwitchChipsBeforeMembers proves elision drops the trailing
+// switch chips before the scope's members: a box that fits the scope and the
+// elision mark keeps every member chip and no switch chip.
+func TestShelfStripDropsSwitchChipsBeforeMembers(t *testing.T) {
+	t.Parallel()
+	tui, _ := openScopedShelf(t, 1) // dev-b
+	blocks := tui.shelfBlocks()
+	if len(blocks) != 5 {
+		t.Fatalf("blocks = %d, want mark, scope, two members and one switch", len(blocks))
+	}
+	scopeCells := blockCellsOf(blocks[:4]) // mark, scope name, dev-a, dev-b
+	mark := cells.Cells(tui.theme().Glyphs.ElideMark())
+	tui.shelf.float.Rect.W = scopeCells + mark
+	segs, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
+
+	if want := []string{"w1p7", "w1p8"}; !reflect.DeepEqual(memberIDs(chips), want) {
+		t.Fatalf("member chips = %v, want the whole scope kept", memberIDs(chips))
+	}
+	if switchChip(chips, "sin") != nil {
+		t.Fatalf("chips = %+v, want the switch chips dropped before the members", chips)
+	}
+	txt := stripText(segs)
+	if !strings.Contains(txt, tui.theme().Glyphs.ElideMark()) {
+		t.Fatalf("strip = %q, want the elision mark for the chips the row dropped", txt)
+	}
+	if strings.Contains(txt, "sin") {
+		t.Fatalf("strip = %q, want the dropped switch chip left out", txt)
+	}
+	if got := segment.SegCells(segs); got > tui.shelf.float.Rect.W {
+		t.Fatalf("strip paints %d cells, want at most %d", got, tui.shelf.float.Rect.W)
+	}
+}
+
+// TestShelfStripElidesKeepingTheActiveChip proves a scope too wide for the row
+// elides its tail and keeps the active member's chip whole, after the shelf mark
+// and the scope's name.
+func TestShelfStripElidesKeepingTheActiveChip(t *testing.T) {
+	t.Parallel()
+	tui, _ := openScopedShelf(t, 1) // dev-b, the second member of the scope
+	blocks := tui.shelfBlocks()
+	if len(blocks) != 5 {
+		t.Fatalf("blocks = %d, want mark, scope, two members and one switch", len(blocks))
+	}
+	mark := cells.Cells(tui.theme().Glyphs.ElideMark())
+	head := blockCells(blocks[0]) + blockCells(blocks[1]) + mark
+	tui.shelf.float.Rect.W = head + blockCells(blocks[3])
+	if tui.shelf.float.Rect.W >= blockCellsOf(blocks[:4]) {
+		t.Fatalf("the fixture box %d fits the whole scope, want a box too narrow", tui.shelf.float.Rect.W)
+	}
+	segs, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
+
+	if len(chips) != 1 || chips[0].id != "w1p8" || !chips[0].active {
+		t.Fatalf("chips = %+v, want the active chip alone", chips)
+	}
+	txt := stripText(segs)
+	if !strings.Contains(txt, tui.theme().Glyphs.ElideMark()) {
+		t.Fatalf("strip = %q, want the elision mark", txt)
+	}
+	if got := chipText(segs, chips[0]); !strings.Contains(got, "dev-b") {
+		t.Fatalf("the kept chip paints %q, want the whole active chip", got)
+	}
+	if strings.Contains(txt, "dev-a") {
+		t.Fatalf("strip = %q, want the chips the cut dropped left out", txt)
+	}
+	// The kept chip still answers the member it names.
+	r := tui.shelf.float.Rect
+	if id := tui.shelfChipHit(r.X+chips[0].lo, r.Y); id != "w1p8" {
+		t.Fatalf("the kept chip answers %q, want w1p8", id)
+	}
+}
+
+// TestShelfStripBarIsDimAndAnswersNoPress proves the bar dividing the scope from
+// the other groups takes the row's own ground and no hit.
 func TestShelfStripBarIsDimAndAnswersNoPress(t *testing.T) {
 	t.Parallel()
-	tui, got := openGroupStrip(t)
+	tui, got := openScopedShelf(t, 1) // dev-b
 	th, set := tui.theme(), tui.glyphSet()
 	glyph := th.Glyphs.For(set).DividerCol
 	segs, _ := tui.shelfStrip(tui.shelf.float.Rect.W)
-	col, bar, ok := barCell(segs, glyph, 1)
+	col, bar, ok := barCell(segs, glyph, 0)
 	if !ok {
-		t.Fatalf("strip = %q, want a bar opening the sin group", stripText(segs))
+		t.Fatalf("strip = %q, want a bar dividing the scope from sin", stripText(segs))
 	}
 	if bar.BG != th.Palette.RailBG {
 		t.Fatalf("bar ground = %v, want the strip's own ground %v", bar.BG, th.Palette.RailBG)
@@ -166,170 +393,15 @@ func TestShelfStripBarIsDimAndAnswersNoPress(t *testing.T) {
 	tui.handleMouse(mouseEvent{btn: 0, x: r.X + col + 1, y: r.Y + 1})
 	tui.handleMouse(mouseEvent{btn: 0, release: true, x: r.X + col + 1, y: r.Y + 1})
 	testutil.NoMsg(t, got)
-	if tui.shelf == nil || tui.shelf.active != "w1p7" {
+	if tui.shelf == nil || tui.shelf.active != "w1p8" {
 		t.Fatalf("a press on the bar left shelf %v, want it up on the same member", tui.shelf)
 	}
 }
 
-// TestShelfStripGroupChipFoldsOnlyThatGroup proves a press on the sin chip sends
-// one toggle-fold for shelfgroup:sin, moves no focus and leaves the float up.
-func TestShelfStripGroupChipFoldsOnlyThatGroup(t *testing.T) {
-	t.Parallel()
-	tui, got := openGroupStrip(t)
-	_, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
-	var sin *shelfChip
-	for i := range chips {
-		if chips[i].isGroup && chips[i].group == "sin" {
-			sin = &chips[i]
-		}
-	}
-	if sin == nil {
-		t.Fatalf("chips = %+v, want one for the folded sin group", chips)
-	}
-	r := tui.shelf.float.Rect
-	tui.handleMouse(mouseEvent{btn: 0, x: r.X + sin.lo + 1, y: r.Y + 1})
-	m := nextMsg(t, got)
-	if m.Type != "req" || m.Action != "toggle-fold" || m.Target != wire.ShelfGroupTarget("sin") {
-		t.Fatalf("a press on the sin chip sent %+v, want toggle-fold shelfgroup:sin", m)
-	}
-	tui.handleMouse(mouseEvent{btn: 0, release: true, x: r.X + sin.lo + 1, y: r.Y + 1})
-	testutil.NoMsg(t, got)
-	if tui.shelf == nil || tui.mode != "shelf" {
-		t.Fatalf("the group press left shelf %v in mode %q, want the float up", tui.shelf, tui.mode)
-	}
-	if tui.shelf.active != "w1p7" {
-		t.Fatalf("the group press moved the member to %q, want the same one", tui.shelf.active)
-	}
-}
-
-// TestShelfStripUnfoldedGroupDrawsItsMembers proves that unfolding sin draws all
-// four members as chips, with a bar opening each group, in the rail's order.
-func TestShelfStripUnfoldedGroupDrawsItsMembers(t *testing.T) {
-	t.Parallel()
-	tui, _ := openGroupStrip(t)
-	tui.snap.ShelfGroupFolded = map[string]bool{"sin": false} // the operator opened sin
-	segs, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
-
-	if len(chips) != 4 {
-		t.Fatalf("chips = %+v, want one per member", chips)
-	}
-	want := []string{"w1p7", "w1p8", "w1p9", "w1p10"}
-	for i, id := range want {
-		if chips[i].isGroup || chips[i].id != id {
-			t.Fatalf("chip %d = %+v, want member %s in the rail's order", i, chips[i], id)
-		}
-	}
-	if got := stripBars(t, tui, segs); got != 2 {
-		t.Fatalf("bars = %d, want one opening each group: %q", got, stripText(segs))
-	}
-	if txt := chipText(segs, chips[2]); !strings.Contains(txt, "sin-a") {
-		t.Fatalf("the third chip paints %q, want sin-a", txt)
-	}
-}
-
-// TestShelfStripFoldedGroupKeepsTheActiveMember proves the member the body shows
-// stays active when its group folds: its chip is gone, the group chip carries
-// the active mark, and the body still paints it.
-func TestShelfStripFoldedGroupKeepsTheActiveMember(t *testing.T) {
-	t.Parallel()
-	tui, got := groupStripTUI(t)
-	tui.snap.ShelfActive = 2 // sin-a, the first member of the folded group
-	feed(tui, "\x02F")
-	// The summon names the active member, which is inside the folded group.
-	if m := nextMsg(t, got); m.Type != "resize" || m.Target != "w1p9" {
-		t.Fatalf("first summon frame = %+v, want a resize for w1p9", m)
-	}
-	if m := nextMsg(t, got); m.Type != "req" || m.Action != "screen" || m.Target != "w1p9" {
-		t.Fatalf("second summon frame = %+v, want a screen request for w1p9", m)
-	}
-	if tui.shelf.active != "w1p9" {
-		t.Fatalf("active member = %q, want sin-a", tui.shelf.active)
-	}
-	th := tui.theme()
-	segs, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
-	var group *shelfChip
-	for i := range chips {
-		if chips[i].isGroup {
-			group = &chips[i]
-		}
-		if chips[i].id == "w1p9" {
-			t.Fatalf("chips = %+v, want no member chip inside the folded group", chips)
-		}
-	}
-	if group == nil || group.group != "sin" || !group.active {
-		t.Fatalf("group chip = %+v, want the sin chip carrying the active mark", group)
-	}
-	focus := false
-	for _, s := range chipRuns(segs, *group) {
-		if s.BG == th.Palette.RailFocusBG {
-			focus = true
-		}
-	}
-	if !focus {
-		t.Fatalf("the sin chip = %+v, want the focus ground", chipRuns(segs, *group))
-	}
-
-	// The body still paints the member the group folded away.
-	tui.vts["w1p9"] = testutil.TestVT(t, tui.shelf.cols, tui.shelf.rows, "sin-a on screen")
-	var buf bytes.Buffer
-	tui.shelfPaint()(&buf, layout.Rect{X: 2, Y: 3, W: tui.shelf.cols, H: tui.shelf.rows + 1})
-	if !strings.Contains(buf.String(), "sin-a on screen") {
-		t.Fatalf("the shelf painted %q, want the active member's screen", buf.String())
-	}
-}
-
-// TestShelfStripElidesKeepingTheActiveChip proves a strip too wide for the box
-// drops whole chips and ends with the elision mark, and that a cut which would
-// drop the active chip paints the mark, the elision mark and the active chip
-// alone instead.
-func TestShelfStripElidesKeepingTheActiveChip(t *testing.T) {
-	t.Parallel()
-	tui, _ := openGroupStrip(t)
-	tui.snap.ShelfGroupFolded = map[string]bool{"sin": false}
-	tui.shelf.active = "w1p10" // sin-b, the last chip on the strip
-	mark := tui.theme().Glyphs.ElideMark()
-
-	wide, wideChips := tui.shelfStrip(tui.shelf.float.Rect.W)
-	if len(wideChips) != 4 {
-		t.Fatalf("chips at the box width = %d, want all four", len(wideChips))
-	}
-	if strings.Contains(stripText(wide), mark) {
-		t.Fatalf("strip = %q, want no elision at the box width", stripText(wide))
-	}
-
-	// A box too narrow for the whole strip: the paint and the hit test read
-	// the box's own width, so the box shrinks with them.
-	const narrow = 24
-	tui.shelf.float.Rect.W = narrow
-	segs, chips := tui.shelfStrip(tui.shelf.float.Rect.W)
-	if got := segment.SegCells(segs); got > narrow {
-		t.Fatalf("strip paints %d cells, want at most %d", got, narrow)
-	}
-	if len(chips) != 1 || chips[0].id != "w1p10" || !chips[0].active {
-		t.Fatalf("chips = %+v, want the active chip alone", chips)
-	}
-	txt := stripText(segs)
-	if !strings.Contains(txt, mark) {
-		t.Fatalf("strip = %q, want the elision mark", txt)
-	}
-	if got := chipText(segs, chips[0]); !strings.Contains(got, "sin-b") {
-		t.Fatalf("the kept chip paints %q, want the whole active chip", got)
-	}
-	if strings.Contains(txt, "dev-a") {
-		t.Fatalf("strip = %q, want the chips the cut dropped left out", txt)
-	}
-
-	// The kept chip still answers the member it names.
-	r := tui.shelf.float.Rect
-	if id := tui.shelfChipHit(r.X+chips[0].lo, r.Y); id != "w1p10" {
-		t.Fatalf("the kept chip answers %q, want w1p10", id)
-	}
-}
-
-// TestShelfStripUnnamedShelfIsUnchanged proves a shelf with no named group draws
-// the strip it always drew: the mark, then one chip per member with a gap, and
-// no bar and no group chip, whatever the default group's fold says.
-func TestShelfStripUnnamedShelfIsUnchanged(t *testing.T) {
+// TestShelfStripUnnamedShelfIsOneScope proves a shelf with no named group draws
+// one scope named default, one chip per member and no switch chip, whatever the
+// rail's fold for the default group says.
+func TestShelfStripUnnamedShelfIsOneScope(t *testing.T) {
 	t.Parallel()
 	tui, got := shelfTUI(t)
 	feed(tui, "\x02F")
@@ -337,7 +409,7 @@ func TestShelfStripUnnamedShelfIsUnchanged(t *testing.T) {
 	th, set := tui.theme(), tui.glyphSet()
 	held, _ := rail.RailGlyph(th, "blocked", set)
 	waiting, _ := rail.RailGlyph(th, "working", set)
-	want := rail.ShelfMark(set) + " " + held + " held" + " " + waiting + " waiting"
+	want := rail.ShelfMark(set) + " default " + held + " held " + waiting + " waiting"
 
 	for _, folds := range []map[string]bool{nil, {"": true}} {
 		tui.snap.ShelfGroupFolded = folds
@@ -345,11 +417,11 @@ func TestShelfStripUnnamedShelfIsUnchanged(t *testing.T) {
 		if got := stripText(segs); got != want {
 			t.Fatalf("strip = %q, want %q", got, want)
 		}
-		if len(chips) != 2 || chips[0].isGroup || chips[1].isGroup {
-			t.Fatalf("chips = %+v, want one per member and no group chip", chips)
+		if got := memberIDs(chips); !reflect.DeepEqual(got, []string{"w1p7", "w1p8"}) {
+			t.Fatalf("chips = %+v, want one per member and no switch chip", chips)
 		}
 		if got := stripBars(t, tui, segs); got != 0 {
-			t.Fatalf("bars = %d, want none on a shelf with no named group", got)
+			t.Fatalf("bars = %d, want none with one group on the shelf", got)
 		}
 	}
 }
