@@ -237,3 +237,80 @@ func checkLocalDeps(u Unit, at string, ui unitIndex) []Finding {
 	}
 	return f
 }
+
+// checkSharedWorktrees refuses two writing units that name one minion with no
+// order between them. The commit guard counts every file the worktree changed
+// since the unit was dispatched, so a unit that dispatches while a sibling's
+// work sits in that tree is blocked for files it never wrote. A dep serializes
+// the two: the earlier unit settles, dungeon commits its work, and the later
+// one starts from a clean tree.
+//
+// The order is the dep graph's, not the plan's reading order. Reading order
+// decides nothing here, so two units refused in one order are refused in the
+// other, and two ordered either way pass.
+//
+// Only a writing minion shares a worktree. A reviewer or a scout names a
+// minion that writes nothing, so it is paired with nothing and this pass skips
+// it. A split unit names no minion: its children are bound at dispatch time.
+func checkSharedWorktrees(units []Unit, mi minionIndex, ui unitIndex) []Finding {
+	depends := dependsOn(ui)
+	var f []Finding
+	for i := 0; i < len(units); i++ {
+		a := units[i]
+		if a.Minion == "" || !Writes(mi.roleOf[a.Minion]) {
+			continue
+		}
+		for j := i + 1; j < len(units); j++ {
+			b := units[j]
+			if b.Minion != a.Minion || a.ID == b.ID {
+				continue
+			}
+			if depends[b.ID][a.ID] || depends[a.ID][b.ID] {
+				continue
+			}
+			f = append(f, Finding{
+				ESharedWorktree, "units." + b.ID,
+				fmt.Sprintf("units %q and %q write minion %q's worktree with no order between them: the commit guard counts the whole tree, so add deps %q to unit %q",
+					a.ID, b.ID, a.Minion, a.ID, b.ID),
+			})
+		}
+	}
+	return f
+}
+
+// dependsOn is, per declared unit, the set of units it waits on transitively
+// through local deps. A cross-plan dep orders nothing inside this plan, and a
+// dep on an undeclared unit is EMissingDep's finding, so neither is an edge
+// here.
+//
+// A cycle is E_CYCLE's finding. The set is stored before a unit's deps are
+// read, so a cycle terminates instead of recursing forever, and the partial set
+// it leaves behind is the best answer for a plan that already refuses.
+func dependsOn(ui unitIndex) map[string]map[string]bool {
+	sets := map[string]map[string]bool{}
+	var visit func(id string) map[string]bool
+	visit = func(id string) map[string]bool {
+		if got, done := sets[id]; done {
+			return got
+		}
+		got := map[string]bool{}
+		sets[id] = got
+		for _, d := range ui.first[id].Deps {
+			if !d.Local() || d.Unit == id {
+				continue
+			}
+			if _, declared := ui.first[d.Unit]; !declared {
+				continue
+			}
+			got[d.Unit] = true
+			for up := range visit(d.Unit) {
+				got[up] = true
+			}
+		}
+		return got
+	}
+	for id := range ui.first {
+		visit(id)
+	}
+	return sets
+}

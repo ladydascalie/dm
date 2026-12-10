@@ -166,3 +166,150 @@ units:
 		}
 	})
 }
+
+// Two units on one writing minion is the shape that blocked view-keys: each
+// one's commit guard counted the other's files. The check refuses the pair
+// until a dep orders them, and it reads the dep graph, not the reading order.
+const sharedWorktreePlan = `encounter: shared-tree
+repo: ~/src/dm
+minions:
+  - {id: w1, role: worker, worktree: w1}
+  - {id: r1, role: reviewer, of: w1}
+units:
+  - id: agent-queue
+    minion: w1
+    paths: [internal/sin/**]
+    goal: Queue the steers in the agent.
+    accept: go test ./internal/sin/...
+  - id: view-keys
+    minion: w1
+    paths: [internal/sinview/**]
+    goal: Send a busy enter to the agent queue.
+    accept: go test ./internal/sinview/...
+  - id: review
+    minion: r1
+    deps: [agent-queue, view-keys]
+    verdict: "Verdict: PASS"
+`
+
+// The same two units declared in the other order. The refusal must not depend
+// on which one the plan reads first.
+const sharedWorktreeSwapped = `encounter: shared-tree
+repo: ~/src/dm
+minions:
+  - {id: w1, role: worker, worktree: w1}
+units:
+  - id: view-keys
+    minion: w1
+    paths: [internal/sinview/**]
+    goal: Send a busy enter to the agent queue.
+    accept: go test ./internal/sinview/...
+  - id: agent-queue
+    minion: w1
+    paths: [internal/sin/**]
+    goal: Queue the steers in the agent.
+    accept: go test ./internal/sin/...
+`
+
+func TestCheckRefusesTwoUnitsOnOneWorktreeWithNoOrder(t *testing.T) {
+	f := Validate(decodeOK(t, sharedWorktreePlan))
+	wantCodes(t, f, ESharedWorktree)
+	got := f[0]
+	if got.Path != "units.view-keys" {
+		t.Fatalf("finding should anchor on the unit that gains the dep, got %q", got.Path)
+	}
+	for _, want := range []string{`"agent-queue"`, `"view-keys"`, `"w1"`, `deps "agent-queue"`} {
+		if !strings.Contains(got.Message, want) {
+			t.Fatalf("message should contain %s: %v", want, got)
+		}
+	}
+	if !Refuses(f) {
+		t.Fatalf("the shape must refuse, not advise: %v", f)
+	}
+}
+
+func TestCheckPassesTwoUnitsOnOneWorktreeInOrder(t *testing.T) {
+	t.Run("the later unit waits on the earlier one", func(t *testing.T) {
+		p := decodeOK(t, strings.Replace(sharedWorktreePlan,
+			"    paths: [internal/sinview/**]\n",
+			"    paths: [internal/sinview/**]\n    deps: [agent-queue]\n", 1))
+		if f := Validate(p); len(f) != 0 {
+			t.Fatalf("an ordered pair must pass, got %v", f)
+		}
+	})
+
+	t.Run("a dep declared before its target still orders the pair", func(t *testing.T) {
+		p := decodeOK(t, strings.Replace(sharedWorktreeSwapped,
+			"    paths: [internal/sinview/**]\n",
+			"    paths: [internal/sinview/**]\n    deps: [agent-queue]\n", 1))
+		if f := Validate(p); len(f) != 0 {
+			t.Fatalf("a forward dep orders the pair, got %v", f)
+		}
+	})
+
+	t.Run("a chain through a third unit orders every pair", func(t *testing.T) {
+		p := decodeOK(t, `encounter: shared-tree
+repo: ~/src/dm
+minions:
+  - {id: w1, role: worker, worktree: w1}
+units:
+  - id: first
+    minion: w1
+    paths: [a/**]
+    accept: go test ./a/...
+  - id: second
+    minion: w1
+    paths: [b/**]
+    deps: [first]
+    accept: go test ./b/...
+  - id: third
+    minion: w1
+    paths: [c/**]
+    deps: [second]
+    accept: go test ./c/...
+`)
+		if f := Validate(p); len(f) != 0 {
+			t.Fatalf("a chain orders all three, got %v", f)
+		}
+	})
+}
+
+func TestCheckRefusesTwoUnitsOnOneWorktreeInEitherReadingOrder(t *testing.T) {
+	f := Validate(decodeOK(t, sharedWorktreeSwapped))
+	wantCodes(t, f, ESharedWorktree)
+	for _, want := range []string{`"agent-queue"`, `"view-keys"`} {
+		if !strings.Contains(f[0].Message, want) {
+			t.Fatalf("message should name %s: %v", want, f[0])
+		}
+	}
+	if f[0].Path != "units.agent-queue" {
+		t.Fatalf("the finding should anchor on the later unit, got %q", f[0].Path)
+	}
+}
+
+// A reviewer reads a writer's worktree and a scout reads the base checkout.
+// Neither shares a tree, so neither pairs with anything.
+func TestCheckPairsStaffMinionsWithNothing(t *testing.T) {
+	p := decodeOK(t, `encounter: staff-only
+repo: ~/src/dm
+minions:
+  - {id: scout, role: scout}
+  - {id: r1, role: reviewer}
+units:
+  - id: recon-one
+    minion: scout
+    goal: Where is the timeout set? Cite file:line.
+  - id: recon-two
+    minion: scout
+    goal: Where is the retry set? Cite file:line.
+  - id: review-one
+    minion: r1
+    verdict: "Verdict: PASS"
+  - id: review-two
+    minion: r1
+    verdict: "Verdict: PASS"
+`)
+	if f := Validate(p); len(f) != 0 {
+		t.Fatalf("a staff minion shares no worktree, got %v", f)
+	}
+}

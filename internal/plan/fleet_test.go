@@ -481,10 +481,18 @@ func fleetWrite(t *testing.T, spec fleetSpec) string {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	// One worktree, so the units are one chain: two writing units on one
+	// minion must be ordered, and a plan that is not refuses. The chain is
+	// written in sorted id order, which is arbitrary but stable, and readiness
+	// is not what these tests ask about.
 	var plan strings.Builder
 	fmt.Fprintf(&plan, "encounter: %s\nrepo: %s\nbase: main\nminions:\n  - {id: w1, role: worker, worktree: w1}\nunits:\n", spec.encounter, spec.repo)
-	for _, id := range ids {
-		fmt.Fprintf(&plan, "  - {id: %s, minion: w1, paths: [fleet.go], goal: Do %s.}\n", id, id)
+	for i, id := range ids {
+		deps := ""
+		if i > 0 {
+			deps = fmt.Sprintf(", deps: [%s]", ids[i-1])
+		}
+		fmt.Fprintf(&plan, "  - {id: %s, minion: w1, paths: [fleet.go]%s, goal: Do %s.}\n", id, deps, id)
 	}
 	if err := os.WriteFile(filepath.Join(enc, "plan.yaml"), []byte(plan.String()), 0o644); err != nil {
 		t.Fatal(err)
