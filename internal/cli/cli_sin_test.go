@@ -394,8 +394,9 @@ func TestSinConfigNamesTheAllowance(t *testing.T) {
 			t.Fatalf("dm sin --config: %v", err)
 		}
 	})
-	// The default is the const's number, so the row cannot drift from it.
-	if want := fmt.Sprintf("rounds   %d", sin.DefaultRounds); !strings.Contains(out, want) {
+	// No cap is the default, so the row says off rather than borrowing a
+	// number the operator never set.
+	if want := "rounds   off"; !strings.Contains(out, want) {
 		t.Errorf("missing %q:\n%s", want, out)
 	}
 	capAt, roundsAt := strings.Index(out, "turn cap "), strings.Index(out, "rounds   ")

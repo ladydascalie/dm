@@ -75,7 +75,7 @@ func TestReports(t *testing.T) {
 				"model    test/model",
 				"window   1048576 tok (1M)",
 				"turn cap 200000 tok",
-				fmt.Sprintf("%-8s %d rounds", "rounds", DefaultRounds),
+				"rounds   off",
 				"dir      " + dir,
 				line("config", filepath.Join(dir, configName), "present"),
 				line("prompt", filepath.Join(dir, "system.md"), "absent"),

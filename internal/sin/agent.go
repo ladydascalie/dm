@@ -35,6 +35,59 @@ type Agent struct {
 	rounds  int
 	git     Git
 	resumed bool
+	// q is what the key path adds to while the turn runs: steers read after a
+	// tool batch, follow-ups read when the model asks for no tools.
+	q queue
+	// gates counts the gates this turn has asked. A gate is not a tool call, so
+	// it has no id of its own; the counter is what makes two gates in one turn
+	// distinct without pretending either is a tool call.
+	gates int
+}
+
+// Steer queues a line for the turn in flight. The loop appends it as a user
+// message after the last tool result of a batch and before the next model call,
+// so the model reads it with the results it just produced. A turn that is not
+// running keeps it for the next drain, and a caller may add from the key path
+// while the turn goroutine reads.
+func (a *Agent) Steer(input string) { a.q.add(queueSteer, input) }
+
+// FollowUp queues the operator's next line. The loop reads it when the model
+// asks for no tools, so the turn runs one more model call instead of returning.
+// A follow-up that arrives while steered work is still flowing waits for that
+// work to finish, so nothing is delivered out of order.
+func (a *Agent) FollowUp(input string) { a.q.add(queueFollowUp, input) }
+
+// QueuedLine is one line waiting in the queue, and the door it came through:
+// "steer" or "follow-up". A view paints these, so the operator sees what the
+// turn has not read yet.
+type QueuedLine struct {
+	Kind  string
+	Input string
+}
+
+// Queued is every line still waiting, in arrival order, without taking any. A
+// view reads it to paint the queue; the turn keeps the lines, so a paint can
+// never steal one.
+func (a *Agent) Queued() []QueuedLine {
+	items := a.q.pending()
+	out := make([]QueuedLine, 0, len(items))
+	for _, it := range items {
+		out = append(out, QueuedLine{Kind: it.kind, Input: it.input})
+	}
+	return out
+}
+
+// Take empties the queue and hands back everything it held, in arrival order.
+// It is the operator's door: a view that restores the queued lines to the field
+// must take them here, because a line left in the queue would also be delivered
+// by the turn, and the operator would read their own words twice.
+func (a *Agent) Take() []QueuedLine {
+	items := a.q.take()
+	out := make([]QueuedLine, 0, len(items))
+	for _, it := range items {
+		out = append(out, QueuedLine{Kind: it.kind, Input: it.input})
+	}
+	return out
 }
 
 // Tool is one registered tool: its name, whether it is a builtin or the
@@ -49,6 +102,9 @@ type Tool struct {
 // tool result, or the gate asking whether to carry on.
 type Turn struct {
 	Kind string // "user", "tool", "result" or "gate"
+	// Name is which door a user line came through: "steer" or "follow-up" for
+	// a line the queue delivered, and empty for the turn's opening line. The
+	// view reads it to tell a mid-turn line from the one that started the turn.
 	Name string
 	Text string
 }
@@ -232,16 +288,23 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 	}
 	a.hooks.Status(StateWorking, firstLine(input))
 
+	// The gate counter is the turn's: a fresh turn asks its own gates from one,
+	// so an id reads as the turn's second boundary rather than as the lane's
+	// sixty-first.
+	a.gates = 0
+
 	// Every usage record this turn writes counts against the cap, the fold
 	// included: the sum is measured, never estimated.
 	start := len(a.log.Transcript())
 
 	// The allowance is a block, and a Continue extends it by the same block, so
 	// the operator's answer is about how much longer, never a fraction of it.
+	//
+	// Zero is no cap, and that is the default: nothing here invents a number.
+	// A cap the operator never set would be a question they never asked for,
+	// and it would stop a turn that is doing exactly what it was told. The
+	// token cap is the other bound, and it is off unless set too.
 	allowance := a.rounds
-	if allowance < 1 {
-		allowance = DefaultRounds
-	}
 	limit := a.limit
 	round := 0
 
@@ -255,6 +318,7 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 			if err != nil {
 				// The ask answered but its own record failed to write, so no
 				// gate record carries this failure.
+				a.reportHeld()
 				return a.fail("gate", err)
 			}
 			if end != gateCarry {
@@ -273,8 +337,9 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 			// A refusal on size is the operator's decision, not the harness's:
 			// the turn fails naming the two ways forward, and nothing rewrites
 			// the conversation behind their back.
+			a.reportHeld()
 			if overflow(err) {
-				return a.fail("provider", fmt.Errorf("%w: the conversation is over the model's window, so /fold it or start a new session", err))
+				err = fmt.Errorf("%w: the conversation is over the model's window, so /fold it or start a new session", err)
 			}
 			return a.fail("provider", err)
 		}
@@ -291,6 +356,20 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 
 		if len(answer.ToolCalls) == 0 {
+			// The turn is about to end, so this is where a follow-up belongs:
+			// the model asked for no tools, and the operator's next line turns
+			// that answer into one more call instead of a return.
+			n, err := a.deliver(queueFollowUp)
+			if err != nil {
+				return a.fail("turn", err)
+			}
+			if n > 0 {
+				continue
+			}
+			// A steer that arrived after the last batch had no moment to land
+			// in. It stays queued for the next drain, and the report says so
+			// rather than letting the line vanish.
+			a.reportHeld()
 			a.hooks.Status(StateIdle, "")
 			return nil
 		}
@@ -309,8 +388,18 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 			a.report(Turn{Kind: "result", Name: call.Function.Name, Text: result})
 		}
 
+		// A steer lands after the batch's last result and before the next call,
+		// so the model reads it beside the results it just produced.
+		if _, err := a.deliver(queueSteer); err != nil {
+			return a.fail("turn", err)
+		}
+
 		round++
-		if round < allowance {
+		// No allowance is no round gate: the turn runs until the model stops
+		// asking for tools or the operator aborts it. esc is what bounds it,
+		// and the turn is still one goroutine, so an unlimited turn is still
+		// interruptible.
+		if allowance < 1 || round < allowance {
 			continue
 		}
 		// The boundary: the allowance is spent and the model still wants tools.
@@ -319,6 +408,7 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		end, err := a.askGate(ctx, roundQuestion(round, allowance, bill),
 			gateBoundary(fmt.Sprintf("%d rounds", round), round, allowance, bill))
 		if err != nil {
+			a.reportHeld()
 			return a.fail("gate", err)
 		}
 		if end != gateCarry {
@@ -326,6 +416,62 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 		allowance += allowance
 	}
+}
+
+// deliver appends every queued line of one kind to the log, oldest first, and
+// tells the view. Each line takes the same path the opening line takes, so a
+// steer shows in the transcript and the model reads it on the next call. The
+// count is how the loop knows a follow-up turned a finished answer into one
+// more call; an empty queue appends nothing, reports nothing and counts zero.
+func (a *Agent) deliver(kind string) (int, error) {
+	items := a.q.drain(kind)
+	for _, it := range items {
+		if err := a.log.appendInput(Message{Role: "user", Content: it.input}, ""); err != nil {
+			return 0, err
+		}
+		// The log first: the view renders from it, so the line must be there
+		// before the step tells it to redraw.
+		a.report(Turn{Kind: "user", Name: kind})
+	}
+	return len(items), nil
+}
+
+// reportHeld says what a cut-short turn left queued, so a line the operator sent
+// is never dropped in silence. The lines stay queued for the next turn; only the
+// report is new, and an empty queue reports nothing.
+func (a *Agent) reportHeld() {
+	left := a.q.pending()
+	if len(left) == 0 {
+		return
+	}
+	lines := make([]string, 0, len(left))
+	for _, it := range left {
+		lines = append(lines, it.kind+": "+firstLine(it.input))
+	}
+	a.report(Turn{
+		Kind: "result",
+		Name: "queue",
+		Text: fmt.Sprintf("%d left queued: %s", len(left), strings.Join(lines, "; ")),
+	})
+}
+
+// gateCallID names the gate a turn is asking. A gate is not a tool call, so it
+// has no call id to report, and dm's ask store refuses an empty --tool-call.
+// The counter is what keeps two gates in one turn apart: without it the second
+// boundary of a turn would reuse the first one's name.
+//
+// The id is minted here, in the loop, and not in the host's asker. The loop is
+// the only place that knows a turn is running and which boundary this is; an
+// asker that invented a name would have no per-turn state to make it unique,
+// and two gates of one turn would collide. Keeping the decision here also
+// leaves the asker a pipe, which is what lets a test stand a fake in for dm
+// without implementing a naming rule.
+//
+// The shape is dm's: printable, no space and no control character. "gate-" and
+// a decimal pass it at any plausible count.
+func (a *Agent) gateCallID() string {
+	a.gates++
+	return fmt.Sprintf("gate-%d", a.gates)
 }
 
 // gateEnd is how the loop left a boundary. Only gateCarry runs on.
@@ -424,6 +570,7 @@ func (a *Agent) askGate(ctx context.Context, q Question, b Boundary) (gateEnd, e
 	answer, err := a.asker.Ask(ctx, AskRequest{
 		Questions: []Question{q},
 		Timeout:   gateTimeout,
+		CallID:    a.gateCallID(),
 		Gate:      true,
 		Boundary:  b,
 	})
@@ -487,6 +634,9 @@ func (a *Agent) handoff(ctx context.Context) error {
 func (a *Agent) closeTurn(ctx context.Context, round int, end gateEnd, why string) error {
 	if err := a.handoff(ctx); err != nil {
 		a.report(Turn{Kind: "result", Name: "handoff", Text: err.Error()})
+		// The turn ends here with whatever is still queued, so say so before
+		// the failure: a queued line is never dropped in silence.
+		a.reportHeld()
 		a.hooks.Status(StateError, err.Error())
 		a.hooks.Post(StateError, err.Error(), a.log.ID())
 		return err
@@ -497,10 +647,14 @@ func (a *Agent) closeTurn(ctx context.Context, round int, end gateEnd, why strin
 		// the turn as unfinished from the fail record alone.
 		err := fmt.Errorf("turn truncated at round %d after %s: no asker, so the answer is a handoff, not a finished turn", round, why)
 		a.report(Turn{Kind: "result", Name: "gate", Text: err.Error()})
+		a.reportHeld()
 		a.hooks.Status(StateError, err.Error())
 		a.hooks.Post(StateError, err.Error(), a.log.ID())
 		return a.fail("turn", err)
 	}
+	// A hand off is a cut-short turn: whatever the operator queued is still
+	// waiting, and the notice says so rather than ending quietly.
+	a.reportHeld()
 	notice := fmt.Sprintf("turn closed at round %d", round)
 	a.report(Turn{Kind: "result", Name: "gate", Text: notice})
 	a.hooks.Status(StateDone, notice)

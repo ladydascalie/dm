@@ -75,7 +75,11 @@ func TestKeyDecode(t *testing.T) {
 		{"ctrl+j csi u", "\x1b[106;5u", "ctrl+j", 8, true},
 		// A code this vocabulary has no name for is consumed whole.
 		{"unknown code csi u", "\x1b[57441u", "", 8, true},
-		{"alt code csi u", "\x1b[106;3u", "", 8, true},
+		// The kitty form and the CSI modifier form share one naming rule, so
+		// alt names a key in both: 3u is alt, and 3A is the same mask on an
+		// arrow. Before that rule was shared this case was unnamed, which is
+		// the asymmetry the arrow fix removed.
+		{"alt code csi u", "\x1b[106;3u", "alt+j", 8, true},
 
 		// KeySequences: ctrl+a to ctrl+z are the control bytes 0x01 to 0x1a.
 		{"ctrl+a", "\x01", "ctrl+a", 1, true},

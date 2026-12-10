@@ -279,8 +279,8 @@ func TestLoadConfigRounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Rounds != DefaultRounds {
-		t.Fatalf("Rounds = %d, want the default %d", cfg.Rounds, DefaultRounds)
+	if cfg.Rounds != 0 {
+		t.Fatalf("Rounds = %d, want no cap by default", cfg.Rounds)
 	}
 
 	seamHome(t, "rounds 3\n")

@@ -30,8 +30,9 @@ type Options struct {
 	// Resume starts with the session picker open, so a run chooses which of
 	// this workspace's sessions to continue instead of always taking main.
 	Resume bool
-	// Rounds is this run's turn allowance: how many rounds the gate lets the
-	// turn run before it asks. Zero leaves the config to decide.
+	// Rounds is this run's turn cap: how many rounds the gate lets the turn
+	// run before it asks. Zero leaves the config to decide, and the config's
+	// own zero is no cap, so an unflagged run runs until the model stops.
 	Rounds   int
 	Interval time.Duration
 	Out      io.Writer
@@ -284,9 +285,15 @@ func openFor(cfg sin.Config, sessions string, o Options, id string, w agentWirin
 	}
 	reportSession(o, w, log)
 	runner := newRunner(cfg, log)
-	a := openAgent(cfg, log, o, w, runner)
+	// One status channel per session, built here and passed to both the loop
+	// and the view. The loop writes its own progress to it; the view writes the
+	// one startup idle report, because that report has to exist before any
+	// loop's turn runs and only the view knows when the first frame is painted.
+	// One value, one owner, two writers, and no second pair.
+	hooks := newHooks(o.Out, w.mu)
+	a := openAgent(cfg, log, o, w, runner, hooks)
 	beginResume(o.ErrOut, a, cfg.Workspace)
-	return opened{log: log, agent: a, release: releaseFunc(runner)}, nil
+	return opened{log: log, agent: a, release: releaseFunc(runner), hooks: hooks}, nil
 }
 
 // releaser is the runner that ends the pane its session ran commands in. A
@@ -325,11 +332,16 @@ func sessionSequence(path, id string) string {
 
 // openAgent builds one session's loop: sin's prompts and tools, dm's runner,
 // hooks and asker, and the stream buffer the view drains.
-func openAgent(cfg sin.Config, log *sin.Session, o Options, w agentWiring, runner sin.Runner) *sin.Agent {
+func openAgent(cfg sin.Config, log *sin.Session, o Options, w agentWiring, runner sin.Runner, hooks sin.Hooks) *sin.Agent {
 	prompts := sin.LoadPrompts(sin.DefaultPromptPaths(cfg))
 	opt := agentOptions(cfg, o, &prompts)
+	// Main's ownership: the runner arrives already built by openFor, so the
+	// session's shelf pane is released when the session ends. The hooks are
+	// main's too: openFor builds one per open, because a loop's status channel
+	// dies with the loop. They are passed in rather than built here so the same
+	// value reaches the view, which needs it for its startup report.
 	opt.Runner = runner
-	opt.Hooks = newHooks(o.Out, w.mu)
+	opt.Hooks = hooks
 	a := sin.NewAgent(cfg, log, opt)
 	a.Stream = w.buf.pushText
 	a.Think = w.buf.pushThink
@@ -401,8 +413,29 @@ func (l *live) Tick() []tui.Cmd {
 // Apply takes the loop's answer to a turn.
 func (l *live) Apply(msg any) { l.m.apply(msg) }
 
+// Paint draws one frame and, on the first one, reports sin idle.
+//
+// The report is the readiness sign a launching harness polls for. It has to be
+// here and nowhere earlier: until OpenTerminal made stdin raw, a CR the harness
+// typed became an LF under the line discipline, sin read that as ctrl+j, and
+// the brief landed in the field as a newline instead of being sent. Raw mode
+// happens inside tui.Run, and the first frame is this call, so the earliest
+// honest moment is after this write.
+//
+// The order inside the call is the point: the frame goes out first, so a report
+// that arrives means a frame the operator can see is already on screen. A
+// report before the paint would let a harness type into a terminal that is raw
+// but still blank, which is a different race, not a fix.
 func (l *live) Paint(w io.Writer) error {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.m.paint(w)
+	err := l.m.paint(w)
+	l.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	// After the lock, not inside it. The status channel is guarded by this same
+	// mutex, so a report taken under it would wait on itself and the loop would
+	// never paint another frame.
+	l.m.announceReady()
+	return nil
 }

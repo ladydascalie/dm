@@ -12,7 +12,7 @@ var observeCommands = []cliCommand{
 			{"s", "name", "session name; without it the run starts a fresh log"},
 			{"once", "", "print one frame and exit"},
 			{"resume", "", "choose one of this workspace's logs before the frame, instead of starting one"},
-			{"rounds", "N", "rounds this turn runs before the gate asks whether to continue"},
+			{"rounds", "N", "cap this turn at N rounds, so the gate asks whether to continue; off by default"},
 			{"p", "text", "send one turn, stream the answer to stdout and exit"},
 			{"prompt", "", "print the preamble, the context, the skills, the system prompt and the fold prompt"},
 			{"stats", "", "print the timetable of -s, or of the log this workspace wrote last"},
