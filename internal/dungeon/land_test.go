@@ -34,6 +34,7 @@ func commitIn(t *testing.T, dir, file, content, msg string) {
 const twoWorkerPlan = `encounter: enc
 repo: %REPO%
 base: main
+harness: pi
 concurrency: 2
 minions:
   - {id: w1, role: worker, worktree: w1}
@@ -216,6 +217,7 @@ func mergeLines(t *testing.T, log string) []string {
 const oneWorkerTwoUnits = `encounter: enc
 repo: %REPO%
 base: main
+harness: pi
 minions:
   - {id: w1, role: worker, worktree: w1}
 units:
@@ -269,6 +271,7 @@ func TestLandMergesOneBranchOncePerMinion(t *testing.T) {
 const orderPlan = `encounter: enc
 repo: %REPO%
 base: main
+harness: pi
 minions:
   - {id: w1, role: worker, worktree: w1}
   - {id: w2, role: worker, worktree: w2}
@@ -455,7 +458,7 @@ func TestAnInterruptedLandSaysSoAndExitsNotZero(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := "encounter: enc\nrepo: " + repo + "\nbase: main\nminions:\n  - {id: w1, role: worker, worktree: w1}\nunits:\n" +
+	p := "encounter: enc\nrepo: " + repo + "\nbase: main\nharness: pi\nminions:\n  - {id: w1, role: worker, worktree: w1}\nunits:\n" +
 		"  - id: A\n    minion: w1\n    paths: [a.txt]\n    goal: First change.\n    accept: " + gate + "\n"
 	planPath, statePath, root := encounter(t, repo, p)
 	t.Chdir(root)
@@ -540,6 +543,7 @@ func TestLandRefusesBranchWithoutAll(t *testing.T) {
 const unprovedPlan = `encounter: enc
 repo: %REPO%
 base: main
+harness: pi
 minions:
   - {id: w1, role: worker, worktree: w1}
   - {id: w2, role: worker, worktree: w2}
@@ -712,6 +716,7 @@ func TestLandRefusesAUnitNothingProved(t *testing.T) {
 		src := `encounter: enc
 repo: %REPO%
 base: main
+harness: pi
 minions:
   - {id: w1, role: worker, worktree: w1}
   - {id: r1, role: reviewer, of: w1}

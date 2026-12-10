@@ -343,6 +343,7 @@ func TestReviewerPaneUsesThePairedWorktree(t *testing.T) {
 			p := `encounter: enc
 repo: ` + repo + `
 base: main
+harness: pi
 minions:
 ` + tc.minions + `
 units:
