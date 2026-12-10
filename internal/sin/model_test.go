@@ -342,3 +342,45 @@ func TestTurnMeterWithoutAnOperatorLine(t *testing.T) {
 		t.Fatalf("no usage rendered %q", got)
 	}
 }
+
+func TestContextWindow(t *testing.T) {
+	models := testModels()
+	tests := []struct {
+		name string
+		id   string
+		want int
+	}{
+		{"a model the catalog names", "openai/gpt-4o", 128000},
+		{"a model it does not name", "someone/else", 0},
+		{"an empty id", "", 0},
+	}
+	for _, tt := range tests {
+		if got := ContextWindow(models, tt.id); got != tt.want {
+			t.Fatalf("%s: ContextWindow(%q) = %d, want %d", tt.name, tt.id, got, tt.want)
+		}
+	}
+	if got := ContextWindow(nil, "openai/gpt-4o"); got != 0 {
+		t.Fatalf("an empty catalog named a window: %d", got)
+	}
+}
+
+// TestFoldBudget pins the derivation: three quarters of the window, so the
+// answer and the turns after it keep the rest. A window nothing names falls
+// back to the flat default rather than to a guess.
+func TestFoldBudget(t *testing.T) {
+	tests := []struct {
+		name   string
+		window int
+		want   int
+	}{
+		{"the default model's million", 1048576, 786432},
+		{"a small window", 131072, 98304},
+		{"a window the catalog never gave", 0, DefaultBudget},
+		{"a negative window", -1, DefaultBudget},
+	}
+	for _, tt := range tests {
+		if got := FoldBudget(tt.window); got != tt.want {
+			t.Fatalf("%s: FoldBudget(%d) = %d, want %d", tt.name, tt.window, got, tt.want)
+		}
+	}
+}

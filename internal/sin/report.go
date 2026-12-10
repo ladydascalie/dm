@@ -17,7 +17,7 @@ import (
 // "present" never hides where the value came from.
 func ReportConfig(w io.Writer, cfg Config) {
 	fmt.Fprintf(w, "model    %s\n", cfg.Model)
-	fmt.Fprintf(w, "budget   %d tok\n", cfg.Budget)
+	budgetRow(w, cfg)
 	// The cap is off unless the file or the environment sets one, so the
 	// ordinary row says off.
 	if cfg.TurnLimit > 0 {
@@ -48,6 +48,9 @@ func ReportConfig(w io.Writer, cfg Config) {
 	// every build and have no path of their own to stat.
 	carried(w, "embedded", "prompts/system.md")
 	carried(w, "fold", "prompts/fold.md")
+	// The catalog is where a window comes from, so a budget that reads default
+	// is explained by the row beneath it being absent.
+	presence(w, "catalog", ModelsCachePath())
 	presence(w, "key", filepath.Join(cfg.Dir, "key"))
 	if cfg.KeyFrom != "" {
 		fmt.Fprintf(w, "%-8s %s\n", "key from", cfg.KeyFrom)
@@ -64,6 +67,24 @@ func ReportConfig(w io.Writer, cfg Config) {
 	// directory under it.
 	if root := ScratchRoot(cfg.State); root != "" {
 		presence(w, "scratch", root)
+	}
+}
+
+// budgetRow names the fold threshold and what set it. A number alone does not
+// say whether the operator chose it or the model's window did, and the two fold
+// at very different sizes.
+func budgetRow(w io.Writer, cfg Config) {
+	switch {
+	case cfg.Budget == 0:
+		fmt.Fprintf(w, "budget   off\n")
+	case cfg.BudgetFrom == "window":
+		fmt.Fprintf(w, "budget   %d tok (3/4 of the %s window)\n", cfg.Budget, ContextSize(cfg.Window))
+	case cfg.BudgetFrom == "config":
+		fmt.Fprintf(w, "budget   %d tok (config.kdl)\n", cfg.Budget)
+	case cfg.BudgetFrom == "env":
+		fmt.Fprintf(w, "budget   %d tok (SIN_BUDGET)\n", cfg.Budget)
+	default:
+		fmt.Fprintf(w, "budget   %d tok (default: the catalog names no window)\n", cfg.Budget)
 	}
 }
 

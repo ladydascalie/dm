@@ -17,6 +17,10 @@ func seamHome(t *testing.T, file string) {
 	cfgHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfgHome)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	// The catalog cache is a seam of its own: a test that leaves it unset reads
+	// the operator's real catalog, and the fold threshold would then depend on
+	// the machine.
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("SIN_RUNTIME", "")
 	t.Setenv("SIN_TURN_LIMIT", "")
 	t.Setenv("SIN_BUDGET", "")
@@ -136,5 +140,82 @@ func TestLoadConfigSeamUnknownRuntimeRefuses(t *testing.T) {
 	_, err = LoadConfig()
 	if err == nil || !strings.Contains(err.Error(), "python3, python, lua, node, deno, auto") {
 		t.Fatalf("err = %v, want the accepted set named", err)
+	}
+}
+
+// seamCatalog seeds the catalog cache the fold threshold reads its window from.
+// It runs after seamHome, which is what points the cache at a temp directory.
+func seamCatalog(t *testing.T, models ...ModelEntry) {
+	t.Helper()
+	if err := writeModels(ModelsCachePath(), models); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestLoadConfigSeamFoldBudget proves the fold threshold's seam: the operator's
+// number wins when one is given, and the model's own window otherwise.
+func TestLoadConfigSeamFoldBudget(t *testing.T) {
+	seamHome(t, "")
+
+	// A catalog that names no window leaves the flat default standing, and the
+	// threshold says so rather than pretending to a window.
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Budget != DefaultBudget || cfg.BudgetFrom != "default" || cfg.Window != 0 {
+		t.Fatalf("Budget, from, Window = %d, %q, %d, want the default and no window", cfg.Budget, cfg.BudgetFrom, cfg.Window)
+	}
+
+	// A catalog that names the window gives three quarters of it.
+	seamCatalog(t, ModelEntry{ID: DefaultModel, ContextLength: 1048576})
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Window != 1048576 || cfg.Budget != 786432 || cfg.BudgetFrom != "window" {
+		t.Fatalf("Budget, from, Window = %d, %q, %d, want 786432 from the window", cfg.Budget, cfg.BudgetFrom, cfg.Window)
+	}
+
+	// A model the catalog does not name is a window nobody knows: the flat
+	// default, not another model's window.
+	seamHome(t, "model \"someone/else\"\n")
+	seamCatalog(t, ModelEntry{ID: DefaultModel, ContextLength: 1048576})
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Budget != DefaultBudget || cfg.BudgetFrom != "default" {
+		t.Fatalf("Budget, from = %d, %q, want the default for an unknown model", cfg.Budget, cfg.BudgetFrom)
+	}
+
+	// The file's number wins over the window, and SIN_BUDGET wins over both.
+	seamHome(t, "budget 800000\n")
+	seamCatalog(t, ModelEntry{ID: DefaultModel, ContextLength: 1048576})
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Budget != 800000 || cfg.BudgetFrom != "config" {
+		t.Fatalf("Budget, from = %d, %q, want the file's 800000", cfg.Budget, cfg.BudgetFrom)
+	}
+	t.Setenv("SIN_BUDGET", "120000")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Budget != 120000 || cfg.BudgetFrom != "env" {
+		t.Fatalf("Budget, from = %d, %q, want the environment's 120000", cfg.Budget, cfg.BudgetFrom)
+	}
+
+	// Zero is off, not a window: the setting says so and the report repeats it.
+	seamHome(t, "budget 0\n")
+	seamCatalog(t, ModelEntry{ID: DefaultModel, ContextLength: 1048576})
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Budget != 0 || cfg.BudgetFrom != "config" {
+		t.Fatalf("Budget, from = %d, %q, want off by the file", cfg.Budget, cfg.BudgetFrom)
 	}
 }

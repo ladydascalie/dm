@@ -143,6 +143,40 @@ func getModels(ctx context.Context, hc *http.Client, url, key string) ([]ModelEn
 	return body.Data, nil
 }
 
+// ContextWindow is the window the catalog names for one model, or zero when
+// it names none. A model a provider no longer lists reads as zero, which is
+// the flat default rather than a guess.
+func ContextWindow(models []ModelEntry, id string) int {
+	for _, m := range models {
+		if m.ID == id {
+			return m.ContextLength
+		}
+	}
+	return 0
+}
+
+// FoldBudget is the fold threshold for a conversation of this window: three
+// quarters of it, so the answer and the turns after it keep the rest. A window
+// nothing names falls back to DefaultBudget, which is a guess the operator's
+// own budget setting is there to overrule.
+func FoldBudget(window int) int {
+	if window <= 0 {
+		return DefaultBudget
+	}
+	return window - window/4
+}
+
+// catalogWindow is the window the cached catalog names for a model, or zero.
+// It reads the cache and never the network: a session's start must not wait on
+// a request, and a window a week old is still the right window.
+func catalogWindow(model string) int {
+	models, err := readModels(ModelsCachePath())
+	if err != nil {
+		return 0
+	}
+	return ContextWindow(models, model)
+}
+
 // ContextSize is a context window short enough for a picker row and a status
 // line: 200k, 1M.
 func ContextSize(n int) string {

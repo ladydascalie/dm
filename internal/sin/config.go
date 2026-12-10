@@ -27,6 +27,11 @@ const DefaultModel = "deepseek/deepseek-v4.1-flash-1017"
 // that is the floor.
 const DefaultRounds = 96
 
+// DefaultBudget is the fold threshold for a model whose window the catalog
+// cannot name. It is a fallback, not a policy: a session that knows the window
+// folds at three quarters of it.
+const DefaultBudget = 32000
+
 // Config is everything the core needs. Nothing here is a plugin point.
 type Config struct {
 	Model     string
@@ -37,8 +42,17 @@ type Config struct {
 	State   string
 	KeyFrom string
 	// Budget is the prompt size at which the harness folds the older part of
-	// the conversation into a summary. Zero disables compaction.
+	// the conversation into a summary. The file or SIN_BUDGET may name it; a
+	// session with neither takes three quarters of the model's window. Zero
+	// disables compaction.
 	Budget int
+	// BudgetFrom names what set the threshold: "config", "env", "window" or
+	// "default". The report prints it, because a number alone does not say
+	// whether the operator set it or the model's window did.
+	BudgetFrom string
+	// Window is the context window the catalog names for the model, or zero
+	// when it names none. The threshold derives from it.
+	Window int
 	// TurnLimit is the tokens one turn may spend. Zero is the default and
 	// means no cap: the round allowance already bounds a turn, and a cap
 	// derived from rounds times budget was a second way to say the same thing
@@ -163,7 +177,7 @@ func LoadConfig() (Config, error) {
 		Model:   os.Getenv("SIN_MODEL"),
 		Dir:     dir,
 		State:   filepath.Join(stateHome(), "sin"),
-		Budget:  32000,
+		Budget:  DefaultBudget,
 		Rounds:  DefaultRounds,
 		Runtime: RuntimeAuto,
 	}
@@ -187,11 +201,6 @@ func LoadConfig() (Config, error) {
 
 	if c.Model == "" {
 		c.Model = DefaultModel
-	}
-	if v := os.Getenv("SIN_BUDGET"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			c.Budget = n
-		}
 	}
 	if v := os.Getenv("SIN_TURN_LIMIT"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
@@ -224,6 +233,27 @@ func LoadConfig() (Config, error) {
 		return c, err
 	}
 	c.Workspace = wd
+
+	// The fold threshold resolves last, because the window it may derive from
+	// is the one the final model names. The operator's number wins over the
+	// window, and SIN_BUDGET's over the file's. Nothing said means three
+	// quarters of the window, and the flat default only when the catalog names
+	// no window at all.
+	c.Window = catalogWindow(c.Model)
+	if v := os.Getenv("SIN_BUDGET"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			c.Budget, c.BudgetFrom = n, "env"
+		}
+	}
+	if c.BudgetFrom == "" && fs.Budget != nil {
+		c.Budget, c.BudgetFrom = *fs.Budget, "config"
+	}
+	if c.BudgetFrom == "" {
+		c.Budget, c.BudgetFrom = FoldBudget(c.Window), "window"
+		if c.Window == 0 {
+			c.BudgetFrom = "default"
+		}
+	}
 
 	key, from, err := apiKey(dir)
 	if err != nil {
