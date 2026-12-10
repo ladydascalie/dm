@@ -46,6 +46,59 @@ binary, so provision stays pi and claude, and a mount exists only for a harness
 that is not dm. A dm update moves sin's skills with the binary, and sin needs no
 install, no link and no provision run.
 
+## Lane launch
+
+A lane starts with an argv a table builds, not with a line dungeon hardcodes.
+`Harness` (`internal/fleet/harness.go#Harness`) holds one row per harness: the
+name a plan writes, the binary, the argv builder and whether its program reports
+a status. `HarnessFor` resolves the name and refuses a name outside the table or
+a row with no argv builder, before `StartAgent` names or types into a pane
+(`internal/fleet/client.go#Client.StartAgent`). `spawnRun.one` passes the
+harness name, the minion's role and tools, and its session directory into
+`fleet.Launch` (`internal/dispatch/spawn.go#spawnRun.one`).
+
+`runHarness` picks the harness a run uses, in three steps
+(`internal/dispatch/detect.go#runHarness`). An explicit `harness` node wins. If
+the plan names none, `detectHarness` reads the `DM_HARNESS` marker a harness
+exports on its commands, then walks the process tree for the nearest harness
+ancestor (`internal/dispatch/detect.go#detectHarness`). If neither names one, the
+run uses pi. A marker value that is not `pi` or `sin` falls through to the walk
+(`internal/dispatch/detect.go#markerHarness`).
+
+pi keeps the bytes it always ran: `exec env <assignments> pi --no-skills
+--no-mcp --tools <list> --session-dir <dir>`. sin runs `dm sin -s
+<encounter>-<minion>`, so two encounters that share a workspace keep separate
+logs. The line names the session and opens it, so the brief lands in the agent.
+It never carries `--resume`: that flag is sin's startup picker, which empties
+the session id and lists sessions, so `-s` is discarded and the brief goes into
+a fuzzy filter while the unit hangs with no error
+(`internal/fleet/harness.go#sinArgv`, pinned by
+`TestSinLaunchLineOpensTheSessionNotThePicker`).
+
+The ready poll reads OSC 7501, and a harness whose program never reports one
+cannot answer it. sin reports only around a turn
+(`internal/sin/agent.go#Agent.TurnTyped`), not at startup. So a quiet harness
+settles when its line lands, and a harness that reports keeps the 30s wait
+(`internal/fleet/harness.go#Harness.readyDeadline`).
+
+**The sin tool restriction is open.** dm sin has no allowlist flag: `--tools` is
+its report switch and refuses a value. A sin lane therefore carries the tools
+list unchanged in `DM_TOOLS`, and sin ignores it until sin gains the check. No
+sin path enforces the list today.
+
+A new harness touches five places:
+
+- the plan enum in `internal/plan/plan.go` (`HarnessPi`, `HarnessSin`).
+- the check map in `internal/plan/check.go` (`harnesses`), so a plan naming it
+  validates.
+- the marker and argv classification in `internal/dispatch/detect.go`
+  (`markerHarness`, `harnessOf`), so detection can name it.
+- its argv builder in the `internal/fleet/harness.go` table
+  (`internal/fleet/harness.go#Harness.argv`), beside its binary and its report
+  flag. `HarnessFor` refuses a row with no builder.
+- its provision adapter when it needs the kit installed. `Pi`
+  (`internal/provision/adapter_pi.go#Pi`) is the only adapter today.
+
 ## The extension point
 
 The installer is data plus link rules, and it names no harness:

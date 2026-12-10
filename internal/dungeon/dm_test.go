@@ -118,9 +118,11 @@ func TestDMStartAgentRecordsNameThenRuns(t *testing.T) {
 	_, log := fixedDM(t)
 	d := fleet.New()
 	launch := fleet.Launch{
-		Name: "w1", Pane: "p9abc",
-		Env:  []string{"DM_ENCOUNTER=enc", "DM_MINION=w1", "DM_UNIT=u1"},
-		Args: []string{"--no-mcp", "--session-dir", "/tmp/s"},
+		Name: "w1", Harness: "pi", Pane: "p9abc",
+		Env:        []string{"DM_ENCOUNTER=enc", "DM_MINION=w1", "DM_UNIT=u1"},
+		Role:       "scout",
+		Tools:      "read,bash",
+		SessionDir: "/tmp/s",
 	}
 	err := d.StartAgent(t.Context(), launch)
 	if err != nil {
@@ -132,7 +134,7 @@ func TestDMStartAgentRecordsNameThenRuns(t *testing.T) {
 	if nameAt < 0 || runAt < 0 || nameAt > runAt {
 		t.Fatalf("name must be recorded before the run: %s", line)
 	}
-	want := `exec env 'DM_ENCOUNTER=enc' 'DM_MINION=w1' 'DM_UNIT=u1' 'pi' '--no-mcp' '--session-dir' '/tmp/s'`
+	want := `exec env 'DM_ENCOUNTER=enc' 'DM_MINION=w1' 'DM_UNIT=u1' 'pi' '--no-skills' '--no-mcp' '--tools' 'read,bash' '--session-dir' '/tmp/s'`
 	if !strings.Contains(line, want) {
 		t.Fatalf("the lane environment must precede pi: %s", line)
 	}

@@ -223,6 +223,42 @@ func playLine(t *testing.T, ctx context.Context, root, line string) {
 	}
 }
 
+// TestExecMarksTheHarnessAndKeepsTheCapture proves the marked line still does
+// the job: the marker reaches the command and a child it starts, the output
+// still lands in the file, and the exit code still comes back.
+func TestExecMarksTheHarnessAndKeepsTheCapture(t *testing.T) {
+	var line string
+	r := &dmRunner{session: "s1", name: "sin-x", root: t.TempDir()}
+	r.cli = func(ctx context.Context, dir string, args ...string) (string, error) {
+		a := readAction(t, args)
+		switch a.Action {
+		case "split":
+			return `{"pane":"p1"}`, nil
+		case "read":
+			return "x", nil
+		case "write-to":
+			line = a.Msg
+			playLine(t, ctx, r.root, a.Msg)
+			return "", nil
+		}
+		return "", nil
+	}
+	out, code, err := r.Exec(context.Background(),
+		`printf 'child=%s' "$(sh -c 'printf %s "$DM_HARNESS"')"; exit 3`)
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if !strings.Contains(line, "exec env 'DM_HARNESS=sin' /bin/sh") {
+		t.Fatalf("the line does not mark or exec the harness: %s", line)
+	}
+	if !strings.Contains(line, "> ") || !strings.Contains(line, "printf '%s' $?") {
+		t.Fatalf("the line lost its redirect or its exit capture: %s", line)
+	}
+	if strings.TrimSpace(out) != "child=sin" || code != 3 {
+		t.Fatalf("Exec = %q, exit %d, want child=sin, exit 3", out, code)
+	}
+}
+
 // TestExecRetriesTheWriteOnce proves a refused write costs one retry, not the
 // command: the second write carries it and its output returns.
 func TestExecRetriesTheWriteOnce(t *testing.T) {
