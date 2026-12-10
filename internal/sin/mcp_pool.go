@@ -130,6 +130,10 @@ type MCPPool struct {
 	// nonce is the run's proof of identity. It is written before the accept
 	// loop starts, so a serving request only ever reads it.
 	nonce string
+	// mu guards lanes, and pages is the page id space one browser is shared by.
+	mu    sync.Mutex
+	lanes int
+	pages poolPages
 }
 
 // poolServer is one enabled server's held connection. It is dialed on first
@@ -141,6 +145,34 @@ type poolServer struct {
 	mu     sync.Mutex
 	client MCPClient
 	dials  int
+	// pages is true once the server's surface names a page list, so its calls
+	// and results carry the lane's page id space. pageMu serialises new_page,
+	// so two lanes cannot be credited with one new page. redials counts the dead
+	// clients dropped here, which is where a browser's pages go with it.
+	pages   bool
+	pageMu  sync.Mutex
+	redials int
+}
+
+// redialCount is how many dead clients this server has lost.
+func (s *poolServer) redialCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.redials
+}
+
+// markPages records that the server bears pages.
+func (s *poolServer) markPages() {
+	s.mu.Lock()
+	s.pages = true
+	s.mu.Unlock()
+}
+
+// pageBearing reports whether the server has a page surface.
+func (s *poolServer) pageBearing() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pages
 }
 
 // NewMCPPool builds one session's host from sin's MCP file. The file is read
@@ -164,6 +196,7 @@ func NewMCPPool(session string) (*MCPPool, error) {
 		held:     mcpSessionHeld,
 		poll:     mcpPoolLockPoll,
 		grace:    mcpPoolLockGrace,
+		pages:    newPoolPages(),
 	}
 	for _, s := range cfg.Servers {
 		if !s.Enabled {
@@ -331,6 +364,10 @@ func (p *MCPPool) watch(ctx context.Context, sigs <-chan os.Signal, halt func())
 // ends leaves every server held: that is the whole point of the pool.
 func (p *MCPPool) serveConn(ctx context.Context, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
+	// One lane per connection, kept for its life and released when it ends, so
+	// a later connection can never drive this one's pages.
+	lane := p.nextLane()
+	defer p.pages.release(lane)
 	// A stopped host is a closed connection, so a read never outlives the run.
 	done := make(chan struct{})
 	defer close(done)
@@ -350,7 +387,7 @@ func (p *MCPPool) serveConn(ctx context.Context, conn net.Conn) {
 		reply := mcpPoolReply{Error: "mcp pool: unreadable frame"}
 		var req mcpPoolRequest
 		if err := json.Unmarshal(line, &req); err == nil {
-			reply = p.answer(ctx, req)
+			reply = p.answer(ctx, lane, req)
 		} else {
 			reply.Error = "mcp pool: unreadable frame: " + err.Error()
 		}
@@ -360,8 +397,17 @@ func (p *MCPPool) serveConn(ctx context.Context, conn net.Conn) {
 	}
 }
 
-// answer runs one request against the server it names.
-func (p *MCPPool) answer(ctx context.Context, req mcpPoolRequest) mcpPoolReply {
+// nextLane issues one id per socket connection, so each pane's pages are its own
+// for the connection's life.
+func (p *MCPPool) nextLane() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lanes++
+	return p.lanes
+}
+
+// answer runs one request against the server it names, on the lane's behalf.
+func (p *MCPPool) answer(ctx context.Context, lane int, req mcpPoolRequest) mcpPoolReply {
 	if req.Nonce != p.nonce {
 		return mcpPoolReply{Error: "mcp pool: wrong nonce"}
 	}
@@ -369,7 +415,7 @@ func (p *MCPPool) answer(ctx context.Context, req mcpPoolRequest) mcpPoolReply {
 	if err != nil {
 		return mcpPoolReply{Error: err.Error()}
 	}
-	client, err := s.open(ctx, p.dial)
+	client, err := p.openServer(ctx, s)
 	if err != nil {
 		return mcpPoolReply{Error: err.Error()}
 	}
@@ -379,6 +425,11 @@ func (p *MCPPool) answer(ctx context.Context, req mcpPoolRequest) mcpPoolReply {
 		if err != nil {
 			p.failed(s, client)
 			return mcpPoolReply{Error: err.Error()}
+		}
+		// The listing is what makes a server page-bearing, so the partition
+		// starts before the first call and a server without pages never meets it.
+		if pageSurface(tools) {
+			s.markPages()
 		}
 		out := mcpPoolTools{Tools: make([]mcpPoolTool, 0, len(tools))}
 		for _, t := range tools {
@@ -399,7 +450,7 @@ func (p *MCPPool) answer(ctx context.Context, req mcpPoolRequest) mcpPoolReply {
 		if params.Name == "" {
 			return mcpPoolReply{Error: "mcp pool: tools/call wants a tool name"}
 		}
-		res, err := client.CallTool(ctx, params.Name, params.Arguments)
+		res, err := p.callTool(ctx, s, client, lane, params.Name, params.Arguments)
 		if err != nil {
 			p.failed(s, client)
 			return mcpPoolReply{Error: err.Error()}
@@ -413,12 +464,26 @@ func (p *MCPPool) answer(ctx context.Context, req mcpPoolRequest) mcpPoolReply {
 	return mcpPoolReply{Error: fmt.Sprintf("mcp pool: method %q is not served", req.Method)}
 }
 
+// openServer returns the client one request answers with. A server that had to
+// be dialed again has lost every page it held, because a fresh browser numbers
+// its pages from the start, so the id space forgets them before a lane can name
+// a stale one.
+func (p *MCPPool) openServer(ctx context.Context, s *poolServer) (MCPClient, error) {
+	before := s.redialCount()
+	client, err := s.open(ctx, p.dial)
+	if s.redialCount() != before {
+		p.pages.releaseServer(s.def.Name)
+	}
+	return client, err
+}
+
 // failed drops a client whose transport died, so the next request dials a new
 // one. A call that failed while its connection lives keeps the connection: a
 // tool's own timeout must not cost a working server.
 func (p *MCPPool) failed(s *poolServer, client MCPClient) {
 	if mcpClientDead(client) {
 		s.forget(client)
+		p.pages.releaseServer(s.def.Name)
 	}
 }
 
@@ -458,6 +523,7 @@ func (s *poolServer) open(ctx context.Context, dial func(context.Context, MCPSer
 	if s.client != nil && mcpClientDead(s.client) {
 		_ = s.client.Close()
 		s.client = nil
+		s.redials++
 	}
 	if s.client != nil {
 		return s.client, nil

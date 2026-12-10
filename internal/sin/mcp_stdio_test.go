@@ -144,6 +144,9 @@ func mcpHelperMain() int {
 	in.Buffer(make([]byte, 64*1024), 1<<20)
 	out := bufio.NewWriter(os.Stdout)
 	initialized := false
+	// A browser starts with one page, so a lane that owns nothing must not see
+	// it in a filtered list.
+	pages := &mcpHelperPageState{next: 1, pages: []int64{1}}
 	for in.Scan() {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
@@ -192,6 +195,10 @@ func mcpHelperMain() int {
 				reply(out, req.ID, map[string]any{"tools": mcpHelperTools()})
 				continue
 			}
+			if mode == "pages" {
+				reply(out, req.ID, map[string]any{"tools": mcpHelperPageTools()})
+				continue
+			}
 			if params.Cursor == "" {
 				reply(out, req.ID, map[string]any{
 					"tools": []map[string]any{{
@@ -211,6 +218,12 @@ func mcpHelperMain() int {
 				}},
 			})
 		case "tools/call":
+			if mode == "pages" {
+				if code, done := mcpHelperPageCall(out, req.ID, req.Params, pages); done {
+					return code
+				}
+				continue
+			}
 			if code, done := mcpHelperCall(out, req.ID, req.Params, mode); done {
 				return code
 			}
@@ -290,6 +303,92 @@ func mcpHelperCall(out *bufio.Writer, id, raw json.RawMessage, mode string) (cod
 		return 3, true
 	}
 	return 0, false
+}
+
+// mcpHelperPageState is the fake browser's page model: the pages it holds and
+// the next id it will hand out. The real server never reuses an id, so neither
+// does this one.
+type mcpHelperPageState struct {
+	next  int64
+	pages []int64
+}
+
+// mcpHelperPageTools is the surface a page-bearing server lists: the two tools
+// that carry the page id space and one that drives a named page.
+func mcpHelperPageTools() []map[string]any {
+	pageProp := map[string]any{"type": "integer", "description": "Page id."}
+	return []map[string]any{
+		{"name": "list_pages", "description": "List the pages this browser holds.", "inputSchema": map[string]any{"type": "object"}},
+		{"name": "new_page", "description": "Open a new page.", "inputSchema": map[string]any{"type": "object"}},
+		{"name": "select_page", "description": "Select one page.", "inputSchema": map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"pageId": pageProp},
+			"required":   []string{"pageId"},
+		}},
+	}
+}
+
+// mcpHelperPageCall answers one page tool. The ids it prints are its own, so a
+// test can prove the host rewrites them into a lane's view.
+func mcpHelperPageCall(out *bufio.Writer, id, raw json.RawMessage, state *mcpHelperPageState) (code int, done bool) {
+	var params struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(raw, &params); err != nil {
+		fmt.Fprintln(os.Stderr, "page call params:", err)
+		return 1, true
+	}
+	switch params.Name {
+	case "list_pages":
+		var b strings.Builder
+		b.WriteString("## Pages\n")
+		for i, page := range state.pages {
+			selected := ""
+			if i == 0 {
+				selected = " [selected]"
+			}
+			fmt.Fprintf(&b, "%d: about:blank%s\n", page, selected)
+		}
+		reply(out, id, map[string]any{"content": []map[string]any{{"type": "text", "text": b.String()}}})
+	case "new_page":
+		state.next++
+		state.pages = append(state.pages, state.next)
+		reply(out, id, map[string]any{"content": []map[string]any{{
+			"type": "text",
+			"text": fmt.Sprintf("page %d created, title: about:blank", state.next),
+		}}})
+	case "select_page":
+		var args struct {
+			PageID int64 `json:"pageId"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			reply(out, id, map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": "bad pageId"}}})
+			break
+		}
+		if !state.has(args.PageID) {
+			reply(out, id, map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": fmt.Sprintf("no page %d", args.PageID)}}})
+			break
+		}
+		reply(out, id, map[string]any{"content": []map[string]any{{"type": "text", "text": fmt.Sprintf("page %d selected", args.PageID)}}})
+	default:
+		writeMessage(out, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"error":   map[string]any{"code": -32601, "message": "no such tool"},
+		})
+	}
+	return 0, false
+}
+
+// has reports whether the fake browser holds one page.
+func (s *mcpHelperPageState) has(id int64) bool {
+	for _, page := range s.pages {
+		if page == id {
+			return true
+		}
+	}
+	return false
 }
 
 // mcpHelperTools is the tool surface a registry build registers: a plain tool,
