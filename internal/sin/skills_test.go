@@ -109,6 +109,28 @@ func TestDiscoverSkillsFollowsLinksAndTheProject(t *testing.T) {
 	}
 }
 
+// TestHideListKeepsSkillsOutOfThePrompt proves the config's hide list is sin's
+// diet alone: the skill leaves the advertisement, and stays the model's to load
+// when the operator names it.
+func TestHideListKeepsSkillsOutOfThePrompt(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	userDir := filepath.Join(home, ".agents", "skills")
+	writeSkill(t, userDir, "htmx-guidance", "---\nname: htmx-guidance\ndescription: writes html\n---", "# html")
+	writeSkill(t, userDir, "mockery", "---\nname: mockery\ndescription: reviews mockups\n---", "# mockups")
+
+	p := LoadPrompts(PromptPaths{Root: root, Home: home, Hide: []string{"htmx-*"}})
+	if strings.Contains(p.System, "htmx-guidance") {
+		t.Fatalf("a hidden skill was advertised: %q", p.System)
+	}
+	if !strings.Contains(p.System, "`mockery`") {
+		t.Fatalf("an unlisted skill left the prompt: %q", p.System)
+	}
+	body, ok := loadSkill(p.SkillMap(), "htmx-guidance")
+	if !ok || !strings.Contains(body, "# html") {
+		t.Fatalf("an unlisted skill is a lazy load, not a loss: %q, %v", body, ok)
+	}
+}
+
 func TestSkillToolReturnsTheBody(t *testing.T) {
 	root := t.TempDir()
 	dir := writeSkill(t, root, "beta", "---\nname: beta\ndescription: does beta\n---", "# Beta\n\nRun the thing.")

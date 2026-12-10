@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // ReportConfig writes the resolved settings and every path sin reads, each
@@ -32,6 +33,11 @@ func ReportConfig(w io.Writer, cfg Config) {
 		rounds = DefaultRounds
 	}
 	fmt.Fprintf(w, "%-8s %d rounds\n", "rounds", rounds)
+	// The hide list is a setting, not a discovery result: it says which skills
+	// the prompt leaves out before discovery even runs.
+	if len(cfg.SkillsHide) > 0 {
+		fmt.Fprintf(w, "%-8s %s\n", "hide", strings.Join(cfg.SkillsHide, " "))
+	}
 	// The runtime sits beside the settings it changes. The resolver is the one
 	// the run tool calls, so this row cannot disagree with the door.
 	runtimeRow(w, cfg.Runtime)
@@ -107,12 +113,12 @@ func ReportPrompt(w io.Writer, p Prompts) {
 	fmt.Fprintf(w, "\n--- fold  prompts/fold.md  %d chars ---\n%s\n", len(p.Fold), p.Fold)
 }
 
-// advertised counts the skills the model is told about: a hidden skill is in
-// the set, but never in the advertisement.
+// advertised counts the skills the model is told about: a hidden or unlisted
+// skill is in the set, but never in the advertisement.
 func advertised(skills []Skill) int {
 	n := 0
 	for _, s := range skills {
-		if !s.Hidden {
+		if !s.Hidden && !s.Unlisted {
 			n++
 		}
 	}
@@ -124,8 +130,11 @@ func advertised(skills []Skill) int {
 func ReportSkills(w io.Writer, p Prompts) {
 	for _, s := range p.Skills {
 		state := "advertised"
-		if s.Hidden {
+		switch {
+		case s.Hidden:
 			state = "hidden"
+		case s.Unlisted:
+			state = "unlisted"
 		}
 		fmt.Fprintf(w, "%-11s %-22s %5d chars  %s\n", state, s.Name, len(s.Description), s.Path)
 	}

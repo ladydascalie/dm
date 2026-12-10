@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -41,6 +42,7 @@ budget 1500 // the fold size
 turn-limit "9000"
 rounds 6
 runtime "lua"
+skills-hide "htmx-*" "mockery"
 `
 	fs, err := parseSettings(src)
 	if err != nil {
@@ -60,6 +62,9 @@ runtime "lua"
 	}
 	if fs.Runtime != "lua" {
 		t.Fatalf("Runtime = %q", fs.Runtime)
+	}
+	if strings.Join(fs.SkillsHide, ",") != "htmx-*,mockery" {
+		t.Fatalf("SkillsHide = %v", fs.SkillsHide)
 	}
 }
 
@@ -93,6 +98,9 @@ func TestParseSettingsRefuses(t *testing.T) {
 		{"stringless model", "model deepseek/x\n", `line 1: model wants a string, got "deepseek/x"`},
 		{"stringless runtime", "runtime lua\n", `line 1: runtime wants a string, got "lua"`},
 		{"two values", "budget 1000 2000\n", "line 1: budget takes one value"},
+		{"stringless hide", "skills-hide 7\n", `line 1: skills-hide wants a string, got "7"`},
+		{"empty hide", "skills-hide\n", "line 1: skills-hide takes at least one value"},
+		{"bad hide pattern", "skills-hide \"[\"\n", `line 1: skills-hide "[" is not a pattern`},
 		{"no value", "budget\n", "line 1: budget takes one value"},
 		{"block", "budget {\n  }\n", "line 1: budget takes no block"},
 		{"unterminated string", "model \"open\n", "line 1: unterminated string"},
@@ -201,6 +209,23 @@ func TestLoadConfigKDLSettings(t *testing.T) {
 	}
 	if cfg.Runtime != "lua" {
 		t.Fatalf("Runtime = %q", cfg.Runtime)
+	}
+}
+
+// TestLoadConfigSkillsHide proves the hide list reaches the prompt paths, which
+// is the only reader that decides what the model is told about.
+func TestLoadConfigSkillsHide(t *testing.T) {
+	seamHome(t, "skills-hide \"htmx-*\" \"mockery\"\n")
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(cfg.SkillsHide, ",") != "htmx-*,mockery" {
+		t.Fatalf("SkillsHide = %v", cfg.SkillsHide)
+	}
+	if got := DefaultPromptPaths(cfg).Hide; strings.Join(got, ",") != "htmx-*,mockery" {
+		t.Fatalf("prompt hides = %v", got)
 	}
 }
 
@@ -314,7 +339,7 @@ func TestLoadConfigRefusesZeroRounds(t *testing.T) {
 	if ce.Path != path || ce.Line != 2 {
 		t.Fatalf("ConfigError = %+v, want %s line 2", ce, path)
 	}
-	if cfg != (Config{}) {
+	if !reflect.DeepEqual(cfg, Config{}) {
 		t.Fatalf("cfg = %+v, want the zero value", cfg)
 	}
 

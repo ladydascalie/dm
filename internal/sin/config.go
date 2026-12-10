@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -51,6 +52,12 @@ type Config struct {
 	// Runtime names the interpreter the run tool drives. "auto" probes the
 	// PATH at call time; any other value must resolve at call time.
 	Runtime string
+	// SkillsHide names the skills sin does not advertise: one shell-style
+	// pattern per entry, matched against the skill's name. The skill is still
+	// the model's to load by name, so it is a lazy load and not a loss. The
+	// file it lives in is untouched, so pi keeps advertising the skills this
+	// runtime does not pay for on every call.
+	SkillsHide []string
 }
 
 // configName is the settings file inside sin's config dir.
@@ -144,6 +151,8 @@ type fileSettings struct {
 	Runtime   string
 	// MCPConfig moves the MCP file a run reads.
 	MCPConfig string
+	// SkillsHide are the skills sin keeps out of the advertisement.
+	SkillsHide []string
 }
 
 // LoadConfig resolves the config: the file, then the environment, then the
@@ -174,6 +183,7 @@ func LoadConfig() (Config, error) {
 	if fs.Rounds != nil {
 		c.Rounds = *fs.Rounds
 	}
+	c.SkillsHide = fs.SkillsHide
 
 	if c.Model == "" {
 		c.Model = DefaultModel
@@ -247,7 +257,8 @@ func readSettings(dir string) (fileSettings, error) {
 }
 
 // parseSettings reads the KDL settings shape: one node per line, a kebab-case
-// name and one value. Comments and blank lines are the scanner's business. An
+// name and its values. Every node takes one value but skills-hide, which takes
+// as many as it lists. Comments and blank lines are the scanner's business. An
 // unknown node, a repeated node and an ill-typed value are refused with the
 // line.
 func parseSettings(src string) (fileSettings, error) {
@@ -268,7 +279,7 @@ func parseSettings(src string) (fileSettings, error) {
 			return fs, refusal(t.Line, "expected a node name, got %q", t.Value)
 		}
 		switch t.Value {
-		case "model", "budget", "turn-limit", "rounds", "runtime", "mcp-config":
+		case "model", "budget", "turn-limit", "rounds", "runtime", "mcp-config", "skills-hide":
 		default:
 			return fs, refusal(t.Line, "unknown node %q", t.Value)
 		}
@@ -287,6 +298,18 @@ func parseSettings(src string) (fileSettings, error) {
 				return fs, refusal(t.Line, "%s takes no block", t.Value)
 			}
 			vals = append(vals, v)
+		}
+		if t.Value == "skills-hide" {
+			// The one node with a list: each value is a name or a pattern.
+			if len(vals) == 0 {
+				return fs, refusal(t.Line, "%s takes at least one value", t.Value)
+			}
+			for _, v := range vals {
+				if err := setSetting(&fs, t.Value, v); err != nil {
+					return fs, err
+				}
+			}
+			continue
 		}
 		if len(vals) != 1 {
 			return fs, refusal(t.Line, "%s takes one value", t.Value)
@@ -308,6 +331,17 @@ func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 			return refusal(v.Line, "%s wants a string, got %q", name, v.Value)
 		}
 		fs.MCPConfig = v.Value
+		return nil
+	case "skills-hide":
+		if v.Kind != kdl.String {
+			return refusal(v.Line, "%s wants a string, got %q", name, v.Value)
+		}
+		// A pattern is checked where it is written, so discovery never has to
+		// guess what a malformed one meant.
+		if _, err := path.Match(v.Value, ""); err != nil {
+			return refusal(v.Line, "%s %q is not a pattern: %v", name, v.Value, err)
+		}
+		fs.SkillsHide = append(fs.SkillsHide, v.Value)
 		return nil
 	case "model", "runtime":
 		if v.Kind != kdl.String {

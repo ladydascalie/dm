@@ -3,6 +3,7 @@ package sin
 import (
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -35,6 +36,11 @@ type Skill struct {
 	// Hidden is disable-model-invocation: the skill is not advertised and the
 	// model cannot load it. The operator still can, by name.
 	Hidden bool
+	// Unlisted is sin's own diet: the skill is not advertised, but the model
+	// may still load it by name. It is a lazy load, not a loss, so the config
+	// can keep an unused family out of every prompt without making it
+	// unreachable.
+	Unlisted bool
 }
 
 // skillDirs is the discovery order: project first, then the user's standard
@@ -215,13 +221,30 @@ func parseFrontmatterBytes(data []byte) (map[string]string, string) {
 	return meta, body
 }
 
-// skillsPrompt advertises only the skills the model may invoke. A hidden skill
-// stays out of the prompt entirely: that is what disable-model-invocation
-// means, and the operator calls it by name.
+// hideSkills marks a skill unlisted whose name matches one of the patterns. A
+// pattern is a shell's: htmx-* covers a family. A pattern that matches nothing
+// is not an error, because a skill comes and goes with the checkout it lives
+// in, and the config outlives it.
+func hideSkills(skills []Skill, patterns []string) []Skill {
+	for i, s := range skills {
+		for _, pattern := range patterns {
+			if ok, _ := path.Match(pattern, s.Name); ok {
+				skills[i].Unlisted = true
+				break
+			}
+		}
+	}
+	return skills
+}
+
+// skillsPrompt advertises only the skills the model is told about. A hidden
+// skill stays out of the prompt entirely: that is what disable-model-invocation
+// means, and the operator calls it by name. An unlisted one is out for cost
+// alone, so the model can still open it when the operator names it.
 func skillsPrompt(skills []Skill) string {
 	var b strings.Builder
 	for _, s := range skills {
-		if s.Hidden {
+		if s.Hidden || s.Unlisted {
 			continue
 		}
 		b.WriteString("- `" + s.Name + "`: " + s.Description + "\n")
@@ -242,7 +265,9 @@ func skillBody(s Skill) string {
 	return "Skill `" + s.Name + "` in " + s.Dir + "\n\n" + s.Body
 }
 
-// loadSkill is the model's door: a hidden skill is not its to open.
+// loadSkill is the model's door: a hidden skill is not its to open, and an
+// unlisted one still is, because its absence was sin's choice, not the
+// skill's.
 func loadSkill(skills map[string]Skill, name string) (string, bool) {
 	s, ok := skills[name]
 	if !ok || s.Hidden {

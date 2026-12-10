@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -53,7 +54,7 @@ func TestConfigErrorNamesTheFileAndLine(t *testing.T) {
 			}
 			// A refused file is not a half-built config: nothing downstream may
 			// print a model row the file never set.
-			if cfg != (Config{}) {
+			if !reflect.DeepEqual(cfg, Config{}) {
 				t.Fatalf("cfg = %+v, want the zero value", cfg)
 			}
 		})

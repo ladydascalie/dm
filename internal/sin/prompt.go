@@ -44,6 +44,9 @@ type PromptPaths struct {
 	Home     string
 	Agents   string
 	Override string
+	// Hide names the skills kept out of the advertisement: a name, or a
+	// pattern a shell would match. One stays loadable by name.
+	Hide []string
 }
 
 // DefaultPromptPaths is where a harness looks when it has no opinion.
@@ -53,6 +56,7 @@ func DefaultPromptPaths(cfg Config) PromptPaths {
 		Home:     homeDir(),
 		Agents:   filepath.Join(homeDir(), ".agents", "AGENTS.md"),
 		Override: filepath.Join(cfg.Dir, "system.md"),
+		Hide:     cfg.SkillsHide,
 	}
 }
 
@@ -83,7 +87,7 @@ func LoadPrompts(p PromptPaths) Prompts {
 		Base:    base,
 		Source:  source,
 		Context: discoverContext(p.Root, p.Agents),
-		Skills:  discoverSkills(skillDirs(p.Root, home)),
+		Skills:  hideSkills(discoverSkills(skillDirs(p.Root, home)), p.Hide),
 		Fold:    strings.TrimSpace(foldPromptFile),
 	}
 
