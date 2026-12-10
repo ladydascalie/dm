@@ -231,21 +231,22 @@ func TestSwitchClosesTheOldLoop(t *testing.T) {
 	m := newModel("main")
 	m.state = dir
 	first, second := &closingChat{}, &closingChat{}
-	m.open = func(id string) (*sin.Session, chat, error) {
+	m.open = func(id string) (opened, error) {
 		log, err := sin.OpenSession(dir, id)
 		if err != nil {
-			return nil, nil, err
+			return opened{}, err
 		}
 		if id == "work" {
-			return log, second, nil
+			return opened{log: log, agent: second}, nil
 		}
-		return log, first, nil
+		return opened{log: log, agent: first}, nil
 	}
-	log, agent, err := m.open("main")
+	firstOpen, err := m.open("main")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.log, m.agent, m.session = log, agent, "main"
+	m.sessionOpened(firstOpen)
+	m.session = "main"
 	// The opened log is closed by the switch, and the new one by the test.
 	m.switchSession("work")
 	if first.closed != 1 {
@@ -270,12 +271,12 @@ func TestSlashCommands(t *testing.T) {
 	writeLog(t, dir, "work", userRecord("from work"))
 	m := newModel("main")
 	m.state = dir
-	m.open = func(id string) (*sin.Session, chat, error) {
+	m.open = func(id string) (opened, error) {
 		log, err := sin.OpenSession(dir, id)
 		if err != nil {
-			return nil, nil, err
+			return opened{}, err
 		}
-		return log, &fakeChat{}, nil
+		return opened{log: log, agent: &fakeChat{}}, nil
 	}
 	t.Cleanup(func() {
 		if m.log != nil {
@@ -641,5 +642,81 @@ func TestFoldFailureIsANotice(t *testing.T) {
 	}
 	if m.busy {
 		t.Fatal("the failed fold left the session busy")
+	}
+}
+
+// TestSessionHooksFireOnEveryDoor proves the seam: a run registers behaviour for
+// a session's start and end, and every door fires it. The first open and the
+// switch both fire, and the release runs once per close, so a behaviour needs no
+// call site of its own.
+func TestSessionHooksFireOnEveryDoor(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "main", userRecord("earlier"))
+	writeLog(t, dir, "work", userRecord("from work"))
+	m := newModel("main")
+	m.state = dir
+
+	releases := 0
+	var openedSessions, closedSessions []string
+	m.onOpen(func(s *sin.Session) { openedSessions = append(openedSessions, s.ID()) })
+	m.onClose(func(s *sin.Session) { closedSessions = append(closedSessions, s.ID()) })
+	m.open = func(id string) (opened, error) {
+		log, err := sin.OpenSession(dir, id)
+		if err != nil {
+			return opened{}, err
+		}
+		return opened{log: log, agent: &fakeChat{}, release: func() { releases++ }}, nil
+	}
+
+	first, err := m.open("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.sessionOpened(first)
+	m.session = "main"
+	m.switchSession("work")
+	t.Cleanup(func() { m.sessionClosed() })
+
+	if got := strings.Join(openedSessions, ","); got != "main,work" {
+		t.Fatalf("opened %q, want main then work", got)
+	}
+	if got := strings.Join(closedSessions, ","); got != "main" {
+		t.Fatalf("closed %q, want only the session the switch left", got)
+	}
+	if releases != 1 {
+		t.Fatalf("releases = %d, want one for the session the switch left", releases)
+	}
+	if m.log == nil || m.log.ID() != "work" || m.session != "work" {
+		t.Fatalf("the view stands on %q of session %q, want work", m.session, m.log.ID())
+	}
+}
+
+// TestClosingTwiceIsSafe proves every close path calls the seam once and a
+// second call does nothing: the exit after a switch must not release twice.
+func TestClosingTwiceIsSafe(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "main", userRecord("one"))
+	m := newModel("main")
+	m.state = dir
+	releases := 0
+	m.open = func(id string) (opened, error) {
+		log, err := sin.OpenSession(dir, id)
+		if err != nil {
+			return opened{}, err
+		}
+		return opened{log: log, agent: &fakeChat{}, release: func() { releases++ }}, nil
+	}
+	first, err := m.open("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.sessionOpened(first)
+	m.sessionClosed()
+	m.sessionClosed()
+	if releases != 1 {
+		t.Fatalf("releases = %d, want one", releases)
+	}
+	if m.log != nil || m.agent != nil {
+		t.Fatal("a closed model still holds a session")
 	}
 }

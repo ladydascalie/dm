@@ -160,9 +160,17 @@ func runOneShot(ctx context.Context, o Options, cfg sin.Config, sessions string,
 		fmt.Fprintf(o.ErrOut, "sin: session: %v\n", err)
 		return 1
 	}
-	defer func() { _ = log.Close() }()
 
-	a := openOneShot(cfg, log, o)
+	runner := newRunner(cfg, log)
+	// A one-shot runs commands in a pane like the view does, so it releases
+	// that pane on the way out: the shelf holds nothing once the pipe ends.
+	defer func() {
+		if release := releaseFunc(runner); release != nil {
+			release()
+		}
+		_ = log.Close()
+	}()
+	a := openOneShot(cfg, log, o, runner)
 	beginResume(o.ErrOut, a, cfg.Workspace)
 	reportToolNotes(o.ErrOut, a)
 	// The turn's tool surface holds MCP connections; the pipe ends with them.
@@ -183,10 +191,10 @@ func runOneShot(ctx context.Context, o Options, cfg sin.Config, sessions string,
 
 // openOneShot builds the loop the pipe reads: the same prompts and tools as the
 // view, with the answer written as it arrives and the steps on stderr.
-func openOneShot(cfg sin.Config, log *sin.Session, o Options) *sin.Agent {
+func openOneShot(cfg sin.Config, log *sin.Session, o Options, runner sin.Runner) *sin.Agent {
 	prompts := sin.LoadPrompts(sin.DefaultPromptPaths(cfg))
 	opt := agentOptions(cfg, o, &prompts)
-	opt.Runner = newRunner(cfg, log)
+	opt.Runner = runner
 	opt.Hooks = newHooks(io.Discard, nil)
 	a := sin.NewAgent(cfg, log, opt)
 	a.Stream = func(s string) { fmt.Fprint(o.Out, s) }

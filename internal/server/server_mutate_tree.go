@@ -512,15 +512,25 @@ func (s *server) selectLayout(name string) (string, error) {
 
 func (s *server) closePane(target string) error {
 	s.mu.Lock()
+	var kill []*paneConn
+	defer func() { s.mu.Unlock(); killPanes(kill) }()
 	win := s.st.ActiveWindow()
 	if target == "" {
 		target = win.Focus
 	}
-	// A shelved pane is in no tree, so the count below cannot see it: closing
-	// it here would reach the last-pane branch and kill a PTY the shelf owns.
+	// A shelved pane is in no tree, so the window and the last-pane rules
+	// below do not apply to it: it gives up its shelf row and its own conn, and
+	// no window moves. The exit path clears the rest, the way it does for a
+	// pane the layout has already forgotten.
 	if s.st.Shelved(target) {
-		s.mu.Unlock()
-		return fmt.Errorf("pane %q is on the shelf: pop it before closing it", target)
+		if pc := s.panes[target]; pc != nil {
+			delete(s.panes, target)
+			kill = append(kill, pc)
+		}
+		s.st.DropShelf(target)
+		delete(s.st.Panes, target)
+		s.dropPaneAsksLocked(target)
+		return nil
 	}
 	ids := layout.AllPanes(win.Root)
 	if len(ids) <= 1 {
@@ -532,7 +542,6 @@ func (s *server) closePane(target string) error {
 			if shelf == 1 {
 				what = "pane is"
 			}
-			s.mu.Unlock()
 			return fmt.Errorf("cannot close %q: it is the last pane in the layout and %d %s on the shelf: pop one into a window first", target, shelf, what)
 		}
 		// Closing the last pane empties the window. Let the pane's exit drive
@@ -540,16 +549,12 @@ func (s *server) closePane(target string) error {
 		// nothing is left, exactly like a shell exiting.
 		pc := s.panes[target]
 		if pc == nil {
-			s.mu.Unlock()
 			return fmt.Errorf("no pane %q", target)
 		}
 		s.dropPaneAsksLocked(target)
-		s.mu.Unlock()
-		_ = pc.send(wire.Msg{Action: "kill"})
+		kill = append(kill, pc)
 		return nil
 	}
-	var kill []*paneConn
-	defer func() { s.mu.Unlock(); killPanes(kill) }()
 	at := 0
 	for i, id := range ids {
 		if id == target {

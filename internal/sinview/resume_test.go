@@ -101,21 +101,21 @@ func TestResumeEnterOpensTheSession(t *testing.T) {
 	writeLog(t, dir, "work", userRecord("two"))
 	m := newModel("main")
 	m.state = dir
-	opened := ""
-	m.open = func(id string) (*sin.Session, chat, error) {
-		opened = id
+	chosen := ""
+	m.open = func(id string) (opened, error) {
+		chosen = id
 		log, err := sin.OpenSession(dir, id)
 		if err != nil {
-			return nil, nil, err
+			return opened{}, err
 		}
-		return log, &fakeChat{}, nil
+		return opened{log: log, agent: &fakeChat{}}, nil
 	}
 	m.openResume(true)
 
 	typeLine(m, "work")
 	m.key(tui.Key{Name: "enter"})
-	if opened != "work" {
-		t.Fatalf("opened %q, want work", opened)
+	if chosen != "work" {
+		t.Fatalf("opened %q, want work", chosen)
 	}
 	if m.resumeOpen {
 		t.Fatal("the picker stayed open after a choice")
