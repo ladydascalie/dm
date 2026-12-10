@@ -129,6 +129,14 @@ func Run(ctx context.Context, o Options) int {
 		fmt.Fprintf(o.ErrOut, "sin: bad session name %q\n", id)
 		return 1
 	}
+	// The frame and the pool's note share one lock: a line between two frame
+	// writes must not land inside a frame.
+	mu := &sync.Mutex{}
+	// A pane starts its session's pool before it opens anything, so the first
+	// build dials a host that is already coming up. One attempt, in the
+	// background: the screen never waits for it.
+	poolAuto.start(o.ErrOut, mu, os.Getenv("DM_SESSION"))
+
 	// A headless run never paints, so it skips the model and the frame.
 	if o.Headless.Active() {
 		return runHeadless(ctx, o, id)
@@ -185,9 +193,8 @@ func Run(ctx context.Context, o Options) int {
 	}
 
 	// The turn goroutine writes the status sequence to the same terminal the
-	// loop paints, so the two share one lock: an OSC between two frame writes
-	// must not land inside a frame.
-	mu := &sync.Mutex{}
+	// loop paints, so the two share the one lock: an OSC between two frame
+	// writes must not land inside a frame.
 	buf := &streamBuffer{}
 	m.stream = buf
 	open := func(id string) (*sin.Session, chat, error) {
