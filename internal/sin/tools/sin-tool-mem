@@ -25,10 +25,12 @@ fi
 
 object=$(cat)
 
-# argv, not a shell string: a phrase stays one argument. jq emits each element
-# NUL-terminated and xargs -0 execs mem with that argv directly.
+# argv, not a shell string: a phrase stays one argument. jq quotes each element
+# with @sh and the shell rebuilds the array, so mem's own exit code reaches the
+# caller; xargs -0 replaced every nonzero exit with its own 123.
 if ! printf '%s' "$object" | jq -e '(.args? | type) == "array" and (.args | length) > 0' >/dev/null; then
 	echo "error: args must be a non-empty array"
 	exit 1
 fi
-printf '%s' "$object" | jq -j '.args[] | . + "\u0000"' | xargs -0 mem
+eval "set -- $(printf '%s' "$object" | jq -r '.args | map(@sh) | join(" ")')"
+exec mem "$@"

@@ -1,8 +1,10 @@
 package sin
 
 import (
+	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -144,6 +146,54 @@ func TestDiscoveryFindsTheShippedSet(t *testing.T) {
 		if _, ok := props["args"]; !ok {
 			t.Fatalf("plan parameters = %v", decl.Function.Parameters)
 		}
+	}
+}
+
+// TestKitToolsKeepTheWrappedExitCode pins the two wrappers that pass an argv
+// array through. The xargs path replaced every failing call with its own 123,
+// so sin reported a code the tool never returned; a phrase also has to stay one
+// argument.
+func TestKitToolsKeepTheWrappedExitCode(t *testing.T) {
+	shipped := filepath.Join(t.TempDir(), "tools")
+	if err := InstallKit(shipped); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+
+	// The fake prints its argv, one element per line, then fails the way a
+	// status with several encounters does.
+	body := `#!/bin/sh
+for a in "$@"; do printf '[%s]\n' "$a"; done
+exit 2
+`
+	tools := []struct {
+		tool, program, args, phrase string
+	}{
+		{"plan", "dm", `["set", "unit-1", "done", "--note", "a phrase with spaces"]`, "a phrase with spaces"},
+		{"mem", "mem", `["add", "--tier", "pi", "--slug", "a-slug", "a fact with spaces"]`, "a fact with spaces"},
+	}
+	for _, tc := range tools {
+		t.Run(tc.tool, func(t *testing.T) {
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, tc.program), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := exec.Command(filepath.Join(shipped, toolPrefix+tc.tool))
+			cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH")}
+			cmd.Stdin = strings.NewReader(`{"args":` + tc.args + `}`)
+			out, err := cmd.CombinedOutput()
+
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				t.Fatalf("%s exit = %v, output = %q", tc.tool, err, out)
+			}
+			if exit.ExitCode() != 2 {
+				t.Fatalf("%s exit = %d, want 2; output = %q", tc.tool, exit.ExitCode(), out)
+			}
+			if !strings.Contains(string(out), "["+tc.phrase+"]") {
+				t.Fatalf("%s argv lost the phrase %q: %q", tc.tool, tc.phrase, out)
+			}
+		})
 	}
 }
 
