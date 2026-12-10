@@ -33,6 +33,19 @@ second harness costs.
 A harness with no extension concept mounts the skills alone. One mount is a
 complete install.
 
+## sin is not a mount
+
+sin is dm's own harness, so dm compiles what sin needs into its binary. The
+capabilities are builtin tools over dm's CLI, and the `dm-fleet` and `dungeon`
+skills are the files in `internal/provision/kit` (`internal/provision/kit/kit.go#FS`).
+`internal/sin/skills.go#discoverSkills` reads that embedded tree last, after
+every skill directory, so a project or user skill of the same name still wins.
+
+The rule this sets: sin's capabilities and its skills are compiled into dm's
+binary, so provision stays pi and claude, and a mount exists only for a harness
+that is not dm. A dm update moves sin's skills with the binary, and sin needs no
+install, no link and no provision run.
+
 ## The extension point
 
 The installer is data plus link rules, and it names no harness:

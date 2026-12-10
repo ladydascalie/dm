@@ -38,12 +38,20 @@ func TestParseFrontmatterShapes(t *testing.T) {
 		if err := os.WriteFile(path, []byte(full), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		meta, body := parseFrontmatter(path)
-		if got := meta["description"]; got != c.want {
-			t.Fatalf("%s: description = %q, want %q", c.name, got, c.want)
+		// The disk read and the bytes parser share one implementation, so
+		// both doors are proved on every shape.
+		parsers := map[string]func() (map[string]string, string){
+			"file":  func() (map[string]string, string) { return parseFrontmatter(path) },
+			"bytes": func() (map[string]string, string) { return parseFrontmatterBytes([]byte(full)) },
 		}
-		if !strings.Contains(body, "# body") || strings.Contains(body, "name:") {
-			t.Fatalf("%s: body = %q", c.name, body)
+		for label, parse := range parsers {
+			meta, body := parse()
+			if got := meta["description"]; got != c.want {
+				t.Fatalf("%s/%s: description = %q, want %q", c.name, label, got, c.want)
+			}
+			if !strings.Contains(body, "# body") || strings.Contains(body, "name:") {
+				t.Fatalf("%s/%s: body = %q", c.name, label, body)
+			}
 		}
 	}
 }
@@ -69,8 +77,9 @@ func TestDiscoverSkillsFollowsLinksAndTheProject(t *testing.T) {
 	for _, s := range skills {
 		byName[s.Name] = s
 	}
-	if len(skills) != 4 {
-		t.Fatalf("skills = %d, want alpha, beta, gamma, hidden: %+v", len(skills), skills)
+	// alpha, beta, gamma, hidden, then the two embedded kit skills.
+	if len(skills) != 6 {
+		t.Fatalf("skills = %d, want alpha, beta, gamma, hidden and the kit: %+v", len(skills), skills)
 	}
 	if byName["alpha"].Description != "project alpha" {
 		t.Fatalf("project did not win: %q", byName["alpha"].Description)
@@ -103,7 +112,8 @@ func TestDiscoverSkillsFollowsLinksAndTheProject(t *testing.T) {
 func TestSkillToolReturnsTheBody(t *testing.T) {
 	root := t.TempDir()
 	dir := writeSkill(t, root, "beta", "---\nname: beta\ndescription: does beta\n---", "# Beta\n\nRun the thing.")
-	skills := map[string]Skill{"beta": {Name: "beta", Description: "does beta", Path: filepath.Join(dir, "SKILL.md"), Dir: dir}}
+	body := "# Beta\n\nRun the thing."
+	skills := map[string]Skill{"beta": {Name: "beta", Description: "does beta", Path: filepath.Join(dir, "SKILL.md"), Dir: dir, Body: body}}
 
 	r := newRegistry(toolsConfig{root: root, sh: LocalRunner{Root: root}, skills: skills})
 	got := r.run(context.Background(), "skill", `{"name":"beta"}`)
@@ -177,5 +187,75 @@ func TestDiscoverContextOutsideARepo(t *testing.T) {
 	got := discoverContext(root, filepath.Join(home, ".agents", "AGENTS.md"))
 	if len(got) != 1 || got[0].Path != filepath.Join(root, "AGENTS.md") {
 		t.Fatalf("context = %+v", got)
+	}
+}
+
+// TestEmbeddedSkillsAreDiscoveredLast proves the kit's two skills are found
+// with no directory to hold them, are advertised, and load with their text and
+// the kit path. A project skill of the same name still wins.
+func TestEmbeddedSkillsAreDiscoveredLast(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	dirs := skillDirs(root, home)
+
+	skills := discoverSkills(dirs)
+	if len(skills) != 2 {
+		t.Fatalf("skills = %d, want dm-fleet and dungeon: %+v", len(skills), skills)
+	}
+	byName := map[string]Skill{}
+	for _, s := range skills {
+		byName[s.Name] = s
+	}
+	for _, name := range []string{"dm-fleet", "dungeon"} {
+		if s, ok := byName[name]; !ok || !s.Embedded {
+			t.Fatalf("%s is not discovered from the kit: %+v", name, byName)
+		}
+	}
+	prompt := skillsPrompt(skills)
+	for _, name := range []string{"`dm-fleet`", "`dungeon`"} {
+		if !strings.Contains(prompt, name) {
+			t.Fatalf("an embedded skill is not advertised: %q", prompt)
+		}
+	}
+
+	body, ok := loadSkill(byName, "dungeon")
+	if !ok {
+		t.Fatal("the model could not load the embedded dungeon skill")
+	}
+	if !strings.Contains(body, "built in: internal/provision/kit/dungeon") {
+		t.Fatalf("embedded body names no kit path: %q", body)
+	}
+	if !strings.Contains(body, "# dungeon: the parent orchestrates") {
+		t.Fatalf("embedded body is missing its text: %q", body)
+	}
+	if strings.Contains(body, "description:") {
+		t.Fatalf("embedded body still carries its frontmatter: %q", body)
+	}
+
+	// The project's dungeon claims the name first, so the kit copy is not
+	// listed beside it and the built-in one never appears.
+	project := filepath.Join(root, ".agents", "skills")
+	writeSkill(t, project, "dungeon", "---\nname: dungeon\ndescription: project dungeon\n---", "# project dungeon")
+	skills = discoverSkills(dirs)
+	seen := 0
+	for _, s := range skills {
+		if s.Name != "dungeon" {
+			continue
+		}
+		seen++
+		if s.Embedded || s.Description != "project dungeon" {
+			t.Fatalf("the embedded copy won the name: %+v", s)
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("dungeon is listed %d times: %+v", seen, skills)
+	}
+	fleet := false
+	for _, s := range skills {
+		if s.Name == "dm-fleet" && s.Embedded {
+			fleet = true
+		}
+	}
+	if !fleet {
+		t.Fatalf("the other kit skill disappeared: %+v", skills)
 	}
 }
