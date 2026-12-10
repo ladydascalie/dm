@@ -1,12 +1,14 @@
 package sin
 
-// sin's MCP file is one KDL document. These tests prove both transports, every
-// field, every refusal, the two interpolations, the redacted listing, and that
-// no definition is read out of pi's tree.
+// sin's MCP file is one JSON document in the client shape. These tests prove
+// both transports, every field, every refusal, a foreign client's block, the
+// two interpolations, the redacted listing, and that no definition is read out
+// of pi's tree.
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -28,7 +30,7 @@ func mcpHome(t *testing.T) string {
 
 // mcpPath is sin's own MCP file under a temp home.
 func mcpPath(home string) string {
-	return filepath.Join(home, ".config", "sin", "mcp.kdl")
+	return filepath.Join(home, ".config", "sin", "mcp.json")
 }
 
 // writeMCPAt writes sin's MCP file under a temp home.
@@ -50,39 +52,63 @@ func writeMCPFileAt(t *testing.T, path, body string) {
 	}
 }
 
-// kdlQuote writes one value as a KDL string.
-func kdlQuote(v string) string {
-	return `"` + strings.ReplaceAll(strings.ReplaceAll(v, `\`, `\\`), `"`, `\"`) + `"`
+// writeMCPFake writes sin's file from one fake server, so a listing test reads
+// the same definition it connects.
+func writeMCPFake(t *testing.T, home string, s MCPServer, exposure string, overrides map[string]string) {
+	t.Helper()
+	entry := map[string]any{"command": s.Command, "exposure": exposure}
+	if len(s.Args) > 0 {
+		entry["args"] = s.Args
+	}
+	if len(s.Env) > 0 {
+		entry["env"] = s.Env
+	}
+	if s.Description != "" {
+		entry["description"] = s.Description
+	}
+	if len(overrides) > 0 {
+		entry["toolExposure"] = overrides
+	}
+	body, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"fake": entry}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeMCPAt(t, home, string(body))
 }
 
-// mcpFixture is sin's file as an operator writes it: both transports, every
-// field, a repeated args and env and header, a declared tool and a disabled
-// server.
-const mcpFixture = `// sin's MCP servers.
-server "chrome-devtools" {
-    command "npx"
-    args "-y" "chrome-devtools-mcp@1.10.1"
-    args "--isolated" "~/bin/chromium"
-    description "Drive a live browser."
-}
-server "grafana" {
-    command "uvx"
-    args "mcp-grafana" "--disable-write"
-    env "GRAFANA_URL" "https://lootlocker.grafana.net"
-    env "GRAFANA_SERVICE_ACCOUNT_TOKEN" "!op read op://Private/grafana/credential"
-    timeout 30
-    exposure "direct"
-    tool-exposure "query_*" "codemode"
-    tool-exposure "list_datasources" "deferred"
-}
-server "github" {
-    url "https://api.githubcopilot.com/mcp/"
-    header "Authorization" "!echo Bearer $(gh auth token)"
-    header "X-MCP-Toolsets" "all"
-}
-server "quiet" {
-    command "echo"
-    enabled false
+// mcpFixture is sin's file as an operator writes it: the client shape, both
+// transports, every field, an args array, env and headers, a declared tool and
+// a disabled server.
+const mcpFixture = `{
+  "mcpServers": {
+    "chrome-devtools": {
+      "command": "npx",
+      "args": ["-y", "chrome-devtools-mcp@1.10.1", "--isolated", "~/bin/chromium"],
+      "description": "Drive a live browser."
+    },
+    "grafana": {
+      "command": "uvx",
+      "args": ["mcp-grafana", "--disable-write"],
+      "env": {
+        "GRAFANA_URL": "https://lootlocker.grafana.net",
+        "GRAFANA_SERVICE_ACCOUNT_TOKEN": "!op read op://Private/grafana/credential"
+      },
+      "timeout": 30,
+      "exposure": "direct",
+      "toolExposure": {"query_*": "codemode", "list_datasources": "deferred"}
+    },
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": {
+        "Authorization": "!echo Bearer $(gh auth token)",
+        "X-MCP-Toolsets": "all"
+      }
+    },
+    "quiet": {
+      "command": "echo",
+      "enabled": false
+    }
+  }
 }
 `
 
@@ -122,9 +148,9 @@ func TestMCPFileShape(t *testing.T) {
 	if chrome.Transport() != "stdio" {
 		t.Errorf("transport = %q, want stdio", chrome.Transport())
 	}
-	// Two args nodes append, and a leading ~ in an argument names home.
+	// The array keeps its order, and a leading ~ in an argument names home.
 	if len(chrome.Args) != 4 {
-		t.Fatalf("args = %v, want the two nodes' four values", chrome.Args)
+		t.Fatalf("args = %v, want the four values", chrome.Args)
 	}
 	if want := filepath.Join(home, "bin", "chromium"); chrome.Args[3] != want {
 		t.Errorf("arg = %q, want %q", chrome.Args[3], want)
@@ -177,22 +203,40 @@ func TestMCPFileShape(t *testing.T) {
 	}
 }
 
-// TestMCPSemicolonShape proves the one-line form, with a semicolon after each
-// node, parses to the same definition.
-func TestMCPSemicolonShape(t *testing.T) {
-	servers, err := parseMCPFile(`server "one" { command "x"; args "a" "b"; env "K" "v"; timeout 5; enabled false }`)
+// TestMCPForeignShape proves a block written for another client works: the
+// type key is accepted, and a server with no sin field keeps every default.
+func TestMCPForeignShape(t *testing.T) {
+	src := `{
+  "mcpServers": {
+    "filesystem": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    },
+    "docs": {
+      "type": "http",
+      "url": "https://example.test/mcp",
+      "headers": {"Authorization": "Bearer ${DOCS_TOKEN}"}
+    }
+  }
+}`
+	servers, err := parseMCPFile(src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(servers) != 1 {
-		t.Fatalf("servers = %d, want 1", len(servers))
+	if len(servers) != 2 {
+		t.Fatalf("servers = %d, want 2", len(servers))
 	}
-	s := servers[0]
-	if s.Command != "x" || len(s.Args) != 2 || s.Env["K"] != "v" {
-		t.Errorf("server = %+v", s)
+	stdio, _ := findMCPServer(servers, "filesystem")
+	if stdio.Transport() != "stdio" || len(stdio.Args) != 3 {
+		t.Errorf("filesystem = %+v", stdio)
 	}
-	if s.Timeout != 5*time.Second || s.Enabled {
-		t.Errorf("timeout = %v, enabled = %v", s.Timeout, s.Enabled)
+	if !stdio.Enabled || stdio.Timeout != 60*time.Second || stdio.Exposure != defaultExposure {
+		t.Errorf("a foreign block lost a default: %+v", stdio)
+	}
+	http, _ := findMCPServer(servers, "docs")
+	if http.Transport() != "http" || http.Headers["Authorization"] != "Bearer ${DOCS_TOKEN}" {
+		t.Errorf("docs = %+v", http)
 	}
 }
 
@@ -200,18 +244,13 @@ func TestMCPSemicolonShape(t *testing.T) {
 // session's directory, and a leading ~ names home.
 func TestMCPRelativeCwdResolvesAgainstTheSessionDir(t *testing.T) {
 	home := mcpHome(t)
-	writeMCPAt(t, home, `server "a" {
-    command "x"
-    cwd "sub/dir"
-}
-server "b" {
-    command "x"
-    cwd "~/work"
-}
-server "c" {
-    command "x"
-}
-`)
+	writeMCPAt(t, home, `{
+  "mcpServers": {
+    "a": {"command": "x", "cwd": "sub/dir"},
+    "b": {"command": "x", "cwd": "~/work"},
+    "c": {"command": "x"}
+  }
+}`)
 
 	m, err := LoadMCP()
 	if err != nil {
@@ -236,8 +275,8 @@ server "c" {
 }
 
 // TestMCPRefusals proves every refusal names the line it sits on: an unknown
-// node, a missing transport, two transports, a repeated key and an ill-typed
-// value.
+// key, a repeated key, a missing transport, two transports, an ill-typed value
+// and a syntax error.
 func TestMCPRefusals(t *testing.T) {
 	cases := []struct {
 		name string
@@ -245,25 +284,44 @@ func TestMCPRefusals(t *testing.T) {
 		line int
 		want string
 	}{
-		{"unknown top node", "nonsense \"b\"\n", 1, "unknown node"},
-		{"unknown child", "server \"a\" {\n    command \"x\"\n    resource \"r\"\n}\n", 3, "unknown node"},
-		{"two names", "server \"a\" \"b\" {\n    command \"x\"\n}\n", 1, "one name"},
-		{"server twice", "server \"a\" {\n    command \"x\"\n}\nserver \"a\" {\n    command \"y\"\n}\n", 4, "defined twice"},
-		{"no command or url", "server \"a\" {\n    cwd \"~\"\n}\n", 1, "neither a command nor a url"},
-		{"both transports", "server \"a\" {\n    command \"x\"\n    url \"https://e.test\"\n}\n", 3, "both a command and a url"},
-		{"command twice", "server \"a\" {\n    command \"x\"\n    command \"y\"\n}\n", 3, "command is set twice"},
-		{"env key twice", "server \"a\" {\n    command \"x\"\n    env \"K\" \"1\"\n    env \"K\" \"2\"\n}\n", 4, "env \"K\" is set twice"},
-		{"header key twice", "server \"a\" {\n    url \"u\"\n    header \"K\" \"1\"\n    header \"K\" \"2\"\n}\n", 4, "header \"K\" is set twice"},
-		{"unknown exposure", "server \"a\" {\n    command \"x\"\n    exposure \"public\"\n}\n", 3, "direct, deferred, codemode or hidden"},
-		{"unknown tool exposure", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t*\" \"public\"\n}\n", 3, "direct, deferred, codemode or hidden"},
-		{"override twice", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t*\" \"direct\"\n    tool-exposure \"t*\" \"hidden\"\n}\n", 4, "is set twice"},
-		{"override with a block", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t\" {\n        command \"y\"\n    }\n}\n", 3, "takes no block"},
-		{"override with one value", "server \"a\" {\n    command \"x\"\n    tool-exposure \"t\"\n}\n", 3, "name and a value"},
-		{"env with one value", "server \"a\" {\n    command \"x\"\n    env \"K\"\n}\n", 3, "name and a value"},
-		{"args with no value", "server \"a\" {\n    command \"x\"\n    args\n}\n", 3, "wants a value"},
-		{"timeout not a number", "server \"a\" {\n    command \"x\"\n    timeout soon\n}\n", 3, "whole number of seconds"},
-		{"enabled not a switch", "server \"a\" {\n    command \"x\"\n    enabled maybe\n}\n", 3, "true or false"},
-		{"unclosed block", "server \"a\" {\n    command \"x\"\n", 1, "unclosed block"},
+		{"unknown top key", `{"servers": {}}`, 1, "unknown key"},
+		{"missing mcpServers", `{}`, 1, "missing mcpServers"},
+		{"top level not an object", `[]`, 1, `expected "{"`},
+		{"unknown server key", `{
+  "mcpServers": {
+    "a": {
+      "command": "x",
+      "resource": "r"
+    }
+  }
+}`, 5, "unknown key"},
+		{"server twice", `{
+  "mcpServers": {
+    "a": {"command": "x"},
+    "a": {"command": "y"}
+  }
+}`, 4, "set twice"},
+		{"env key twice", `{"mcpServers": {"a": {"command": "x", "env": {"K": "1", "K": "2"}}}}`, 1, "set twice"},
+		{"header key twice", `{"mcpServers": {"a": {"url": "u", "headers": {"K": "1", "K": "2"}}}}`, 1, "set twice"},
+		{"no command or url", `{"mcpServers": {"a": {"cwd": "~"}}}`, 1, "neither a command nor a url"},
+		{"both transports", `{"mcpServers": {"a": {"command": "x", "url": "https://e.test"}}}`, 1, "both a command and a url"},
+		{"unknown exposure", `{"mcpServers": {"a": {"command": "x", "exposure": "public"}}}`, 1, "direct, deferred, codemode or hidden"},
+		{"unknown tool exposure", `{"mcpServers": {"a": {"command": "x", "toolExposure": {"t*": "public"}}}}`, 1, "direct, deferred, codemode or hidden"},
+		{"override twice", `{"mcpServers": {"a": {"command": "x", "toolExposure": {"t*": "direct", "t*": "hidden"}}}}`, 1, "set twice"},
+		{"args not an array", `{"mcpServers": {"a": {"command": "x", "args": "y"}}}`, 1, `expected "["`},
+		{"args element not a string", `{"mcpServers": {"a": {"command": "x", "args": [1]}}}`, 1, "args wants a string"},
+		{"env not an object", `{"mcpServers": {"a": {"command": "x", "env": []}}}`, 1, `expected "{"`},
+		{"env value not a string", `{"mcpServers": {"a": {"command": "x", "env": {"K": 1}}}}`, 1, "env K wants a string"},
+		{"tool exposure not a string", `{"mcpServers": {"a": {"command": "x", "toolExposure": {"t*": 3}}}}`, 1, "toolExposure t* wants a string"},
+		{"timeout not a number", `{"mcpServers": {"a": {"command": "x", "timeout": "soon"}}}`, 1, "timeout wants a number"},
+		{"timeout fractional", `{"mcpServers": {"a": {"command": "x", "timeout": 1.5}}}`, 1, "whole number of seconds"},
+		{"timeout negative", `{"mcpServers": {"a": {"command": "x", "timeout": -5}}}`, 1, "whole number of seconds"},
+		{"enabled not a switch", `{"mcpServers": {"a": {"command": "x", "enabled": "maybe"}}}`, 1, "enabled wants true or false"},
+		{"sse transport", `{"mcpServers": {"a": {"type": "sse", "url": "u"}}}`, 1, "does not speak"},
+		{"type without its transport", `{"mcpServers": {"a": {"type": "stdio", "url": "u"}}}`, 1, "has no command"},
+		{"unknown type", `{"mcpServers": {"a": {"type": "grpc", "command": "x"}}}`, 1, "is not stdio or http"},
+		{"invalid JSON", `{"mcpServers": {`, 1, "invalid JSON"},
+		{"trailing garbage", `{"mcpServers": {}} {}`, 1, "after the document"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -289,7 +347,11 @@ func TestMCPRefusals(t *testing.T) {
 // carries the file it came from, not only the line.
 func TestMCPRefusalNamesThePath(t *testing.T) {
 	home := mcpHome(t)
-	path := writeMCPAt(t, home, "server \"a\" {\n    cwd \"~\"\n}\n")
+	path := writeMCPAt(t, home, `{
+  "mcpServers": {
+    "a": {"cwd": "~"}
+  }
+}`)
 
 	_, err := LoadMCP()
 	if err == nil {
@@ -299,8 +361,8 @@ func TestMCPRefusalNamesThePath(t *testing.T) {
 	if !errors.As(err, &ce) {
 		t.Fatalf("err = %T (%v), want *ConfigError", err, err)
 	}
-	if ce.Path != path || ce.Line != 1 {
-		t.Errorf("refusal = %s: line %d, want %s: line 1", ce.Path, ce.Line, path)
+	if ce.Path != path || ce.Line != 3 {
+		t.Errorf("refusal = %s: line %d, want %s: line 3", ce.Path, ce.Line, path)
 	}
 }
 
@@ -397,7 +459,7 @@ func TestMCPRefusalNamesTheServerAndKey(t *testing.T) {
 	}
 }
 
-// TestMCPNoFile proves no mcp.kdl is no MCP, not an error, and the listing says
+// TestMCPNoFile proves no mcp.json is no MCP, not an error, and the listing says
 // so.
 func TestMCPNoFile(t *testing.T) {
 	home := mcpHome(t)
@@ -459,7 +521,7 @@ func TestMCPListRedactsSecrets(t *testing.T) {
 			t.Errorf("listing omits %q:\n%s", want, out)
 		}
 	}
-	for _, stale := range []string{".pi", "mcp.json", "pi's"} {
+	for _, stale := range []string{".pi", "pi's"} {
 		if strings.Contains(out, stale) {
 			t.Errorf("listing names pi (%q):\n%s", stale, out)
 		}
@@ -496,8 +558,8 @@ func TestMCPListShowsEveryTool(t *testing.T) {
 func TestMCPConfigOverride(t *testing.T) {
 	home := mcpHome(t)
 	elsewhere := filepath.Join(home, "elsewhere")
-	path := filepath.Join(elsewhere, "servers.kdl")
-	writeMCPFileAt(t, path, "server \"one\" {\n    command \"x\"\n}\n")
+	path := filepath.Join(elsewhere, "servers.json")
+	writeMCPFileAt(t, path, `{"mcpServers": {"one": {"command": "x"}}}`)
 	t.Setenv(MCPConfigEnv, "~"+strings.TrimPrefix(path, home))
 
 	m, err := LoadMCP()
@@ -539,7 +601,7 @@ func TestMCPReadsNoPiFile(t *testing.T) {
 	piDir := filepath.Join(home, ".pi", "agent")
 	writeMCPFileAt(t, filepath.Join(piDir, "mcp.json"), `{"mcpServers":{"pionly":{"command":"x"}}}`)
 	writeMCPFileAt(t, filepath.Join(piDir, "mcp.kdl"), "server \"pionly\" {\n    command \"x\"\n}\n")
-	writeMCPAt(t, home, "server \"mine\" {\n    command \"x\"\n}\n")
+	writeMCPAt(t, home, `{"mcpServers": {"mine": {"command": "x"}}}`)
 
 	m, err := LoadMCP()
 	if err != nil {

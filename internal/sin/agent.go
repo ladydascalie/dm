@@ -91,7 +91,7 @@ type Options struct {
 	// environment, so a test can say "none".
 	Env func(string) string
 	// MCP overrides the MCP definition the tool surface connects. Nil reads
-	// sin's mcp.kdl.
+	// sin's mcp.json.
 	MCP *MCPConfig
 	// Git is how a resumed session reads the tree. Nil runs the git on PATH.
 	Git Git

@@ -70,7 +70,7 @@ func codeRegistry(t *testing.T, servers []MCPServer) *registry {
 		session:  "s",
 		stateDir: t.TempDir(),
 		log:      log,
-		mcp:      &MCPConfig{File: "mcp.kdl", Servers: servers},
+		mcp:      &MCPConfig{File: "mcp.json", Servers: servers},
 	})
 	t.Cleanup(r.closeMCP)
 	if r.code == nil {

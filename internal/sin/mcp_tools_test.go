@@ -23,7 +23,7 @@ func mcpToolsRegistry(t *testing.T, servers []MCPServer) (*registry, []string) {
 	mcpStdioHome(t)
 	r := newRegistry(toolsConfig{
 		root: t.TempDir(),
-		mcp:  &MCPConfig{File: "mcp.kdl", Servers: servers},
+		mcp:  &MCPConfig{File: "mcp.json", Servers: servers},
 	})
 	t.Cleanup(r.closeMCP)
 	notes := r.discover(func(string) string { return "" })
@@ -182,17 +182,7 @@ func TestMCPToolsListing(t *testing.T) {
 	server := mcpFakeSurface(t)
 	// The file carries the fake's command, args and env, which is how a real
 	// machine names a server.
-	body := "server \"fake\" {\n    command " + kdlQuote(server.Command) + "\n"
-	for _, a := range server.Args {
-		body += "    args " + kdlQuote(a) + "\n"
-	}
-	for _, k := range sortedMCPKeys(server.Env) {
-		body += "    env " + kdlQuote(k) + " " + kdlQuote(server.Env[k]) + "\n"
-	}
-	body += "    description " + kdlQuote(server.Description) + "\n"
-	body += "    exposure \"direct\"\n"
-	body += "    tool-exposure \"fail\" \"deferred\"\n}\n"
-	writeMCPAt(t, home, body)
+	writeMCPFake(t, home, server, "direct", map[string]string{"fail": "deferred"})
 
 	var buf strings.Builder
 	cfg := Config{Workspace: t.TempDir()}
@@ -221,7 +211,7 @@ func TestMCPToolsCloseLeavesNoProcess(t *testing.T) {
 	s.Env["SIN_MCP_HELPER_PID"] = pidFile
 	r := newRegistry(toolsConfig{
 		root: t.TempDir(),
-		mcp:  &MCPConfig{File: "mcp.kdl", Servers: []MCPServer{s}},
+		mcp:  &MCPConfig{File: "mcp.json", Servers: []MCPServer{s}},
 	})
 	pid := readMCPHelperPID(t, pidFile)
 

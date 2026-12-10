@@ -232,7 +232,7 @@ func (r *registry) closeMCP() {
 }
 
 // mcpForBuild reads the two MCP files for one registry build. A refused file is
-// a note and no MCP: a typo in mcp.kdl must not stop a session from starting.
+// a note and no MCP: a typo in mcp.json must not stop a session from starting.
 func mcpForBuild(override *MCPConfig) (*MCPConfig, string) {
 	if override != nil {
 		return override, ""

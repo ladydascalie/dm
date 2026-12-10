@@ -1,20 +1,28 @@
 package sin
 
-// sin's MCP file: one `server` node per server, its fields as child nodes. A
-// refusal names the file and the line it sits on, so a bad document is a place
-// to go and fix rather than a puzzle.
+// sin's MCP file: one JSON document in the shape every MCP client uses, so a
+// server block pasted from a client's README works unchanged. sin's own fields
+// (exposure, toolExposure, timeout, description) sit beside the standard ones.
+// Nothing here connects: a definition is read, resolved and handed to a
+// transport.
+//
+// The parser is strict where the shape is shared and where it is not: an
+// unknown key, a repeated key, two transports or an ill-typed value is refused
+// with the line it sits on. JSON has no comments, so the reason a value looks
+// the way it does lives in the spec, not in this file.
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
-	"strings"
 	"time"
-
-	"dm/internal/kdl"
 )
 
-// readMCPFile parses sin's mcp.kdl. A missing file is no MCP, not an error.
+// readMCPFile parses sin's mcp.json. A missing file is no MCP, not an error.
 func readMCPFile(path string) ([]MCPServer, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -30,319 +38,336 @@ func readMCPFile(path string) ([]MCPServer, error) {
 	return servers, nil
 }
 
-// parseMCPFile reads the server nodes. An unknown node, a repeated server, a
-// missing transport and a second transport are all refused.
+// parseMCPFile reads the document. The top level carries mcpServers and
+// nothing else; every entry under it is one server, in file order.
 func parseMCPFile(src string) ([]MCPServer, error) {
-	nodes, err := mcpNodes(src)
+	d := &mcpDoc{src: []byte(src), dec: json.NewDecoder(bytes.NewReader([]byte(src)))}
+	d.dec.UseNumber()
+
+	var servers []MCPServer
+	named := false
+	err := d.object(func(key string) error {
+		if key != "mcpServers" {
+			return d.refuse("unknown key %q, want mcpServers", key)
+		}
+		named = true
+		return d.object(func(name string) error {
+			if name == "" {
+				return d.refuse("a server needs a name")
+			}
+			s, err := d.server(name)
+			if err != nil {
+				return err
+			}
+			servers = append(servers, s)
+			return nil
+		})
+	})
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[string]bool, len(nodes))
-	out := make([]MCPServer, 0, len(nodes))
-	for _, n := range nodes {
-		if n.Name != "server" {
-			return nil, refusal(n.Line, "unknown node %q, want server", n.Name)
-		}
-		if len(n.Values) != 1 || n.Values[0] == "" {
-			return nil, refusal(n.Line, "server wants one name")
-		}
-		name := n.Values[0]
-		if seen[name] {
-			return nil, refusal(n.Line, "server %q is defined twice", name)
-		}
-		seen[name] = true
-		s, err := mcpServer(n, name)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, s)
+	if !named {
+		return nil, d.refuse("missing mcpServers")
 	}
-	return out, nil
+	if err := d.end(); err != nil {
+		return nil, err
+	}
+	return servers, nil
 }
 
-// mcpServer reads one server node. Every field is a child node; args, env,
-// header and tool-exposure repeat, and every other field is set once.
-func mcpServer(n kdl.Node, name string) (MCPServer, error) {
+// mcpDoc is one parse in progress: the source, for the line a refusal sits on,
+// and the decoder, for where that is.
+type mcpDoc struct {
+	src []byte
+	dec *json.Decoder
+}
+
+// server reads one mcpServers entry. Every field is a key; args, env, headers
+// and toolExposure carry the collections.
+func (d *mcpDoc) server(name string) (MCPServer, error) {
 	s := MCPServer{Name: name, Enabled: true, Timeout: defaultMCPTimeout, Exposure: defaultExposure}
-	seen := make(map[string]bool, len(n.Children))
-	overrides := make(map[string]bool, len(n.Children))
-	var commandLine, urlLine int
-	for _, c := range n.Children {
+	var kind string
+	err := d.object(func(key string) error {
 		var err error
-		switch c.Name {
+		switch key {
+		case "type":
+			kind, err = d.str("type")
+		case "command":
+			s.Command, err = d.str("command")
 		case "args":
-			var vals []string
-			if vals, err = mcpValues(c, name); err == nil {
-				s.Args = append(s.Args, vals...)
-			}
-		case "env", "header":
-			err = mcpSetPair(&s, c, name)
+			s.Args, err = d.strings("args")
+		case "env":
+			s.Env, err = d.pairs("env")
+		case "cwd":
+			s.Cwd, err = d.str("cwd")
+		case "url":
+			s.URL, err = d.str("url")
+		case "headers":
+			s.Headers, err = d.pairs("header")
+		case "description":
+			s.Description, err = d.str("description")
+		case "enabled":
+			s.Enabled, err = d.boolean("enabled")
 		case "exposure":
 			var v string
-			if v, err = mcpOnce(c, name, seen); err == nil {
-				s.Exposure, err = mcpExposure(c, v)
+			if v, err = d.str("exposure"); err == nil {
+				s.Exposure, err = d.exposure("exposure", v)
 			}
-		case "tool-exposure":
-			err = mcpAddOverride(&s, c, name, overrides)
-		case "command":
-			commandLine = c.Line
-			s.Command, err = mcpOnce(c, name, seen)
-		case "url":
-			urlLine = c.Line
-			s.URL, err = mcpOnce(c, name, seen)
-		case "cwd":
-			s.Cwd, err = mcpOnce(c, name, seen)
-		case "description":
-			s.Description, err = mcpOnce(c, name, seen)
+		case "toolExposure":
+			err = d.overrides(&s)
 		case "timeout":
-			if err = mcpSingle(c, name, seen); err == nil {
-				s.Timeout, err = mcpSeconds(c, name)
-			}
-		case "enabled":
-			if err = mcpSingle(c, name, seen); err == nil {
-				s.Enabled, err = mcpSwitch(c, name)
-			}
+			s.Timeout, err = d.seconds()
 		default:
-			err = refusal(c.Line, "unknown node %q in server %q", c.Name, name)
+			return d.refuse("server %q: unknown key %q", name, key)
 		}
-		if err != nil {
-			return MCPServer{}, err
-		}
+		return inServer(name, err)
+	})
+	if err != nil {
+		return MCPServer{}, err
 	}
+
 	if s.Command == "" && s.URL == "" {
-		return MCPServer{}, refusal(n.Line, "server %q has neither a command nor a url", name)
+		return MCPServer{}, d.refuse("server %q has neither a command nor a url", name)
 	}
 	if s.Command != "" && s.URL != "" {
-		line := urlLine
-		if commandLine > urlLine {
-			line = commandLine
+		return MCPServer{}, d.refuse("server %q has both a command and a url: keep one transport", name)
+	}
+	switch kind {
+	case "":
+	case "stdio":
+		if s.Command == "" {
+			return MCPServer{}, d.refuse("server %q is stdio and has no command", name)
 		}
-		return MCPServer{}, refusal(line, "server %q has both a command and a url: keep one transport", name)
+	case "http", "streamable-http":
+		if s.URL == "" {
+			return MCPServer{}, d.refuse("server %q is %s and has no url", name, kind)
+		}
+	case "sse":
+		return MCPServer{}, d.refuse("server %q is sse, which sin does not speak: give a streamable http url", name)
+	default:
+		return MCPServer{}, d.refuse("server %q: type %q is not stdio or http", name, kind)
 	}
 	return s, nil
 }
 
-// mcpSetPair adds one env or header pair. A repeated key is refused, because
-// one name has one value.
-func mcpSetPair(s *MCPServer, c kdl.Node, server string) error {
-	key, value, err := mcpPair(c, server)
-	if err != nil {
-		return err
-	}
-	values := &s.Env
-	if c.Name == "header" {
-		values = &s.Headers
-	}
-	if *values == nil {
-		*values = make(map[string]string, 1)
-	}
-	if _, set := (*values)[key]; set {
-		return refusal(c.Line, "%s %q is set twice in server %q", c.Name, key, server)
-	}
-	(*values)[key] = value
-	return nil
-}
-
-// mcpAddOverride adds one tool-exposure child: a pattern and its exposure. A
-// repeated pattern is refused, because the first one would be the only one
-// that ever matched.
-func mcpAddOverride(s *MCPServer, c kdl.Node, server string, seen map[string]bool) error {
-	pattern, value, err := mcpPair(c, server)
-	if err != nil {
-		return err
-	}
-	if pattern == "" {
-		return refusal(c.Line, "tool-exposure wants a pattern, in server %q", server)
-	}
-	if seen[pattern] {
-		return refusal(c.Line, "tool-exposure %q is set twice in server %q", pattern, server)
-	}
-	seen[pattern] = true
-	exposure, err := mcpExposure(c, value)
-	if err != nil {
-		return err
-	}
-	s.Overrides = append(s.Overrides, Override{Pattern: pattern, Exposure: exposure})
-	return nil
-}
-
-// mcpExposure reads one exposure name and refuses an unknown one at its line.
-func mcpExposure(c kdl.Node, v string) (Exposure, error) {
+// exposure reads one exposure name and refuses an unknown one.
+func (d *mcpDoc) exposure(key, v string) (Exposure, error) {
 	exposure, ok := parseExposure(v)
 	if !ok {
-		return "", refusal(c.Line, "%s wants %s, got %q", c.Name, exposureNames, v)
+		return "", d.refuse("%s wants %s, got %q", key, exposureNames, v)
 	}
 	return exposure, nil
 }
 
-// mcpOnce reads one single-valued node and records that it is set.
-func mcpOnce(c kdl.Node, server string, seen map[string]bool) (string, error) {
-	if err := mcpSingle(c, server, seen); err != nil {
-		return "", err
-	}
-	return mcpValue(c, server)
+// overrides reads toolExposure: one pattern per tool, in file order, so an
+// exact name and a pattern keep the precedence the operator wrote.
+func (d *mcpDoc) overrides(s *MCPServer) error {
+	return d.object(func(pattern string) error {
+		v, err := d.str("toolExposure " + pattern)
+		if err != nil {
+			return err
+		}
+		exposure, err := d.exposure("toolExposure", v)
+		if err != nil {
+			return err
+		}
+		s.Overrides = append(s.Overrides, Override{Pattern: pattern, Exposure: exposure})
+		return nil
+	})
 }
 
-// mcpSingle refuses a second occurrence of a node a server may carry once.
-func mcpSingle(c kdl.Node, server string, seen map[string]bool) error {
-	if seen[c.Name] {
-		return refusal(c.Line, "%s is set twice in server %q", c.Name, server)
+// object reads one JSON object, refusing a key it sees twice, and hands each
+// member to fn in file order. fn reads that member's value.
+func (d *mcpDoc) object(fn func(key string) error) error {
+	if err := d.open('{'); err != nil {
+		return err
 	}
-	seen[c.Name] = true
-	return nil
+	seen := make(map[string]bool, 4)
+	for d.dec.More() {
+		t, err := d.dec.Token()
+		if err != nil {
+			return d.wrap(err)
+		}
+		key, ok := t.(string)
+		if !ok {
+			return d.refuse("expected a key, got %v", t)
+		}
+		if seen[key] {
+			return d.refuse("%q is set twice", key)
+		}
+		seen[key] = true
+		if err := fn(key); err != nil {
+			return err
+		}
+	}
+	return d.close('}')
 }
 
-// mcpSeconds reads a timeout in whole seconds.
-func mcpSeconds(c kdl.Node, server string) (time.Duration, error) {
-	v, err := mcpValue(c, server)
+// pairs reads an object of strings, such as env or headers. A repeated key is
+// the object's own refusal.
+func (d *mcpDoc) pairs(what string) (map[string]string, error) {
+	out := map[string]string{}
+	err := d.object(func(key string) error {
+		v, err := d.str(what + " " + key)
+		if err != nil {
+			return err
+		}
+		out[key] = v
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// strings reads an array of strings, such as args.
+func (d *mcpDoc) strings(what string) ([]string, error) {
+	if err := d.open('['); err != nil {
+		return nil, err
+	}
+	var out []string
+	for d.dec.More() {
+		v, err := d.str(what)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	if err := d.close(']'); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// str reads one string value.
+func (d *mcpDoc) str(what string) (string, error) {
+	var v string
+	if err := d.dec.Decode(&v); err != nil {
+		return "", d.typeRefusal(err, what, "a string")
+	}
+	return v, nil
+}
+
+// boolean reads one true or false.
+func (d *mcpDoc) boolean(what string) (bool, error) {
+	var v bool
+	if err := d.dec.Decode(&v); err != nil {
+		return false, d.typeRefusal(err, what, "true or false")
+	}
+	return v, nil
+}
+
+// number reads one number, which the decoder keeps as its written text.
+func (d *mcpDoc) number(what string) (json.Number, error) {
+	var v json.Number
+	if err := d.dec.Decode(&v); err != nil {
+		return "", d.typeRefusal(err, what, "a number")
+	}
+	return v, nil
+}
+
+// seconds reads a timeout in whole seconds.
+func (d *mcpDoc) seconds() (time.Duration, error) {
+	n, err := d.number("timeout")
 	if err != nil {
 		return 0, err
 	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 0 {
-		return 0, refusal(c.Line, "timeout wants a whole number of seconds, got %q in server %q", v, server)
+	v, err := strconv.Atoi(n.String())
+	if err != nil || v < 0 {
+		return 0, d.refuse("timeout wants a whole number of seconds, got %q", n.String())
 	}
-	return time.Duration(n) * time.Second, nil
+	return time.Duration(v) * time.Second, nil
 }
 
-// mcpSwitch reads a boolean as kdl writes it: a bare true or false.
-func mcpSwitch(c kdl.Node, server string) (bool, error) {
-	v, err := mcpValue(c, server)
+// open reads one opening delimiter.
+func (d *mcpDoc) open(want json.Delim) error {
+	t, err := d.dec.Token()
 	if err != nil {
-		return false, err
+		return d.wrap(err)
 	}
-	switch v {
-	case "true":
-		return true, nil
-	case "false":
-		return false, nil
+	if t != want {
+		return d.refuse("expected %q, got %v", want, t)
 	}
-	return false, refusal(c.Line, "enabled wants true or false, got %q in server %q", v, server)
+	return nil
 }
 
-// mcpValues reads a node's values: at least one, and no block.
-func mcpValues(c kdl.Node, server string) ([]string, error) {
-	if len(c.Children) != 0 {
-		return nil, refusal(c.Line, "%s takes no block, in server %q", c.Name, server)
-	}
-	if len(c.Values) == 0 {
-		return nil, refusal(c.Line, "%s wants a value, in server %q", c.Name, server)
-	}
-	return c.Values, nil
-}
-
-// mcpValue reads one node's single value.
-func mcpValue(c kdl.Node, server string) (string, error) {
-	vals, err := mcpValues(c, server)
+// close reads one closing delimiter.
+func (d *mcpDoc) close(want json.Delim) error {
+	t, err := d.dec.Token()
 	if err != nil {
-		return "", err
+		return d.wrap(err)
 	}
-	if len(vals) != 1 {
-		return "", refusal(c.Line, "%s wants one value, in server %q", c.Name, server)
+	if t != want {
+		return d.refuse("expected %q, got %v", want, t)
 	}
-	return vals[0], nil
+	return nil
 }
 
-// mcpPair reads a node's name and value.
-func mcpPair(c kdl.Node, server string) (string, string, error) {
-	vals, err := mcpValues(c, server)
+// end refuses anything after the document.
+func (d *mcpDoc) end() error {
+	t, err := d.dec.Token()
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
 	if err != nil {
-		return "", "", err
+		return d.wrap(err)
 	}
-	if len(vals) != 2 {
-		return "", "", refusal(c.Line, "%s wants a name and a value, in server %q", c.Name, server)
-	}
-	return vals[0], vals[1], nil
+	return d.refuse("unexpected %v after the document", t)
 }
 
-// mcpNodes reads src into its nodes. internal/kdl's reader refuses the ';'
-// node terminator, and this file accepts it: the shape is written either one
-// node per line or separated by semicolons.
-func mcpNodes(src string) ([]kdl.Node, error) {
-	toks, err := kdl.Scan(src)
-	if err != nil {
-		return nil, scanRefusal(err)
-	}
-	p := mcpReader{toks: toks}
-	return p.block(0)
+// refuse names one problem on the line the decoder has reached.
+func (d *mcpDoc) refuse(format string, args ...any) error {
+	return refusal(d.line(), format, args...)
 }
 
-// mcpReader is mcpNodes' place in the token list.
-type mcpReader struct {
-	toks []kdl.Token
-	i    int
+// typeRefusal names a wrong value type: the decoder knows the offset, so the
+// refusal points at the value rather than at the end of the object.
+func (d *mcpDoc) typeRefusal(err error, what, want string) error {
+	var typ *json.UnmarshalTypeError
+	if errors.As(err, &typ) {
+		return refusal(lineAt(d.src, typ.Offset), "%s wants %s, got %s", what, want, typ.Value)
+	}
+	return d.wrap(err)
 }
 
-// block reads sibling nodes up to EOF, or up to the brace that closes the
-// block opened on line open. open is zero at the top level.
-func (p *mcpReader) block(open int) ([]kdl.Node, error) {
-	var out []kdl.Node
-	for {
-		t := p.toks[p.i]
-		switch {
-		case t.Kind == kdl.EOF:
-			if open > 0 {
-				return nil, refusal(open, "unclosed block")
-			}
-			return out, nil
-		case t.Kind == kdl.RBrace:
-			if open == 0 {
-				return nil, refusal(t.Line, "unexpected %q", t.Value)
-			}
-			p.i++
-			return out, nil
-		case t.Kind == kdl.Ident && t.Value == ";":
-			// An empty terminator separates nothing.
-			p.i++
-		case t.Kind != kdl.Ident:
-			return nil, refusal(t.Line, "expected a node name, got %q", t.Value)
-		default:
-			n, err := p.node()
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, n)
-		}
+// wrap turns a decoder error into a refusal naming its line.
+func (d *mcpDoc) wrap(err error) error {
+	var syn *json.SyntaxError
+	if errors.As(err, &syn) {
+		return refusal(lineAt(d.src, syn.Offset), "invalid JSON: %v", syn)
 	}
+	return refusal(d.line(), "%v", err)
 }
 
-// node reads the node whose name sits at p.i.
-func (p *mcpReader) node() (kdl.Node, error) {
-	name := p.toks[p.i]
-	n := kdl.Node{Name: name.Value, Line: name.Line, Start: name.Offset, End: name.End}
-	p.i++
-	for {
-		t := p.toks[p.i]
-		if t.Kind == kdl.EOF || t.Kind == kdl.LBrace || t.Kind == kdl.RBrace || t.Bol {
-			break
-		}
-		// A terminator sticks to a bare value, because the scanner treats
-		// 5; as one word. A quoted value keeps it as its own token.
-		if t.Kind == kdl.Ident && strings.HasSuffix(t.Value, ";") {
-			if v := strings.TrimSuffix(t.Value, ";"); v != "" {
-				n.Values = append(n.Values, v)
-				n.End = t.End
-			}
-			p.i++
-			return n, nil
-		}
-		n.Values = append(n.Values, t.Value)
-		n.End = t.End
-		p.i++
+// line is the line the decoder has reached.
+func (d *mcpDoc) line() int {
+	return lineAt(d.src, d.dec.InputOffset())
+}
+
+// inServer puts the server's name on a refusal that came from its own object,
+// so a file with several servers names the one to fix.
+func inServer(name string, err error) error {
+	if err == nil {
+		return nil
 	}
-	if p.toks[p.i].Kind != kdl.LBrace {
-		return n, nil
+	var ce *ConfigError
+	if errors.As(err, &ce) {
+		e := *ce
+		e.Err = fmt.Errorf("server %q: %w", name, e.Err)
+		return &e
 	}
-	open := p.toks[p.i]
-	p.i++
-	children, err := p.block(open.Line)
-	if err != nil {
-		return kdl.Node{}, err
+	return err
+}
+
+// lineAt counts the newlines before offset. An offset past the source is the
+// last line, which is where a truncated document fails.
+func lineAt(src []byte, offset int64) int {
+	if offset < 0 {
+		offset = 0
 	}
-	n.Children = children
-	n.End = p.toks[p.i-1].End
-	if t := p.toks[p.i]; t.Kind == kdl.Ident && t.Value == ";" && !t.Bol {
-		p.i++
+	if offset > int64(len(src)) {
+		offset = int64(len(src))
 	}
-	return n, nil
+	return 1 + bytes.Count(src[:offset], []byte("\n"))
 }

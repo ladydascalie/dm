@@ -15,7 +15,7 @@ import (
 )
 
 // ReportMCP writes the MCP listing and returns a refused file's error. A
-// missing mcp.kdl is no MCP, so the ordinary machine prints a listing with a
+// missing mcp.json is no MCP, so the ordinary machine prints a listing with a
 // server count of zero and exits zero.
 func ReportMCP(w io.Writer) error {
 	m, err := LoadMCP()

@@ -177,7 +177,7 @@ func TestReports(t *testing.T) {
 func TestReportShippedTools(t *testing.T) {
 	// The MCP file is the machine's own state; this build pins the shipped
 	// wrappers, so it reads a file that is not there.
-	t.Setenv(MCPConfigEnv, filepath.Join(t.TempDir(), "mcp.kdl"))
+	t.Setenv(MCPConfigEnv, filepath.Join(t.TempDir(), "mcp.json"))
 	home := t.TempDir()
 	cfg := Config{
 		Model:     "test/model",

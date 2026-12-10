@@ -198,7 +198,7 @@ func TestExposureHiddenRefusedByEveryDoor(t *testing.T) {
 	// The debug door reads the definition, so the refusal arrives before the
 	// server starts: the command here would fail if it were dialed.
 	m := MCPConfig{
-		File: "mcp.kdl",
+		File: "mcp.json",
 		Servers: []MCPServer{{
 			Name:      "fake",
 			Enabled:   true,
@@ -227,15 +227,7 @@ func TestExposureHiddenRefusedByEveryDoor(t *testing.T) {
 func TestExposureListingShowsAnUndeclaredTool(t *testing.T) {
 	s := mcpFakeSurface(t)
 	home := mcpHome(t)
-	body := "server \"fake\" {\n    command " + kdlQuote(s.Command) + "\n"
-	for _, a := range s.Args {
-		body += "    args " + kdlQuote(a) + "\n"
-	}
-	for _, k := range sortedMCPKeys(s.Env) {
-		body += "    env " + kdlQuote(k) + " " + kdlQuote(s.Env[k]) + "\n"
-	}
-	body += "    exposure \"direct\"\n    tool-exposure \"fail\" \"hidden\"\n}\n"
-	writeMCPAt(t, home, body)
+	writeMCPFake(t, home, s, "direct", map[string]string{"fail": "hidden"})
 
 	var buf strings.Builder
 	cfg := Config{Workspace: t.TempDir()}

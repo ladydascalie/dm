@@ -1,8 +1,8 @@
 package sin
 
-// sin's MCP file: one KDL document that defines every server sin connects to
-// and the tools it declares from it. Nothing here connects. A definition is
-// read, resolved and handed to a transport.
+// sin's MCP file: one JSON document in the shape every MCP client uses, which
+// defines every server sin connects to and the tools it declares. Nothing here
+// connects. A definition is read, resolved and handed to a transport.
 
 import (
 	"context"
@@ -18,15 +18,16 @@ import (
 // MCPConfigEnv points sin at its MCP file.
 const MCPConfigEnv = "SIN_MCP_CONFIG"
 
-// mcpName is sin's own MCP file inside its config directory.
-const mcpName = "mcp.kdl"
+// mcpName is sin's own MCP file inside its config directory. The name and the
+// shape follow the client convention, so a block pasted from a README works.
+const mcpName = "mcp.json"
 
 // defaultMCPTimeout is the request timeout a server that names none gets.
 const defaultMCPTimeout = 60 * time.Second
 
-// MCPServer is one server node of sin's mcp.kdl, resolved for use. A command
-// selects the stdio transport, a url selects streamable HTTP, and the exposure
-// decides how far each of its tools reaches.
+// MCPServer is one mcpServers entry of sin's mcp.json, resolved for use. A
+// command selects the stdio transport, a url selects streamable HTTP, and the
+// exposure decides how far each of its tools reaches.
 type MCPServer struct {
 	Name    string
 	Enabled bool

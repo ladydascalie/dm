@@ -445,7 +445,7 @@ func TestCodeBridgeRefusesAHiddenTool(t *testing.T) {
 	r := newRegistry(toolsConfig{
 		root:     t.TempDir(),
 		sh:       pane,
-		mcp:      &MCPConfig{File: "mcp.kdl", Servers: []MCPServer{server}},
+		mcp:      &MCPConfig{File: "mcp.json", Servers: []MCPServer{server}},
 		stateDir: t.TempDir(),
 	})
 	t.Cleanup(r.closeMCP)
