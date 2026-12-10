@@ -11,22 +11,30 @@ import (
 
 // Harness is one agent binary a lane can run. The table below is the only
 // place a harness is spelled: a caller names it, and this type owns the binary,
-// the argv and the way its program announces that it is up.
+// the argv builder and the way its program announces that it is up.
 type Harness struct {
 	name    string
 	binary  string
 	reports bool
+	argv    argvFunc
 }
+
+// argvFunc spells one harness's part of a lane's line: the assignments only it
+// needs, the program and its flags. It receives the row so the program comes
+// from the row's binary field instead of a second literal.
+type argvFunc func(h Harness, env []string, role, tools, sessionDir string) []string
 
 // ReadyTimeout is how long a launch waits for a program that reports OSC 7501
 // to answer.
 const ReadyTimeout = 30 * time.Second
 
-// harnesses is the launch table. pi is the default, so a plan that never names
-// a harness gets the bytes it always got.
+// harnesses is the launch table. Every row carries its own argv builder, so a
+// row that names none is refused by HarnessFor instead of launching another
+// harness's flags. pi is the default, so a plan that never names a harness gets
+// the bytes it always got.
 var harnesses = map[string]Harness{
-	plan.HarnessPi:  {name: plan.HarnessPi, binary: "pi", reports: true},
-	plan.HarnessSin: {name: plan.HarnessSin, binary: "dm", reports: false},
+	plan.HarnessPi:  {name: plan.HarnessPi, binary: "pi", reports: true, argv: piArgv},
+	plan.HarnessSin: {name: plan.HarnessSin, binary: "dm", reports: false, argv: sinArgv},
 }
 
 // HarnessFor resolves the name a plan carries. Empty is pi, because that is
@@ -38,6 +46,11 @@ func HarnessFor(name string) (Harness, error) {
 	h, ok := harnesses[name]
 	if !ok {
 		return Harness{}, fmt.Errorf("unknown harness %q, want pi or sin", name)
+	}
+	// A row with no builder would launch the wrong program with another
+	// harness's flags, so the table refuses it here.
+	if h.argv == nil {
+		return Harness{}, fmt.Errorf("harness %q has no argv builder", name)
 	}
 	return h, nil
 }
@@ -65,26 +78,36 @@ func (h Harness) readyDeadline(now time.Time) time.Time {
 }
 
 // Args is the full argv a pane runs after exec env: the lane's environment
-// assignments, the program, then its flags. The assignments precede the program
-// so the program and every shell under it inherit the lane marker.
+// assignments, then the harness's own part. The assignments precede the program
+// so the program and every shell under it inherit the lane marker. The row's
+// builder spells the rest, so Args names no harness and has no fallthrough. A
+// caller holds a Harness from HarnessFor, which refuses a row with no builder.
 func (h Harness) Args(env []string, role, tools, sessionDir string) []string {
 	argv := make([]string, 0, len(env)+8)
 	argv = append(argv, env...)
-	if h.name == plan.HarnessSin {
-		// dm sin has no flag that takes an allowlist: --tools is its report
-		// switch and refuses a value. The list rides the environment untouched
-		// until sin enforces it.
-		argv = append(argv, "DM_TOOLS="+toolsOrDefault(role, tools))
-		argv = append(argv, h.binary, "sin", "--resume", "-s", laneSession(env, sessionDir))
-		return argv
-	}
-	// Pi is the fallthrough: HarnessFor refuses any name outside the table, so
-	// a new entry states its own argv here.
-	return append(argv, h.binary,
+	return append(argv, h.argv(h, env, role, tools, sessionDir)...)
+}
+
+// piArgv is pi's part of the line: no skills, no MCP, a tool allowlist and a
+// session directory inside the encounter.
+func piArgv(h Harness, _ []string, role, tools, sessionDir string) []string {
+	return []string{
+		h.binary,
 		"--no-skills", "--no-mcp",
 		"--tools", toolsOrDefault(role, tools),
 		"--session-dir", sessionDir,
-	)
+	}
+}
+
+// sinArgv is sin's part of the line. dm sin has no flag that takes an
+// allowlist: --tools is its report switch and refuses a value, so the list
+// rides the environment untouched until sin enforces it. The resume names the
+// lane's session.
+func sinArgv(h Harness, env []string, role, tools, sessionDir string) []string {
+	return []string{
+		"DM_TOOLS=" + toolsOrDefault(role, tools),
+		h.binary, "sin", "--resume", "-s", laneSession(env, sessionDir),
+	}
 }
 
 // toolsOrDefault is the allowlist a lane gets when the plan names none: the

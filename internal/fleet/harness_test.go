@@ -73,6 +73,31 @@ func TestSinForwardsTheToolsListUnchanged(t *testing.T) {
 	t.Fatalf("the sin lane carries no tools restriction: %v", args)
 }
 
+// A row with no argv builder is refused by name. The table cannot launch it
+// with another harness's flags, because HarnessFor never hands one out.
+func TestAHarnessRowWithoutABuilderIsRefused(t *testing.T) {
+	harnesses["nobuilder"] = Harness{name: "nobuilder", binary: "nobuilder"}
+	t.Cleanup(func() { delete(harnesses, "nobuilder") })
+
+	_, err := HarnessFor("nobuilder")
+	if err == nil || !strings.Contains(err.Error(), `harness "nobuilder" has no argv builder`) {
+		t.Fatalf("HarnessFor(nobuilder) = %v, want the missing-builder refusal", err)
+	}
+}
+
+// Every row the table actually carries answers a builder, so the refusal above
+// is a guard, not the normal path.
+func TestEveryTableRowHasABuilder(t *testing.T) {
+	for name, h := range harnesses {
+		if h.argv == nil {
+			t.Fatalf("row %q has no argv builder", name)
+		}
+		if _, err := HarnessFor(name); err != nil {
+			t.Fatalf("row %q is refused: %v", name, err)
+		}
+	}
+}
+
 // sin is quiet until its first turn, so it cannot answer the ready poll.
 func TestSinDoesNotReportAStatus(t *testing.T) {
 	sin, _ := HarnessFor("sin")
