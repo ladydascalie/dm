@@ -65,6 +65,15 @@ func PaneSockAt(root, name, id string) string {
 // PaneSock is the unix socket one pane's mux listens on.
 func PaneSock(name, id string) string { return PaneSockAt(StateDir(), name, id) }
 
+// MCPSockAt is the unix socket one session's MCP pool listens on, rooted at
+// the given state dir.
+func MCPSockAt(root, name string) string {
+	return filepath.Join(SessionDirAt(root, name), "mcp.sock")
+}
+
+// MCPSock is the unix socket one session's MCP pool listens on.
+func MCPSock(name string) string { return MCPSockAt(StateDir(), name) }
+
 // StatePathAt is the session's state file, rooted at the given state dir.
 func StatePathAt(root, name string) string {
 	return filepath.Join(SessionDirAt(root, name), "state.json")

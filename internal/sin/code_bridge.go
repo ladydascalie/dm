@@ -496,7 +496,7 @@ func bridgeNonce() (string, error) {
 // the harness's memory through its own frame.
 func readBridgeFrame(r *bufio.Reader) (bridgeFrame, error) {
 	var frame bridgeFrame
-	line, err := readBoundedLine(r)
+	line, err := readBoundedLine(r, bridgeFrameCap)
 	if err != nil {
 		return frame, err
 	}
@@ -507,14 +507,14 @@ func readBridgeFrame(r *bufio.Reader) (bridgeFrame, error) {
 }
 
 // readBoundedLine reads up to the newline, refusing a line past the cap before
-// it is buffered whole.
-func readBoundedLine(r *bufio.Reader) ([]byte, error) {
+// it is buffered whole. The bridge and the pool each name their own cap.
+func readBoundedLine(r *bufio.Reader, limit int) ([]byte, error) {
 	var line []byte
 	for {
 		chunk, err := r.ReadSlice('\n')
 		line = append(line, chunk...)
-		if len(line) > bridgeFrameCap {
-			return nil, fmt.Errorf("frame of over %d bytes", bridgeFrameCap)
+		if len(line) > limit {
+			return nil, fmt.Errorf("frame of over %d bytes", limit)
 		}
 		switch {
 		case err == bufio.ErrBufferFull:
