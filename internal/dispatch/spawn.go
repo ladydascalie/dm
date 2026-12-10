@@ -91,7 +91,7 @@ func SpawnMinions(ctx context.Context, h fleet.Client, in SpawnInput) (SpawnResu
 	// and pi when the process tree names neither. The plan field wins.
 	detected := ""
 	if p.Harness == "" {
-		detected = detectHarness(os.Getpid(), procAt)
+		detected = detectHarness(os.Getpid(), procAt, os.Getenv)
 	}
 	harnessName := runHarness(p, detected)
 	if note := detectedNote(p, harnessName); note != "" {

@@ -30,6 +30,11 @@ import (
 // under one subheader and out of the operator's dev runs.
 const sinShelfGroup = "sin"
 
+// harnessEnv marks every command sin runs, so the command and every child it
+// starts can name the harness they run under. dispatch's harness walk reads the
+// same name.
+const harnessEnv = "DM_HARNESS"
+
 // dmRunner is sin's Runner over dm's CLI: a command leaves as text written into
 // a shelf pane, and the pane owns the shell, the environment and the
 // scrollback. sin keeps one shelf pane per session, so the operator can scroll
@@ -108,8 +113,11 @@ func (r *dmRunner) Exec(ctx context.Context, cmdline string) (string, int, error
 		return "", -1, err
 	}
 
-	line := fmt.Sprintf("/bin/sh %s > %s 2>&1; printf '%%s' $? > %s",
-		shellQuote(script), shellQuote(out), shellQuote(status))
+	// The marker rides the command's own environment, so the script and every
+	// child it starts see it. exec replaces the subshell, not the shelf pane's
+	// shell: the capture after it still runs and the pane survives the command.
+	line := fmt.Sprintf("( exec env %s /bin/sh %s > %s 2>&1 ); printf '%%s' $? > %s",
+		shellQuote(harnessEnv+"=sin"), shellQuote(script), shellQuote(out), shellQuote(status))
 	// A failed write may mean the pane died. Check it: a dead pane is
 	// re-created by ensure, and the same line is written once more. One lost
 	// pane must not lose the command.

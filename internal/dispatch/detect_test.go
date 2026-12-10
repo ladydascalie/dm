@@ -8,6 +8,16 @@ import (
 	"dm/internal/plan"
 )
 
+// markedEnv answers the marker a command carries.
+func markedEnv(v string) func(string) string {
+	return func(name string) string {
+		if name == harnessEnv {
+			return v
+		}
+		return ""
+	}
+}
+
 // fakeTree is a process tree a test hands the walk, so the harness rule is
 // proved without building processes.
 type fakeTree map[int]Process
@@ -24,7 +34,7 @@ func TestDetectHarnessPicksPiAncestry(t *testing.T) {
 		38: {Argv: []string{"/usr/bin/dm", "__pane", "--id", "w1p1"}, PPID: 1},
 		1:  {Argv: []string{"/sbin/init"}, PPID: 0},
 	}
-	if got := detectHarness(40, tree.at); got != plan.HarnessPi {
+	if got := detectHarness(40, tree.at, noEnv); got != plan.HarnessPi {
 		t.Fatalf("detected %q, want %q", got, plan.HarnessPi)
 	}
 }
@@ -35,7 +45,7 @@ func TestDetectHarnessPicksSinAncestry(t *testing.T) {
 		39: {Argv: []string{"/home/b/.local/bin/dm", "sin", "-s", "dungeon"}, PPID: 38},
 		38: {Argv: []string{"/usr/bin/zsh"}, PPID: 1},
 	}
-	if got := detectHarness(40, tree.at); got != plan.HarnessSin {
+	if got := detectHarness(40, tree.at, noEnv); got != plan.HarnessSin {
 		t.Fatalf("detected %q, want %q", got, plan.HarnessSin)
 	}
 }
@@ -43,7 +53,7 @@ func TestDetectHarnessPicksSinAncestry(t *testing.T) {
 // A sin binary outside dm is sin too.
 func TestDetectHarnessPicksABareSin(t *testing.T) {
 	tree := fakeTree{2: {Argv: []string{"/usr/local/bin/sin"}, PPID: 1}}
-	if got := detectHarness(2, tree.at); got != plan.HarnessSin {
+	if got := detectHarness(2, tree.at, noEnv); got != plan.HarnessSin {
 		t.Fatalf("detected %q, want %q", got, plan.HarnessSin)
 	}
 }
@@ -55,7 +65,7 @@ func TestNoHarnessInTheTreePicksPi(t *testing.T) {
 		38: {Argv: []string{"/usr/bin/dm", "__server", "-s", "main"}, PPID: 1},
 		1:  {Argv: []string{"/sbin/init"}, PPID: 0},
 	}
-	detected := detectHarness(40, tree.at)
+	detected := detectHarness(40, tree.at, noEnv)
 	if detected != "" {
 		t.Fatalf("detected %q in a tree with no harness", detected)
 	}
@@ -67,8 +77,54 @@ func TestNoHarnessInTheTreePicksPi(t *testing.T) {
 // A name the walk cannot read ends the walk without a guess.
 func TestDetectHarnessStopsWhenAProcessIsGone(t *testing.T) {
 	tree := fakeTree{40: {Argv: []string{"/usr/bin/zsh"}, PPID: 39}}
-	if got := detectHarness(40, tree.at); got != "" {
+	if got := detectHarness(40, tree.at, noEnv); got != "" {
 		t.Fatalf("detected %q past a missing parent", got)
+	}
+}
+
+// A marker sin put on the command beats an empty walk: the command runs in a
+// shelf pane, so sin is not an ancestor.
+func TestTheSinMarkerBeatsAnEmptyWalk(t *testing.T) {
+	tree := fakeTree{
+		40: {Argv: []string{"/usr/bin/zsh"}, PPID: 39},
+		39: {Argv: []string{"/usr/bin/dm", "__pane", "--id", "w1p1"}, PPID: 1},
+	}
+	if got := detectHarness(40, tree.at, markedEnv(plan.HarnessSin)); got != plan.HarnessSin {
+		t.Fatalf("detected %q, want the marker %q", got, plan.HarnessSin)
+	}
+}
+
+// A marker of pi beats a walk that would say sin. The plan field still beats
+// both, which runHarness keeps.
+func TestThePiMarkerBeatsASinWalk(t *testing.T) {
+	tree := fakeTree{
+		40: {Argv: []string{"/usr/bin/zsh"}, PPID: 39},
+		39: {Argv: []string{"/usr/bin/dm", "sin", "-s", "dungeon"}, PPID: 1},
+	}
+	detected := detectHarness(40, tree.at, markedEnv(plan.HarnessPi))
+	if detected != plan.HarnessPi {
+		t.Fatalf("detected %q, want the marker %q", detected, plan.HarnessPi)
+	}
+	if got := runHarness(plan.Plan{Harness: plan.HarnessSin}, detected); got != plan.HarnessSin {
+		t.Fatalf("the plan field lost to the marker: %q", got)
+	}
+}
+
+// A stray value is not a refusal: it falls through to the walk.
+func TestAnUnknownMarkerFallsThroughToTheWalk(t *testing.T) {
+	sinTree := fakeTree{
+		40: {Argv: []string{"/usr/bin/zsh"}, PPID: 39},
+		39: {Argv: []string{"/usr/bin/dm", "sin", "-s", "dungeon"}, PPID: 1},
+	}
+	if got := detectHarness(40, sinTree.at, markedEnv("deno")); got != plan.HarnessSin {
+		t.Fatalf("detected %q, want the walk's %q", got, plan.HarnessSin)
+	}
+	emptyTree := fakeTree{
+		40: {Argv: []string{"/usr/bin/zsh"}, PPID: 39},
+		39: {Argv: []string{"/usr/bin/dm", "__pane"}, PPID: 1},
+	}
+	if got := detectHarness(40, emptyTree.at, markedEnv("deno")); got != "" {
+		t.Fatalf("detected %q past an unknown marker", got)
 	}
 }
 

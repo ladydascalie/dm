@@ -14,6 +14,11 @@ import (
 // an environment variable: a sin pane carries DM_PANE and DM_SESSION but no
 // harness marker, while pi's own shell env carries variables sin never sets.
 
+// harnessEnv is the marker a harness puts on every command it runs. sin writes
+// it into its shelf-pane line; the walk reads it before anything else, because
+// sin is a sibling of the command, not an ancestor.
+const harnessEnv = "DM_HARNESS"
+
 // harnessWalkLimit bounds the walk. A process tree is shallow, and a broken
 // trace that names itself as its own parent must not spin.
 const harnessWalkLimit = 64
@@ -24,10 +29,33 @@ type Process struct {
 	PPID int
 }
 
-// detectHarness walks up from pid and answers the nearest harness process: pi,
-// sin, or "" when the tree names neither. at reads one process, so a test hands
-// it a fake tree instead of building one.
-func detectHarness(pid int, at func(int) (Process, bool)) string {
+// detectHarness answers the harness this process runs under: the marker a
+// harness put in its environment, then the nearest harness ancestor, then ""
+// when neither names one. at and env are parameters, so a test hands it a fake
+// tree and a fake environment instead of building either.
+func detectHarness(pid int, at func(int) (Process, bool), env func(string) string) string {
+	if env != nil {
+		if h := markerHarness(env(harnessEnv)); h != "" {
+			return h
+		}
+	}
+	return walkHarness(pid, at)
+}
+
+// markerHarness accepts only the two harness names. A stray variable is not a
+// refusal: an unknown value falls through to the walk, because a bad export
+// must not stop a plan.
+func markerHarness(v string) string {
+	switch v {
+	case plan.HarnessPi, plan.HarnessSin:
+		return v
+	}
+	return ""
+}
+
+// walkHarness walks up from pid and answers the nearest harness process: pi,
+// sin, or "" when the tree names neither.
+func walkHarness(pid int, at func(int) (Process, bool)) string {
 	for i := 0; i < harnessWalkLimit && pid > 0; i++ {
 		p, ok := at(pid)
 		if !ok {
