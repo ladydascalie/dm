@@ -1,11 +1,18 @@
 package sin
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	provisionkit "dm/internal/provision/kit"
 )
+
+// kitPath is where the embedded kit lives in the checkout. An embedded skill
+// keeps that path, so a reader can find the same file in the repo.
+const kitPath = "internal/provision/kit"
 
 // Skill is a directory with a SKILL.md, per the Agent Skills specification.
 // The model sees the name and the description on every call and loads the body
@@ -14,8 +21,17 @@ import (
 type Skill struct {
 	Name        string
 	Description string
-	Path        string
-	Dir         string
+	// Path is the file the body came from, or its checkout path when the skill
+	// is embedded.
+	Path string
+	// Dir is the directory the body's relative paths resolve against.
+	Dir string
+	// Body is the instructions without the frontmatter, read once at
+	// discovery. An embedded skill has no file to read, so both kinds carry
+	// their body here and the loader reads nothing.
+	Body string
+	// Embedded is true for a skill carried inside dm's binary.
+	Embedded bool
 	// Hidden is disable-model-invocation: the skill is not advertised and the
 	// model cannot load it. The operator still can, by name.
 	Hidden bool
@@ -38,27 +54,26 @@ func skillDirs(root, home string) []string {
 	return dirs
 }
 
+// discoverSkills reads every skill the directories offer, then the kit dm
+// carries. The kit is last, so a project or user skill of the same name still
+// wins and the operator keeps the override.
 func discoverSkills(dirs []string) []Skill {
 	byName := map[string]Skill{}
 	for _, dir := range dirs {
 		for _, path := range findSkillFiles(dir) {
-			meta, _ := parseFrontmatter(path)
-			name := strings.TrimSpace(meta["name"])
-			desc := strings.TrimSpace(meta["description"])
-			if name == "" || desc == "" {
+			b, err := os.ReadFile(path)
+			if err != nil {
 				continue
 			}
-			if _, taken := byName[name]; taken {
-				continue
-			}
-			byName[name] = Skill{
-				Name:        name,
-				Description: desc,
-				Path:        path,
-				Dir:         filepath.Dir(path),
-				Hidden:      meta["disable-model-invocation"] == "true",
-			}
+			addSkill(byName, path, b, false)
 		}
+	}
+	for _, path := range findKitSkillFiles() {
+		b, err := provisionkit.FS.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		addSkill(byName, filepath.Join(kitPath, path), b, true)
 	}
 
 	out := make([]Skill, 0, len(byName))
@@ -67,6 +82,29 @@ func discoverSkills(dirs []string) []Skill {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// addSkill parses one SKILL.md and records it when its name is free. byName
+// keeps the first claim, so discovery order is override order.
+func addSkill(byName map[string]Skill, path string, data []byte, embedded bool) {
+	meta, body := parseFrontmatterBytes(data)
+	name := strings.TrimSpace(meta["name"])
+	desc := strings.TrimSpace(meta["description"])
+	if name == "" || desc == "" {
+		return
+	}
+	if _, taken := byName[name]; taken {
+		return
+	}
+	byName[name] = Skill{
+		Name:        name,
+		Description: desc,
+		Path:        path,
+		Dir:         filepath.Dir(path),
+		Body:        body,
+		Embedded:    embedded,
+		Hidden:      meta["disable-model-invocation"] == "true",
+	}
 }
 
 // findSkillFiles walks a directory for SKILL.md, at most three levels deep, so a
@@ -103,15 +141,38 @@ func findSkillFiles(dir string) []string {
 	return out
 }
 
-// parseFrontmatter reads the subset of YAML that skills use: plain scalars,
-// quoted scalars, and the folded and literal block forms. It returns the body
-// with the frontmatter removed.
+// findKitSkillFiles walks the embedded kit for SKILL.md. The kit is generated
+// from skills/, so this reads exactly the files provision would mount.
+func findKitSkillFiles() []string {
+	var out []string
+	_ = fs.WalkDir(provisionkit.FS, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if d.Name() == "SKILL.md" {
+			out = append(out, path)
+		}
+		return nil
+	})
+	sort.Strings(out)
+	return out
+}
+
+// parseFrontmatter reads a SKILL.md from disk and parses it.
 func parseFrontmatter(path string) (map[string]string, string) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, ""
 	}
-	text := strings.ReplaceAll(string(b), "\r\n", "\n")
+	return parseFrontmatterBytes(b)
+}
+
+// parseFrontmatterBytes reads the subset of YAML that skills use: plain
+// scalars, quoted scalars, and the folded and literal block forms. It returns
+// the body with the frontmatter removed. A disk skill and an embedded one take
+// this same path.
+func parseFrontmatterBytes(data []byte) (map[string]string, string) {
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	if !strings.HasPrefix(text, "---\n") {
 		return map[string]string{}, text
 	}
@@ -172,10 +233,13 @@ func skillsPrompt(skills []Skill) string {
 }
 
 // skillBody returns a skill's instructions without its frontmatter, headed by
-// its directory, so paths relative to the skill resolve.
+// its directory, so paths relative to the skill resolve. An embedded skill
+// names the kit path instead: it has no directory of its own on disk.
 func skillBody(s Skill) string {
-	_, body := parseFrontmatter(s.Path)
-	return "Skill `" + s.Name + "` in " + s.Dir + "\n\n" + body
+	if s.Embedded {
+		return "Skill `" + s.Name + "` is built in: " + s.Dir + "\n\n" + s.Body
+	}
+	return "Skill `" + s.Name + "` in " + s.Dir + "\n\n" + s.Body
 }
 
 // loadSkill is the model's door: a hidden skill is not its to open.

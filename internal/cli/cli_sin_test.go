@@ -99,7 +99,8 @@ func TestSinHeadlessFlags(t *testing.T) {
 		{
 			name: "prompt prints the parts and both prompts",
 			args: []string{"sin", "--prompt"},
-			want: []string{"preamble  ", "context   ", "Test house rule.", "skills    1 advertised", "total     ", "--- fold  prompts/fold.md"},
+			// demo plus the two built-in kit skills; quiet is hidden.
+			want: []string{"preamble  ", "context   ", "Test house rule.", "skills    3 advertised", "total     ", "--- fold  prompts/fold.md"},
 		},
 		{
 			name: "stats prints the timetable",
@@ -122,7 +123,17 @@ func TestSinHeadlessFlags(t *testing.T) {
 		{
 			name: "skills print the discovery",
 			args: []string{"sin", "--skills"},
-			want: []string{"advertised  demo", "hidden      quiet", filepath.Join(work, ".agents", "skills", "demo", "SKILL.md")},
+			want: []string{
+				"advertised  demo",
+				"hidden      quiet",
+				filepath.Join(work, ".agents", "skills", "demo", "SKILL.md"),
+				// The kit ships inside the binary, and the row names its
+				// checkout path rather than a directory discovery walked.
+				"advertised  dm-fleet",
+				"advertised  dungeon",
+				filepath.Join("internal", "provision", "kit", "dm-fleet", "SKILL.md"),
+				filepath.Join("internal", "provision", "kit", "dungeon", "SKILL.md"),
+			},
 		},
 		{
 			name: "once still prints one frame",
