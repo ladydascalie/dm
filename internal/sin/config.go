@@ -17,16 +17,6 @@ import (
 // DefaultModel is what a config with no model runs on.
 const DefaultModel = "deepseek/deepseek-v4.1-flash-1017"
 
-// DefaultRounds is how many model rounds a turn may run before the gate asks
-// the operator whether to carry on. It is the fallback for a config that sets
-// no allowance.
-//
-// The number is the point where the gate asks, not where a turn stops, so it
-// can afford to be generous: one long turn is often a whole task, and a
-// question at 24 rounds turns routine work into an interruption. Four times
-// that is the floor.
-const DefaultRounds = 96
-
 // Config is everything the core needs. Nothing here is a plugin point.
 type Config struct {
 	Model     string
@@ -47,8 +37,11 @@ type Config struct {
 	// SIN_TURN_LIMIT turns it on, and then it asks its own question, doubling
 	// on a Continue for the rest of the turn.
 	TurnLimit int
-	// Rounds is the turn's allowance: how many model rounds run before the
-	// gate asks the operator whether to carry on.
+	// Rounds is the turn's cap: how many model rounds run before the gate asks
+	// the operator whether to carry on. Zero is no cap, and that is the
+	// default: a turn runs until the model stops or the operator aborts it.
+	// Nothing else invents an allowance, because a number the operator never
+	// set is a question they never asked for.
 	Rounds int
 	// Runtime names the interpreter the run tool drives. "auto" probes the
 	// PATH at call time; any other value must resolve at call time.
@@ -163,7 +156,6 @@ func LoadConfig() (Config, error) {
 		Model:   os.Getenv("SIN_MODEL"),
 		Dir:     dir,
 		State:   filepath.Join(stateHome(), "sin"),
-		Rounds:  DefaultRounds,
 		Runtime: RuntimeAuto,
 	}
 	fs, err := readSettings(dir)

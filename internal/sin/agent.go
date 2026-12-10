@@ -299,10 +299,12 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 
 	// The allowance is a block, and a Continue extends it by the same block, so
 	// the operator's answer is about how much longer, never a fraction of it.
+	//
+	// Zero is no cap, and that is the default: nothing here invents a number.
+	// A cap the operator never set would be a question they never asked for,
+	// and it would stop a turn that is doing exactly what it was told. The
+	// token cap is the other bound, and it is off unless set too.
 	allowance := a.rounds
-	if allowance < 1 {
-		allowance = DefaultRounds
-	}
 	limit := a.limit
 	round := 0
 
@@ -393,7 +395,11 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 
 		round++
-		if round < allowance {
+		// No allowance is no round gate: the turn runs until the model stops
+		// asking for tools or the operator aborts it. esc is what bounds it,
+		// and the turn is still one goroutine, so an unlimited turn is still
+		// interruptible.
+		if allowance < 1 || round < allowance {
 			continue
 		}
 		// The boundary: the allowance is spent and the model still wants tools.

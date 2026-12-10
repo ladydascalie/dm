@@ -26,13 +26,13 @@ func ReportConfig(w io.Writer, cfg Config) {
 		fmt.Fprintf(w, "turn cap off\n")
 	}
 	// The allowance is the other half of a turn's limit: the gate asks when the
-	// cap or the round count is reached. A config built by hand may leave it
-	// zero, so the row names the allowance a turn would really get.
-	rounds := cfg.Rounds
-	if rounds < 1 {
-		rounds = DefaultRounds
+	// cap or the round count is reached. Zero is no cap, and that is the
+	// default, so the row says off rather than borrowing a number nothing set.
+	if cfg.Rounds > 0 {
+		fmt.Fprintf(w, "%-8s %d rounds\n", "rounds", cfg.Rounds)
+	} else {
+		fmt.Fprintf(w, "%-8s off\n", "rounds")
 	}
-	fmt.Fprintf(w, "%-8s %d rounds\n", "rounds", rounds)
 	// The hide list is a setting, not a discovery result: it says which skills
 	// the prompt leaves out before discovery even runs.
 	if len(cfg.SkillsHide) > 0 {

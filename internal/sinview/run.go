@@ -29,8 +29,9 @@ type Options struct {
 	// Resume starts with the session picker open, so a run chooses which of
 	// this workspace's sessions to continue instead of always taking main.
 	Resume bool
-	// Rounds is this run's turn allowance: how many rounds the gate lets the
-	// turn run before it asks. Zero leaves the config to decide.
+	// Rounds is this run's turn cap: how many rounds the gate lets the turn
+	// run before it asks. Zero leaves the config to decide, and the config's
+	// own zero is no cap, so an unflagged run runs until the model stops.
 	Rounds   int
 	Interval time.Duration
 	Out      io.Writer

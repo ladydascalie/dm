@@ -200,10 +200,19 @@ agents, split units. Do not idle on a long wait.
 
 ## The gate
 
-A turn spends a round allowance, and `rounds` in the lane's `config.kdl` sets
-it. The default is 96. When the allowance is spent and the model still wants a
-tool, the turn stops to ask instead of giving up quietly. A Continue buys the
-same block again, so the next gate comes one block later.
+Rounds is off by default. A turn runs until the model stops asking for tools or
+the operator aborts it with esc, and no round question is asked, because nothing
+invented a number the operator never set.
+
+Setting `rounds N` in the lane's `config.kdl`, `SIN_ROUNDS=N`, or `--rounds N`
+turns the question back on. The turn then runs N rounds; when the block is spent
+and the model still wants a tool, the turn stops to ask instead of giving up
+quietly. A Continue buys the same block again, so the next gate comes one block
+later. All three refuse a value below 1, because a cap of zero would be a second
+way to say no cap.
+
+The token cap is separate and is also off by default. Set `turn limit` or
+`SIN_TURN_LIMIT` to bound a turn's spend instead of its rounds.
 
 The ask announces itself on the box under the lane's own key:
 `gate/<encounter>/<minion>` when the pane carries `DM_ENCOUNTER` and
@@ -213,10 +222,10 @@ The ask announces itself on the box under the lane's own key:
 dm msg list --prefix gate/ --json | jq -r '.entries[] | [.key, .msg, .body] | @tsv'
 ```
 
-One line names the ask id and the decision: `a7: continue after 96 rounds,
-$0.42 this turn`. The body carries the pane, the rounds, the allowance and the
-turn's cost, one per line. Read the body before you decide, because the cost is
-the part the lane cannot judge for you.
+One line names the ask id and the decision: `a7: continue after 24 rounds,
+$0.42 this turn`, where 24 is the cap the layer set. The body carries the pane,
+the rounds, the allowance and the turn's cost, one per line. Read the body
+before you decide, because the cost is the part the lane cannot judge for you.
 
 Answer with the ask id, and the answer on stdin. Continue is option 0, Hand off
 is option 1:
