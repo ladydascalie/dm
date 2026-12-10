@@ -16,6 +16,7 @@ import (
 	"sync"
 	"unicode"
 
+	"dm/internal/cells"
 	"dm/internal/palette"
 	"dm/internal/segment"
 	"dm/internal/sin"
@@ -765,6 +766,7 @@ var commandTable = []commandEntry{
 	{Name: "/session", Hint: "switch to a session, or list them", Arg: true},
 	{Name: "/system-prompt", Hint: "show the prompt every call sends"},
 	{Name: "/timeline", Hint: "show the session's timetable"},
+	{Name: "/keybindings", Hint: "show the keys the frame answers"},
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
 }
 
@@ -822,6 +824,8 @@ func (m *model) command(text string) []tui.Cmd {
 		m.showSystemPrompt()
 	case "/timeline":
 		m.showTimeline()
+	case "/keybindings":
+		m.showKeybindings()
 	case "/fold":
 		return m.fold()
 	}
@@ -934,6 +938,72 @@ func (m *model) showSystemPrompt() {
 	sin.ReportPrompt(&b, prompts)
 	header := fmt.Sprintf("system prompt  %d chars  pgup/pgdown scroll  any other key closes", len(prompts.System))
 	m.openPanel(append([]string{header}, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...))
+}
+
+// keyEntry is one key the frame answers and what it does, as the panel prints
+// it. The panel is the one place the keys are listed, so a binding and its
+// sentence cannot drift apart.
+type keyEntry struct {
+	keys  string
+	label string
+}
+
+// keySections groups the bindings by where they are live: the frame itself, the
+// command picker the line opens, and the session picker. The frame's footer
+// carries none of them: /keybindings is how the operator reads them.
+var keySections = []struct {
+	title string
+	keys  []keyEntry
+}{
+	{"the frame", []keyEntry{
+		{"enter", "send the line, or run the command it names"},
+		{"esc", "cancel: drop the line, or abort the turn in flight"},
+		{"ctrl+c", "quit, or abort the turn in flight"},
+		{"shift+enter", "break the line"},
+		{"up / down", "recall a sent line, newest first"},
+		{"left / right", "move the caret"},
+		{"ctrl+a / ctrl+e", "caret to the start / end of the line"},
+		{"ctrl+w", "delete the word before the caret"},
+		{"ctrl+u", "clear the line"},
+		{"pgup / pgdown", "scroll the conversation half a screen"},
+		{"home / end", "jump to the top / tail"},
+		{"ctrl+g", "edit the line in $EDITOR"},
+		{"ctrl+v", "attach a clipboard image"},
+		{"ctrl+x", "drop the attachments"},
+		{"ctrl+t", "show or hide thinking"},
+		{"ctrl+o", "expand or collapse tool output"},
+		{"/", "list the commands"},
+	}},
+	{"the commands, while the line starts with /", []keyEntry{
+		{"up / down", "move the selection"},
+		{"tab", "complete the highlighted command"},
+		{"enter", "run the highlighted command"},
+	}},
+	{"the session picker, at /session or -r", []keyEntry{
+		{"enter", "open the session"},
+		{"ctrl+d", "delete its log"},
+		{"esc", "close the list, or quit the start-up picker"},
+	}},
+}
+
+// showKeybindings puts the keys over the transcript until the next key. The
+// panel is reached by typing the command, so the frame teaches no key it does
+// not have to and the list can grow without spending a row of every frame.
+func (m *model) showKeybindings() {
+	col := 0
+	for _, s := range keySections {
+		for _, k := range s.keys {
+			col = max(col, cells.Cells(k.keys))
+		}
+	}
+	lines := []string{"keybindings  pgup/pgdown scroll  any other key closes"}
+	for _, s := range keySections {
+		lines = append(lines, "", "  "+s.title)
+		for _, k := range s.keys {
+			lines = append(lines, "  "+padTo(k.keys, col)+"   "+k.label)
+		}
+	}
+	m.openPanel(lines)
 }
 
 // showTimeline puts the timetable over the transcript until the next key.

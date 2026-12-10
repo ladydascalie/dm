@@ -1145,10 +1145,10 @@ func (m *model) blockRow(width int, text string, fg theme.RGB) []segment.Seg {
 	}}
 }
 
-// headerRow names the session, the workspace and the model on the left and
-// pins the bill on the right. The workspace is there because it is the fact an
-// operator needs to read: a view started in the wrong directory looks exactly
-// like the right one otherwise, and its tools are rooted in it.
+// headerRow names the session, the workspace and the model. The bill stays in
+// the footer, the row that holds what changes every turn. The workspace is
+// named because a view started in the wrong directory looks exactly like the
+// right one otherwise, and its tools are rooted in it.
 func (m *model) headerRow(l layout) []segment.Seg {
 	where := " · " + m.session
 	if m.session == "" {
@@ -1164,11 +1164,7 @@ func (m *model) headerRow(l layout) []segment.Seg {
 		{Text: "sin", FG: th.Palette.RailHeader, BG: th.Palette.RailBG, Bold: true},
 		{Text: where, FG: th.Palette.RailDim, BG: th.Palette.RailBG},
 	}
-	var right []segment.Seg
-	if meter := m.meter(); meter != "" {
-		right = []segment.Seg{{Text: meter, FG: m.meterFG(), BG: th.Palette.RailBG}}
-	}
-	return m.row(l, spread(left, right, l.width))
+	return m.row(l, spread(left, nil, l.width))
 }
 
 // The meter's two warnings, as a share of the model's window. Amber says the
@@ -1215,7 +1211,7 @@ func workspaceLabel(path string) string {
 }
 
 // meter is the measured bill, read from the same snapshot the rows are built
-// from. The header paints before the body, so the call also warms the cache.
+// from. The footer paints last, so the body's own read has warmed the cache.
 func (m *model) meter() string {
 	if m.log == nil {
 		return ""
@@ -1425,53 +1421,18 @@ func (m *model) stripRow(l layout) []segment.Seg {
 	return m.row(l, segs)
 }
 
-// conversation reports whether the transcript or the live turn has a row. The
-// footer spends its width on the scroll hint only when there is one.
-func (m *model) conversation() bool {
-	l := m.layoutOf()
-	return len(m.transcript(l.width))+len(m.liveRows(l.width)) > 0
-}
-
-// footerRow is the key hint bar with the status pinned right: a notice, the
-// busy spinner, or the bill.
+// footerRow is the status pinned right: a notice, the busy spinner, or the
+// bill. No key hint is here: /keybindings lists the keys on demand.
 func (m *model) footerRow(l layout) []segment.Seg {
-	// The bar sheds whole hints from the tail, so the order is also the drop
-	// order: the keys a common width must hold come first, and the ones a wide
-	// bar has room for follow.
+	// Only the picker wears a bar: its keys are the only ones live behind it,
+	// and it has no command line to reach /keybindings from.
 	var hints []hintbar.Hint
 	if m.resumeOpen {
-		// The picker owns the bar: the frame's keys are not live behind it,
-		// and a slash is filter text, not a command.
 		hints = []hintbar.Hint{
 			{Keys: []string{"enter"}, Label: "open"},
 			{Keys: []string{"ctrl+d"}, Label: "delete"},
 			{Keys: []string{"esc"}, Label: "quit"},
 		}
-	} else {
-		hints = []hintbar.Hint{
-			{Keys: []string{"enter"}, Label: "send"},
-			{Keys: []string{"esc"}, Label: "cancel"},
-			{Keys: []string{"ctrl+c"}, Label: "quit"},
-		}
-		// The four scroll keys are one hint: at a common width the bar fits
-		// the whole set together or drops it, and a bar that showed pagination
-		// but not the ends would teach half the movement. An empty session has
-		// no rows to move through, so the hint arrives with the conversation.
-		if m.conversation() {
-			hints = append(hints, hintbar.Hint{Keys: []string{"pgup", "pgdown", "home", "end"}, Label: "scroll"})
-		}
-		// The picker has no key to press: the slash opens it as it is typed.
-		// The hint names it on an empty line, where a slash starts a command,
-		// and not in the middle of a word.
-		if len(m.prompt) == 0 {
-			hints = append(hints, hintbar.Hint{Keys: []string{"/"}, Label: "commands"})
-		}
-		hints = append(hints,
-			hintbar.Hint{Keys: []string{"ctrl+g"}, Label: "editor"},
-			hintbar.Hint{Keys: []string{"ctrl+v"}, Label: "image"},
-			hintbar.Hint{Keys: []string{"ctrl+t"}, Label: "thinking"},
-			hintbar.Hint{Keys: []string{"ctrl+o"}, Label: "tools"},
-		)
 	}
 	bar := hintbar.Bar{
 		Hints: hints,
@@ -1509,7 +1470,7 @@ func (m *model) statusSegs() []segment.Seg {
 		segs = []segment.Seg{{Text: text, FG: th.States["working"].Colour, BG: th.Palette.RailBG}}
 	default:
 		if meter := m.meter(); meter != "" {
-			segs = []segment.Seg{{Text: meter, FG: th.Palette.RailDim, BG: th.Palette.RailBG}}
+			segs = []segment.Seg{{Text: meter, FG: m.meterFG(), BG: th.Palette.RailBG}}
 		}
 	}
 	if label := m.scrollLabel(); label != "" {

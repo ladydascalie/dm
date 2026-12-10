@@ -43,20 +43,6 @@ func wheelModel(t *testing.T) *model {
 	return modelFor(t, fakeLog(t, "main", recs...), 40, 12)
 }
 
-// TestHintBarNamesTheScrollKeys pins the ownership the operator is shown: the
-// hint bar names the wheel's four keys at a common width, beside the keys that
-// send and quit.
-func TestHintBarNamesTheScrollKeys(t *testing.T) {
-	m := modelFor(t, fakeLog(t, "main", userRecord("go")), 80, 24)
-	l := m.layoutOf()
-	footer := strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")[l.footer]
-	for _, want := range []string{"pgup/pgdown/home/end", "scroll", "enter", "quit"} {
-		if !strings.Contains(footer, want) {
-			t.Errorf("the hint bar is missing %q: %q", want, footer)
-		}
-	}
-}
-
 // TestWheelScrollsThreeRowsAndClamps pins the wheel: three rows a notch, the
 // head clamped, and the tail followed at zero.
 func TestWheelScrollsThreeRowsAndClamps(t *testing.T) {
