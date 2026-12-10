@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -165,37 +166,19 @@ func LoadConfig() (Config, error) {
 	if fs.Model != "" {
 		c.Model = fs.Model
 	}
-	if fs.TurnLimit != nil {
-		c.TurnLimit = *fs.TurnLimit
-	}
-	if fs.Rounds != nil {
-		c.Rounds = *fs.Rounds
-	}
 	c.SkillsHide = fs.SkillsHide
 
 	if c.Model == "" {
 		c.Model = DefaultModel
 	}
-	if v := os.Getenv("SIN_TURN_LIMIT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			c.TurnLimit = n
-		}
-	}
 	if v := os.Getenv("SIN_MODEL"); v != "" {
 		c.Model = v
 	}
-	// The allowance is a count, never a switch: a turn of no rounds cannot
-	// answer, so a value below one is refused where a script reads it.
-	if v := os.Getenv("SIN_ROUNDS"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			return refuseLoad(c, &ConfigError{Err: fmt.Errorf("SIN_ROUNDS wants an integer, got %q", v)})
-		}
-		if n < 1 {
-			return refuseLoad(c, &ConfigError{Err: fmt.Errorf("SIN_ROUNDS is %d: give at least 1", n)})
-		}
-		c.Rounds = n
+	caps, err := turnCaps(fs)
+	if err != nil {
+		return refuseLoad(c, err)
 	}
+	c.Rounds, c.TurnLimit = caps.Rounds, caps.TurnLimit
 	runtime, err := runtimeSetting(fs.Runtime, os.Getenv("SIN_RUNTIME"))
 	if err != nil {
 		return refuseLoad(c, err)
@@ -224,6 +207,106 @@ func LoadConfig() (Config, error) {
 	}
 	c.Key, c.KeyFrom = key, from
 	return c, nil
+}
+
+// TurnCaps are the two settings a running turn reads: the round cap that makes
+// the gate ask, and the turn's token cap. They are the reloadable part of a
+// config, so a lane applies them again at the start of each turn. Model,
+// provider, key, skills-hide and runtime are not here: they stay process-start
+// values, because changing the model under a live transcript is a different
+// decision and not this seam's.
+type TurnCaps struct {
+	// Rounds is the turn's round cap. Zero is no cap.
+	Rounds int
+	// TurnLimit is the turn's token cap. Zero is no cap.
+	TurnLimit int
+}
+
+// turnCaps resolves the reloadable settings the way LoadConfig does: the file
+// first, then the environment, which wins. One home for the rule, so a startup
+// and a reload can never disagree about what the file means.
+func turnCaps(fs fileSettings) (TurnCaps, error) {
+	var caps TurnCaps
+	if fs.TurnLimit != nil {
+		caps.TurnLimit = *fs.TurnLimit
+	}
+	if fs.Rounds != nil {
+		caps.Rounds = *fs.Rounds
+	}
+	if v := os.Getenv("SIN_TURN_LIMIT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			caps.TurnLimit = n
+		}
+	}
+	// The allowance is a count, never a switch: a turn of no rounds cannot
+	// answer, so a value below one is refused where a script reads it.
+	if v := os.Getenv("SIN_ROUNDS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return TurnCaps{}, &ConfigError{Err: fmt.Errorf("SIN_ROUNDS wants an integer, got %q", v)}
+		}
+		if n < 1 {
+			return TurnCaps{}, &ConfigError{Err: fmt.Errorf("SIN_ROUNDS is %d: give at least 1", n)}
+		}
+		caps.Rounds = n
+	}
+	return caps, nil
+}
+
+// ReadTurnCaps reads the settings a running turn reads from the file now,
+// without resolving the key, the model or the prompts. A lane calls it at the
+// start of a turn, so a raised allowance takes effect without a respawn.
+func ReadTurnCaps() (TurnCaps, error) {
+	fs, err := readSettings(filepath.Join(configHome(), "sin"))
+	if err != nil {
+		return TurnCaps{}, err
+	}
+	return turnCaps(fs)
+}
+
+// ApplyTurnCaps replaces the two caps the next turn reads. An explicit --rounds
+// still wins, so a reload can never take back a number the operator gave this
+// run. Nothing here touches the model or the client.
+func (a *Agent) ApplyTurnCaps(caps TurnCaps, roundsOverride int) {
+	a.rounds = caps.Rounds
+	if roundsOverride > 0 {
+		a.rounds = roundsOverride
+	}
+	a.limit = caps.TurnLimit
+}
+
+// CapsReloader re-reads the settings a running turn reads and applies them to
+// one loop. A file that fails to parse keeps the last good values, and the
+// failure is warned once per broken state on the path a startup config warns
+// on, so an editor mid-save never fails a turn and never spams the terminal.
+type CapsReloader struct {
+	agent    *Agent
+	rounds   int
+	warnTo   io.Writer
+	lastWarn string
+}
+
+// NewCapsReloader wires a loop to the file it was built from. roundsOverride is
+// the --rounds value, and zero means the flag was absent.
+func NewCapsReloader(a *Agent, roundsOverride int, warnTo io.Writer) *CapsReloader {
+	return &CapsReloader{agent: a, rounds: roundsOverride, warnTo: warnTo}
+}
+
+// Reload re-reads the file and applies what a turn reads. It never fails a
+// turn: a refusal keeps the values already in force and warns once, and a file
+// that parses again clears the warning so the next break is heard too.
+func (r *CapsReloader) Reload() {
+	caps, err := ReadTurnCaps()
+	if err != nil {
+		msg := err.Error()
+		if msg != r.lastWarn && r.warnTo != nil {
+			fmt.Fprintf(r.warnTo, "sin: %v\n", err)
+		}
+		r.lastWarn = msg
+		return
+	}
+	r.lastWarn = ""
+	r.agent.ApplyTurnCaps(caps, r.rounds)
 }
 
 // readSettings reads Dir/config.kdl. A missing file is zero settings, not an

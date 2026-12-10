@@ -293,8 +293,46 @@ func openFor(cfg sin.Config, sessions string, o Options, id string, w agentWirin
 	hooks := newHooks(o.Out, w.mu)
 	a := openAgent(cfg, log, o, w, runner, hooks)
 	beginResume(o.ErrOut, a, cfg.Workspace)
-	return opened{log: log, agent: a, release: releaseFunc(runner), hooks: hooks}, nil
+	// The loop the view drives re-reads the settings a turn reads before each
+	// turn, so a raised allowance reaches a running lane without a respawn.
+	caps := sin.NewCapsReloader(a, o.Rounds, o.ErrOut)
+	return opened{log: log, agent: &reloadingChat{Agent: a, caps: caps}, release: releaseFunc(runner), hooks: hooks}, nil
 }
+
+// reloadingChat is one session's loop as the view drives it. The view sends
+// every line through TurnTyped, so that is the one seam a reload needs: the
+// file is read there, and the caps it names are what the turn runs with. Model,
+// provider, key, skills-hide and runtime are not re-read, because changing the
+// model under a live transcript is a different decision and not this seam's.
+//
+// The embedded loop supplies every other door the view asks for, so a steer, a
+// follow-up, a fold, a prompt read, a tool note and a close all still find it.
+type reloadingChat struct {
+	*sin.Agent
+	caps *sin.CapsReloader
+}
+
+// TurnTyped re-reads the caps, then runs the turn the operator typed. A broken
+// file never fails the turn: the reloader keeps the last good values and warns
+// once.
+func (r *reloadingChat) TurnTyped(ctx context.Context, input, typed string, images []string) error {
+	r.caps.Reload()
+	return r.Agent.TurnTyped(ctx, input, typed, images)
+}
+
+// The view asserts each of these on its loop, so a wrapper that hid one would
+// drop that door in silence. The assertions make that a build failure instead.
+var (
+	_ chat        = (*reloadingChat)(nil)
+	_ steerer     = (*reloadingChat)(nil)
+	_ followUpper = (*reloadingChat)(nil)
+	_ taker       = (*reloadingChat)(nil)
+	_ queuer      = (*reloadingChat)(nil)
+	_ folder      = (*reloadingChat)(nil)
+	_ promptter   = (*reloadingChat)(nil)
+	_ closer      = (*reloadingChat)(nil)
+	_ noted       = (*reloadingChat)(nil)
+)
 
 // releaser is the runner that ends the pane its session ran commands in. A
 // local runner owns no pane, so it releases nothing and the close has no
