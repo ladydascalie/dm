@@ -510,13 +510,14 @@ func (a *Agent) closeTurn(ctx context.Context, round int, end gateEnd, why strin
 		return err
 	}
 	if end == gateTruncated {
-		// The gate that truncated the turn already wrote its own record, so
-		// this failure writes none: one failure, one record kind.
+		// The gate record stays: it says what the harness saw. The failure
+		// gets one record of its own, under the turn, because a script reads
+		// the turn as unfinished from the fail record alone.
 		err := fmt.Errorf("turn truncated at round %d after %s: no asker, so the answer is a handoff, not a finished turn", round, why)
 		a.report(Turn{Kind: "result", Name: "gate", Text: err.Error()})
 		a.hooks.Status(StateError, err.Error())
 		a.hooks.Post(StateError, err.Error(), a.log.ID())
-		return err
+		return a.fail("turn", err)
 	}
 	notice := fmt.Sprintf("turn closed at round %d", round)
 	a.report(Turn{Kind: "result", Name: "gate", Text: notice})

@@ -289,6 +289,10 @@ func TestGateHandsOffAtTheFirstBoundary(t *testing.T) {
 	if !hasStep(steps, "turn closed at round 1") {
 		t.Fatalf("steps = %+v, want the round 1 notice", steps)
 	}
+	// A normal hand-off is a finished turn, so the log carries no failure.
+	if recs := fails(a.log); len(recs) != 0 {
+		t.Fatalf("fail records = %+v, want none", recs)
+	}
 }
 
 // TestGateAskFailuresTakeTheDeclinePath proves an ask error and an ask timeout
@@ -355,6 +359,15 @@ func TestGateWithoutAnAskerTruncatesTheTurn(t *testing.T) {
 	}
 	if recs := gates(a.log); len(recs) != 1 || recs[0].Note != "no asker" {
 		t.Fatalf("gate records = %+v, want no asker", recs)
+	}
+	// The gate record says what the harness saw; the fail record says the turn
+	// is not finished. One each, and the fail record carries the whole error.
+	recs := fails(a.log)
+	if len(recs) != 1 {
+		t.Fatalf("fail records = %d, want exactly one: %+v", len(recs), recs)
+	}
+	if recs[0].Note != "turn" || recs[0].Body != err.Error() {
+		t.Fatalf("fail record = %+v, want turn and the full text %q", recs[0], err.Error())
 	}
 	msgs := a.log.messages()
 	if got := msgs[len(msgs)-1]; got.Role != "assistant" || !strings.Contains(got.Content, "handed off") {
