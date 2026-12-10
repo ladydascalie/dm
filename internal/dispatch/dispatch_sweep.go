@@ -288,6 +288,15 @@ func reconcileUnit(ctx context.Context, h fleet.Client, job unitJob, agents map[
 			return false
 		}
 	default:
+		// The lane still reads working while its report is already on disk: a
+		// lane writes the report and posts done in either order, so its status
+		// frame can lag by a pass. Nothing is settled here, because guessing
+		// would settle a lane that is still running. The digest line says why
+		// this pass moves nothing, so the operator is not told there is
+		// nothing to do.
+		if _, err := os.Stat(ReportPath(o.PlanPath, u.ID)); err == nil && !Contains(d.ReportReady, u.ID) {
+			d.ReportReady = append(d.ReportReady, u.ID)
+		}
 		return false
 	}
 	if o.DryRun {
