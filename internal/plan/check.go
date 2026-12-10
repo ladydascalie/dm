@@ -32,6 +32,7 @@ const (
 	ESplitInvalid     Code = "E_SPLIT_INVALID"
 	ESplitNoMinion    Code = "E_SPLIT_NO_MINION"
 	EUnknownSplit     Code = "E_UNKNOWN_SPLIT"
+	EUnknownHarness   Code = "E_UNKNOWN_HARNESS"
 	EBadTools         Code = "E_BAD_TOOLS"
 	EVerdictRole      Code = "E_VERDICT_ROLE"
 	EVerdictAccept    Code = "E_VERDICT_ACCEPT"
@@ -90,6 +91,9 @@ var toolName = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 // The directions a pane can be split in.
 var splits = map[string]bool{"right": true, "down": true, "left": true, "up": true}
 
+// The harnesses a plan can run in.
+var harnesses = map[string]bool{HarnessPi: true, HarnessSin: true}
+
 // An encounter becomes a branch prefix, a tab label and a directory name, so it
 // is restricted to what all three accept.
 var encounterID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
@@ -128,6 +132,12 @@ func checkPlanHeader(p Plan) []Finding {
 		f = append(f, Finding{
 			EUnknownSplit, "split",
 			fmt.Sprintf("split %q is not one of right, down, left, up", p.Split),
+		})
+	}
+	if p.Harness != "" && !harnesses[p.Harness] {
+		f = append(f, Finding{
+			EUnknownHarness, "harness",
+			fmt.Sprintf("harness %q is not one of pi, sin", p.Harness),
 		})
 	}
 	if len(p.Minions) == 0 {

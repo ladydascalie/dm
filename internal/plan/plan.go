@@ -53,7 +53,8 @@ type Plan struct {
 	Project     string   `yaml:"project"`
 	Base        string   `yaml:"base"`
 	Concurrency int      `yaml:"concurrency"`
-	Split       string   `yaml:"split"` // right (default) or down/left/up: how a role's panes grow
+	Split       string   `yaml:"split"`   // right (default) or down/left/up: how a role's panes grow
+	Harness     string   `yaml:"harness"` // pi or sin (default): the agent binary every lane runs
 	Minions     []Minion `yaml:"minions"`
 	Units       []Unit   `yaml:"units"`
 	Loops       []Loop   `yaml:"loops"`
@@ -189,6 +190,21 @@ type Loop struct {
 type Split struct {
 	Role  string `yaml:"role"`
 	Count int    `yaml:"count"`
+}
+
+// The harnesses a plan can run its lanes in. Pi is the default, so a plan that
+// never names one runs in pi.
+const (
+	HarnessPi  = "pi"
+	HarnessSin = "sin"
+)
+
+// HarnessOrDefault is the harness a plan runs in: the one it names, or pi.
+func (p Plan) HarnessOrDefault() string {
+	if p.Harness == "" {
+		return HarnessPi
+	}
+	return p.Harness
 }
 
 // Roles that own a worktree and may write. Everything else is staff work.
