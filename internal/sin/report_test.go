@@ -86,6 +86,7 @@ func TestReports(t *testing.T) {
 				line("tools", filepath.Join(dir, "tools"), "absent"),
 				line("shipped", filepath.Join(cfg.State, "tools"), "absent"),
 				line("state", cfg.State, "absent"),
+				line("scratch", filepath.Join(cfg.State, "scratch"), "absent"),
 			},
 			not: []string{"key from"},
 		},
@@ -202,6 +203,32 @@ func TestReportShippedTools(t *testing.T) {
 	}
 	if _, err := os.Stat(shipped); err != nil {
 		t.Errorf("shipped dir: %v", err)
+	}
+}
+
+// TestConfigScratchRowNamesTheDirectory proves the config row names the scratch
+// root and flips from absent to present when a session has made one.
+func TestConfigScratchRowNamesTheDirectory(t *testing.T) {
+	state := t.TempDir()
+	cfg := Config{Dir: t.TempDir(), State: state}
+	root := filepath.Join(state, "scratch")
+	row := func(verdict string) string {
+		return fmt.Sprintf("%-8s %-40s %s", "scratch", root, verdict)
+	}
+
+	var b bytes.Buffer
+	ReportConfig(&b, cfg)
+	if !strings.Contains(b.String(), row("absent")) {
+		t.Fatalf("scratch row before a session opens:\n%s", b.String())
+	}
+
+	if err := os.MkdirAll(filepath.Join(root, "main"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b.Reset()
+	ReportConfig(&b, cfg)
+	if !strings.Contains(b.String(), row("present")) {
+		t.Fatalf("scratch row after a session opens:\n%s", b.String())
 	}
 }
 

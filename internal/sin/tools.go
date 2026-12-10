@@ -41,6 +41,10 @@ type registry struct {
 	skills   map[string]Skill
 	session  string
 	toolsDir string
+	// scratch is the session's directory outside the workspace, where a probe
+	// file belongs. Empty means the session has no state root and no absolute
+	// path is allowed.
+	scratch string
 	// runtime is the interpreter the run tool names. Empty means auto.
 	runtime string
 	notes   []string
@@ -109,10 +113,20 @@ func newRegistry(c toolsConfig) *registry {
 		skills:     c.skills,
 		session:    c.session,
 		toolsDir:   c.toolsDir,
+		scratch:    ScratchDir(c.stateDir, c.session),
 		runtime:    c.runtime,
 		mcpClients: map[string]MCPClient{},
 		loaded:     map[string]bool{},
 		log:        c.log,
+	}
+	// The scratch directory is made at open, so the model's first probe file
+	// lands in a directory that is already there. A state root that refuses
+	// the directory leaves a note and no absolute path.
+	if r.scratch != "" {
+		if err := os.MkdirAll(r.scratch, 0o755); err != nil {
+			r.notes = append(r.notes, "scratch: "+err.Error())
+			r.scratch = ""
+		}
 	}
 	for _, name := range c.loaded {
 		r.loaded[name] = true
@@ -132,14 +146,22 @@ func newRegistry(c toolsConfig) *registry {
 	if c.mcp != nil {
 		r.connectMCP(*c.mcp)
 	}
-	r.add("read", "Read a file. Lines are numbered.", object(map[string]any{
-		"path":   strProp("Workspace-relative path."),
+	// The scratch directory is named in the description, so the model knows
+	// where a probe file belongs without guessing at an absolute path.
+	scratchNote := ""
+	pathDesc := "Workspace-relative path."
+	if r.scratch != "" {
+		scratchNote = " Absolute paths are allowed only under the scratch directory " + r.scratch + "."
+		pathDesc = "Workspace-relative path, or an absolute path under the scratch directory."
+	}
+	r.add("read", "Read a file. Lines are numbered."+scratchNote, object(map[string]any{
+		"path":   strProp(pathDesc),
 		"offset": intProp("1-based first line."),
 		"limit":  intProp("How many lines."),
 	}, "path"), r.read)
 
-	r.add("write", "Write a whole file.", object(map[string]any{
-		"path":    strProp("Workspace-relative path."),
+	r.add("write", "Write a whole file."+scratchNote, object(map[string]any{
+		"path":    strProp(pathDesc),
 		"content": strProp("Complete content."),
 	}, "path", "content"), r.write)
 
@@ -571,12 +593,17 @@ func (r *registry) paneTool(ctx context.Context, raw json.RawMessage) string {
 	}
 }
 
-// resolve anchors a path to the workspace and refuses to leave it.
+// resolve anchors a path to the workspace and refuses to leave it. An absolute
+// path is allowed only inside the session's scratch directory, because that is
+// where a probe file belongs and the checkout must not collect them.
 func (r *registry) resolve(p string) (string, error) {
 	if p == "" {
 		return "", fmt.Errorf("path is empty")
 	}
 	if filepath.IsAbs(p) {
+		if r.inScratch(p) {
+			return filepath.Clean(p), nil
+		}
 		return "", fmt.Errorf("path must be relative to the workspace")
 	}
 	clean := filepath.Clean(p)
@@ -584,6 +611,19 @@ func (r *registry) resolve(p string) (string, error) {
 		return "", fmt.Errorf("path %q escapes the workspace", p)
 	}
 	return filepath.Join(r.root, clean), nil
+}
+
+// inScratch reports whether p is the scratch directory or sits under it. A
+// sibling whose name merely starts with the scratch name is not under it.
+func (r *registry) inScratch(p string) bool {
+	if r.scratch == "" {
+		return false
+	}
+	rel, err := filepath.Rel(r.scratch, filepath.Clean(p))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 func object(props map[string]any, required ...string) map[string]any {

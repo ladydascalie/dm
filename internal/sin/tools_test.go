@@ -161,3 +161,85 @@ func TestPaneToolNeedsAPaneRunner(t *testing.T) {
 		t.Fatal("a runner with no pane registered the pane tool")
 	}
 }
+
+// scratchRegistry is a registry with a state root, so its session owns a
+// scratch directory, and the path that directory has.
+func scratchRegistry(t *testing.T) (*registry, string) {
+	t.Helper()
+	root, state := t.TempDir(), t.TempDir()
+	r := newRegistry(toolsConfig{
+		root: root, sh: LocalRunner{Root: root}, session: "s1", stateDir: state,
+	})
+	return r, ScratchDir(state, "s1")
+}
+
+// TestScratchIsCreatedAtOpen proves the directory exists before the model asks
+// for it, and that a file under it reads and writes.
+func TestScratchIsCreatedAtOpen(t *testing.T) {
+	r, scratch := scratchRegistry(t)
+	if _, err := os.Stat(scratch); err != nil {
+		t.Fatalf("scratch directory %q: %v", scratch, err)
+	}
+
+	path := filepath.Join(scratch, "probe.txt")
+	args, _ := json.Marshal(map[string]string{"path": path, "content": "probe"})
+	if got := r.run(context.Background(), "write", string(args)); !strings.HasPrefix(got, "wrote ") {
+		t.Fatalf("write under scratch = %q", got)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "probe" {
+		t.Fatalf("file = %q, want the written content", b)
+	}
+
+	args, _ = json.Marshal(map[string]string{"path": path})
+	got := r.run(context.Background(), "read", string(args))
+	if !strings.Contains(got, "\tprobe") {
+		t.Fatalf("read under scratch = %q, want the line", got)
+	}
+}
+
+// TestAbsolutePathOutsideScratchIsRefused proves the scratch directory is the
+// only absolute path a tool accepts, and that a sibling sharing its name as a
+// prefix is outside it.
+func TestAbsolutePathOutsideScratchIsRefused(t *testing.T) {
+	r, scratch := scratchRegistry(t)
+	outside := []string{
+		filepath.Join(t.TempDir(), "probe.txt"),
+		"/etc/passwd",
+		filepath.Join(scratch+"-evil", "probe.txt"),
+		filepath.Join(scratch, "..", "sibling", "probe.txt"),
+	}
+	for _, path := range outside {
+		args, _ := json.Marshal(map[string]string{"path": path, "content": "x"})
+		got := r.run(context.Background(), "write", string(args))
+		if !strings.HasPrefix(got, "error: ") || !strings.Contains(got, "path must be relative to the workspace") {
+			t.Fatalf("write %q = %q, want the absolute-path refusal", path, got)
+		}
+	}
+}
+
+// TestRelativePathStillCannotEscape proves a relative path keeps the workspace
+// rule even when the session has a scratch directory.
+func TestRelativePathStillCannotEscape(t *testing.T) {
+	r, _ := scratchRegistry(t)
+	args, _ := json.Marshal(map[string]string{"path": "../probe.txt"})
+	got := r.run(context.Background(), "read", string(args))
+	if !strings.HasPrefix(got, "error: ") || !strings.Contains(got, "escapes the workspace") {
+		t.Fatalf("read ../probe.txt = %q, want the escape refusal", got)
+	}
+}
+
+// TestToolDescriptionsNameScratch proves the model is told where a probe file
+// belongs, in both descriptions.
+func TestToolDescriptionsNameScratch(t *testing.T) {
+	r, scratch := scratchRegistry(t)
+	for _, name := range []string{"read", "write"} {
+		desc := r.fns[name].decl.Function.Description
+		if !strings.Contains(desc, scratch) {
+			t.Fatalf("%s description = %q, want the scratch path", name, desc)
+		}
+	}
+}

@@ -399,6 +399,25 @@ func resolveSecret(v string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// ScratchRoot is where every session keeps the probe files that must not land
+// in the checkout. A config with no state root has none.
+func ScratchRoot(state string) string {
+	if state == "" {
+		return ""
+	}
+	return filepath.Join(state, "scratch")
+}
+
+// ScratchDir is one session's scratch directory. The session name is already a
+// file name under the state root, so the directory needs no second rule.
+func ScratchDir(state, session string) string {
+	root := ScratchRoot(state)
+	if root == "" || session == "" {
+		return ""
+	}
+	return filepath.Join(root, session)
+}
+
 func stateHome() string {
 	if v := os.Getenv("XDG_STATE_HOME"); v != "" {
 		return v
