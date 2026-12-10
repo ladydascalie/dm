@@ -16,7 +16,7 @@ import (
 
 // writeLog writes one session log under dir. The records are the caller's, so a
 // test states the conversation it wants and nothing else.
-func writeLog(t *testing.T, dir, id string, recs ...sin.Record) {
+func writeLog(t testing.TB, dir, id string, recs ...sin.Record) {
 	t.Helper()
 	var b strings.Builder
 	for i := range recs {
@@ -39,7 +39,7 @@ func writeLog(t *testing.T, dir, id string, recs ...sin.Record) {
 }
 
 // fakeLog is one open session log under a temporary directory.
-func fakeLog(t *testing.T, id string, recs ...sin.Record) *sin.Session {
+func fakeLog(t testing.TB, id string, recs ...sin.Record) *sin.Session {
 	t.Helper()
 	dir := t.TempDir()
 	writeLog(t, dir, id, recs...)
