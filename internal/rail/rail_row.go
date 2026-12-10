@@ -429,9 +429,9 @@ func railRowShelfGroupHeader(th theme.Theme, it RailItem, compact bool) (left, r
 
 // ShelfGroupHeaderSegs is the run a shelf group paints: the caret, a space, the
 // group's name and its member count in brackets, so a folded group still says
-// how many members it hides. The rail indents it as a subheader; the shelf
-// float's chip strip paints it as the one chip of a folded group, so both read
-// the same run. focus gives the run the focus ground and a bright bold name, for
+// how many members it hides. The rail indents it as a subheader. The shelf
+// float's strip reads no fold, so it paints only the group's name and its count,
+// with no caret. focus gives the run the focus ground and a bright bold name, for
 // a folded group holding the member the shelf body shows.
 func ShelfGroupHeaderSegs(th theme.Theme, label string, count int, folded, focus bool) []segment.Seg {
 	p, g := th.Palette, th.Glyphs

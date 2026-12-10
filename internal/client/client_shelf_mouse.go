@@ -70,8 +70,8 @@ func (t *tui) shelfMouse(ev mouseEvent, x, y int) bool {
 		t.wheelShelf(ev)
 		return true
 	}
-	if group, ok := t.shelfFoldChipHit(x, y); ok {
-		t.shelfFoldPress(ev, group, motion)
+	if group, ok := t.shelfSwitchChipHit(x, y); ok {
+		t.shelfSwitchPress(ev, group, motion)
 		return true
 	}
 	if id := t.shelfChipHit(x, y); id != "" {
@@ -134,18 +134,25 @@ func (t *tui) wheelShelf(ev mouseEvent) {
 	}
 }
 
-// shelfFoldPress sends one shelf group's fold. It is the press the rail's
-// subheader answers: the group folds alone, nothing moves the focus, and the
-// member the body shows stays active whether or not its group is folded.
-func (t *tui) shelfFoldPress(ev mouseEvent, group string, motion bool) {
+// shelfSwitchPress moves the strip's scope to the group a switch chip names. It
+// asks the server to focus that group's first member, and the snapshot that
+// comes back re-scopes the strip. A group's fold is the rail's fact, so a scope
+// switch folds nothing and the rail's own folds stay as they were.
+func (t *tui) shelfSwitchPress(ev mouseEvent, group string, motion bool) {
 	if ev.btn&3 != 0 || motion || ev.release {
 		return
 	}
-	// A fold is not a selection, so it breaks the double-click window: a chip
+	// A switch is not a selection, so it breaks the double-click window: a chip
 	// press after it never pairs with the chip pressed before it.
 	t.shelfChipUnarm()
-	if t.conn != nil {
-		_ = t.conn.Send(wire.Msg{Type: "req", Action: "toggle-fold", Target: wire.ShelfGroupTarget(group)})
+	if t.snap == nil {
+		return
+	}
+	for _, gr := range rail.ShelfGroups(rail.ShelfPanes(t.snap)) {
+		if gr.Name == group && len(gr.Panes) > 0 {
+			t.focusShelfMember(gr.Panes[0].ID)
+			return
+		}
 	}
 }
 
