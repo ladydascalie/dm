@@ -79,6 +79,8 @@ type Options struct {
 	Runner Runner
 	Hooks  Hooks
 	Asker  Asker
+	// DM is the door to dm's own verbs. Nil offers the model no dm tool.
+	DM DM
 	// Rounds is the turn's allowance, for a caller that dispatches its own
 	// agents instead of inheriting the file's. Zero inherits the config.
 	Rounds int
@@ -137,6 +139,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 	a.tools = newRegistry(toolsConfig{
 		root:     cfg.Workspace,
 		sh:       runner,
+		dm:       o.DM,
 		asker:    o.Asker,
 		hooks:    hooks,
 		skills:   prompts.SkillMap(),

@@ -718,28 +718,55 @@ esac
 	}
 }
 
-// TestWaitPaneReadsTheExitCode proves the wait reply is read from dm's stdout
-// alone, so the command's stream never corrupts the JSON, and the exit code,
-// reason and pane come back as the answer.
-func TestWaitPaneReadsTheExitCode(t *testing.T) {
+// TestDoorFillsTheSessionsPane proves the door's half of the argv contract: a
+// pane action with no target sends an empty slot, the door puts this session's
+// own pane there, the session flag is appended, and the verb runs in the
+// workspace. The harness knows none of those three.
+func TestDoorFillsTheSessionsPane(t *testing.T) {
 	dir := fakeDM(t, `
 printf '%s\n' "$@" > "$DM_TEST_DIR/args"
-echo '{"exit":3,"reason":"mark"}'
+pwd > "$DM_TEST_DIR/dir"
+echo 'line one'
 `)
 	t.Setenv("DM_TEST_DIR", dir)
-	r := &dmRunner{session: "s1", name: "sin-x", root: t.TempDir(), pane: "p1"}
-	got, err := r.WaitPane(context.Background(), "p1", time.Second)
+	t.Setenv("DM_SESSION", "s1")
+	t.Setenv("DM_PANE", "p1")
+	work := t.TempDir()
+
+	out, err := newDoor(sin.Config{Workspace: work}).Run(context.Background(), "read", "", "--lines", "20")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Pane != "p1" || !got.Observed || got.Exit != 3 || got.Reason != "mark" || got.TimedOut {
-		t.Fatalf("wait = %+v, want exit 3 from the mark", got)
+	if !strings.Contains(out, "line one") {
+		t.Fatalf("the door returned %q, want dm's reply", out)
 	}
-	args := strings.Join(readLines(t, filepath.Join(dir, "args")), " ")
-	for _, want := range []string{"wait", "p1", "--json", "-s", "s1"} {
-		if !strings.Contains(args, want) {
-			t.Fatalf("dm wait argv = %q, want %q", args, want)
-		}
+	args := strings.Join(readLines(t, filepath.Join(dir, "args")), "|")
+	if want := "read|p1|--lines|20|-s|s1"; args != want {
+		t.Fatalf("dm argv = %q, want %q", args, want)
+	}
+	want, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := filepath.EvalSymlinks(strings.TrimSpace(strings.Join(readLines(t, filepath.Join(dir, "dir")), "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("dm ran in %q, want the workspace %q", got, want)
+	}
+}
+
+// TestDoorRefusesAnEmptySlotWithNoPane proves the door says why rather than
+// sending a blank pane id when sin itself runs outside a pane.
+func TestDoorRefusesAnEmptySlotWithNoPane(t *testing.T) {
+	t.Setenv("DM_SESSION", "s1")
+	t.Setenv("DM_PANE", "")
+	door := newDoor(sin.Config{Workspace: t.TempDir()})
+	if _, err := door.Run(context.Background(), "wait", "", "--timeout", "60s"); err == nil {
+		t.Fatal("a door with no pane sent a blank target")
+	} else if !strings.Contains(err.Error(), "no target") {
+		t.Fatalf("error = %q, want the missing-target refusal", err)
 	}
 }
 

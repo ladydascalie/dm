@@ -127,6 +127,21 @@ func TestReports(t *testing.T) {
 			not: []string{"ask", "shelf"},
 		},
 		{
+			name: "a set door lists the dm tool by name and origin",
+			run: func(w io.Writer) {
+				ReportTools(w, cfg, Options{Prompts: &prompts, DM: &fakeDoor{}, Env: func(string) string { return "" }}, "main")
+			},
+			want: []string{fmt.Sprintf("%-34s %-9s %s", "dm", "direct", "builtin")},
+		},
+		{
+			name: "a nil door names the dm tool absent",
+			run: func(w io.Writer) {
+				ReportTools(w, cfg, Options{Prompts: &prompts, Env: func(string) string { return "" }}, "main")
+			},
+			want: []string{"note: dm has no door, so no dm tool is registered"},
+			not:  []string{"dm                                 direct"},
+		},
+		{
 			name: "stats read the log alone",
 			run:  func(w io.Writer) { ReportStats(w, log, "main") },
 			want: []string{
@@ -188,6 +203,11 @@ func TestReportShippedTools(t *testing.T) {
 	notes := ReportTools(&b, cfg, Options{Env: func(string) string { return "" }}, "main")
 	if len(notes) != 0 {
 		t.Errorf("ReportTools notes %q, want none", notes)
+	}
+	// The listing has a door on the live path and none here, so it names the
+	// dm tool absent rather than listing a verb the model could not run.
+	if out := b.String(); !strings.Contains(out, "note: dm has no door") {
+		t.Errorf("the listing does not name the absent dm tool:\n%s", out)
 	}
 	out := b.String()
 	for _, name := range []string{"mem", "plan", "ved-edit", "ved-insert", "ved-sub"} {

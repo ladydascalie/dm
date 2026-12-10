@@ -77,6 +77,7 @@ func runHeadless(ctx context.Context, o Options, id string) int {
 		for _, note := range sin.ReportTools(o.Out, cfg, sin.Options{
 			Runner:  reportRunner(cfg),
 			Asker:   newAsker(cfg),
+			DM:      newDoor(cfg),
 			Hooks:   sin.NopHooks{},
 			Prompts: &prompts,
 		}, id) {

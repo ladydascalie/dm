@@ -233,6 +233,7 @@ type agentWiring struct {
 func agentOptions(cfg sin.Config, o Options, prompts *sin.Prompts) sin.Options {
 	return sin.Options{
 		Asker:   newAsker(cfg),
+		DM:      newDoor(cfg),
 		Prompts: prompts,
 		Rounds:  o.Rounds,
 	}
