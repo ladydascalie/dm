@@ -73,6 +73,7 @@ type Digest struct {
 	Unproven    []string `json:"unproven,omitempty"`
 	Blocked     []string `json:"blocked,omitempty"`
 	NoLane      []string `json:"noLane,omitempty"`
+	ReportReady []string `json:"reportReady,omitempty"` // a lane whose report landed before its status frame
 	PlanFix     []string `json:"planFix,omitempty"`
 }
 
@@ -151,6 +152,7 @@ func (d Digest) String() string {
 	line("unproven", d.Unproven)
 	line("blocked", d.Blocked)
 	line("no lane", d.NoLane)
+	line("report ready", d.ReportReady)
 	line("plan fix", d.PlanFix)
 	if b.Len() == 0 {
 		return "nothing to do\n"
