@@ -50,10 +50,14 @@ type rowRun struct {
 // prompt block and rule to the bottom, and the body takes what is left. A frame
 // too short for a piece drops it whole rather than clipping it mid-glyph.
 type layout struct {
-	header     int
-	bodyTop    int
-	bodyRows   int
-	rule       int // -1 when the frame has no room for it
+	header   int
+	bodyTop  int
+	bodyRows int
+	rule     int // -1 when the frame has no room for it
+	// queued is the first row of the queue block, -1 when the queue is empty.
+	// queuedRows is how many rows it took: one per message.
+	queued     int
+	queuedRows int
 	strip      int // -1 when no images are attached
 	prompt     int // the prompt block's first row, -1 when the frame has no room for it
 	promptRows int // the block's rows: one or more whenever prompt is set
@@ -66,7 +70,7 @@ type layout struct {
 // keeps the content off the pane's edge; below four columns the margin goes and
 // the content takes the whole row.
 func (m *model) layoutOf() layout {
-	l := layout{header: 0, rule: -1, strip: -1, prompt: -1, footer: -1}
+	l := layout{header: 0, rule: -1, queued: -1, strip: -1, prompt: -1, footer: -1}
 	if m.cols >= 4 {
 		l.margin = 1
 	}
@@ -83,12 +87,22 @@ func (m *model) layoutOf() layout {
 		l.promptRows = max(min(m.promptHeight(l.width), max(bottom-l.header, 1)), 1)
 		l.prompt = bottom - l.promptRows + 1
 	}
-	// Above the prompt sit the attachment strip and the rule. The rule needs
-	// one body row between the header and itself.
+	// Above the prompt sit the queue block, the attachment strip and the rule,
+	// in that order from the prompt up. The queue takes one row per message,
+	// and it takes them from the body: a strip above the line is the operator's
+	// own text, so it reads before the conversation does.
 	top := l.prompt
 	if len(m.images) > 0 && top-1 > l.header {
 		l.strip = top - 1
 		top = l.strip
+	}
+	// The queue block sits above the attachment strip. It needs one row per
+	// message and one body row must be left for the conversation, so a frame
+	// too short for the whole queue drops it rather than crowding out the body.
+	if n := min(len(m.queued), top-l.header-1); n > 0 {
+		l.queuedRows = n
+		l.queued = top - n
+		top = l.queued
 	}
 	if top > l.header+1 {
 		l.rule = top - 1
@@ -97,6 +111,8 @@ func (m *model) layoutOf() layout {
 	switch {
 	case l.rule >= 0:
 		end = l.rule
+	case l.queued >= 0:
+		end = l.queued
 	case l.strip >= 0:
 		end = l.strip
 	case l.prompt >= 0:
@@ -126,6 +142,14 @@ func (m *model) frame() []rowRun {
 	}
 	if l.rule >= 0 {
 		rows[l.rule] = rowRun{segs: m.ruleRow(l), caret: -1}
+	}
+	if l.queued >= 0 {
+		for i, segs := range m.queuedRows(l) {
+			y := l.queued + i
+			if y >= 0 && y < len(rows) {
+				rows[y] = rowRun{segs: segs, caret: -1}
+			}
+		}
 	}
 	if l.strip >= 0 {
 		rows[l.strip] = rowRun{segs: m.stripRow(l), caret: -1}
@@ -1400,6 +1424,52 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 		runs = append(runs, m.marginSeg())
 	}
 	return rowRun{segs: runs, caret: caretCol}
+}
+
+// queuedRows lays the queue block: one row per message the turn has not read
+// yet, marked steer or follow-up. The strip is the operator's own text, so it
+// sits above the attachment strip and above the line, and the mark is what says
+// which door the line went through.
+//
+// Every row is elided to the content width and padded to it, so the block never
+// paints a row wider than the pane. The count is layoutOf's, which caps the
+// block so one body row survives for the conversation.
+func (m *model) queuedRows(l layout) [][]segment.Seg {
+	// The block's row count is layoutOf's, which already capped it so one body
+	// row survives. Slicing by it keeps the paint and the geometry in step.
+	held := m.queued
+	if l.queuedRows < len(held) {
+		held = held[:max(l.queuedRows, 0)]
+	}
+	out := make([][]segment.Seg, 0, len(held))
+	for _, line := range held {
+		out = append(out, m.row(l, m.queuedRow(l, line)))
+	}
+	return out
+}
+
+// queuedRow is one queued message: its mark, then its text elided to what the
+// row leaves, then ground to the content width.
+func (m *model) queuedRow(l layout, line sin.QueuedLine) []segment.Seg {
+	mark := "steer  "
+	if line.Kind == "follow-up" {
+		mark = "follow  "
+	}
+	head := segment.Seg{Text: mark, FG: th.Palette.BarAccent, BG: th.Palette.RailBG}
+	room := max(l.width-cells.Cells(mark), 0)
+	text := segment.Seg{Text: cells.Elide(flattenLines(line.Input), room), FG: th.Palette.RailText, BG: th.Palette.RailBG}
+	// Clip before padding, the way the attachment strip does: a mark is wider
+	// than a very narrow pane, and a row that keeps it would paint past the
+	// edge. Clipping first means the pad is measured on what actually fits.
+	segs := segment.ClipSegs([]segment.Seg{head, text}, l.width)
+	if pad := l.width - segment.SegCells(segs); pad > 0 {
+		segs = append(segs, segment.Seg{
+			Text: strings.Repeat(" ", pad),
+			FG:   th.Palette.RailBG,
+			BG:   th.Palette.RailBG,
+		})
+	}
+	return segs
 }
 
 // stripRow is the attachment strip above the prompt: what is waiting to be sent,

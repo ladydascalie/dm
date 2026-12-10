@@ -112,6 +112,24 @@ func decodeEscape(buf []byte) (Key, int, bool) {
 	if name, ok := decodeCSIu(buf[:n]); ok {
 		return Key{Name: name}, n, true
 	}
+	// A modified arrow: ESC [ 1 ; mods A. decodeCSIu reads the u form, and the
+	// arrows use a final byte of their own, so they are read here.
+	if name, ok := decodeCSIMods(buf[:n]); ok {
+		return Key{Name: name}, n, true
+	}
+	if buf[1] == 0x1b {
+		// A terminal with no escape-sequence encoding for alt sends the escape
+		// of the key after alt's own escape: ESC ESC [ A is alt+up, not esc
+		// followed by up. seqLen cannot see this, because it reads one sequence
+		// from the head, so the whole run is measured here and the name is
+		// decoded from the run's tail.
+		//
+		// The consumed count is the run's, never one byte: a key that names
+		// bytes it did not consume splits into two events, and the second one
+		// is a plain arrow the view then acts on. That split is what made the
+		// view's alt+up restore its field and then lose it again to recallUp.
+		return decodeAltEsc(buf)
+	}
 	if buf[1] != '[' && buf[1] != 'O' {
 		// Alt+key. The rest of a multi-byte key belongs to the same event, the
 		// way escapeRun keeps it, so a stray byte never reaches a prompt.
@@ -124,6 +142,35 @@ func decodeEscape(buf []byte) (Key, int, bool) {
 	// A sequence no view binds, such as a function key. It is consumed whole so
 	// its tail is not read as text.
 	return Key{}, n, true
+}
+
+// decodeAltEsc reads the escape a terminal sends for alt when it has no
+// encoding of its own: ESC ESC, then the sequence of the key alt was held for.
+// ESC ESC [ A is alt+up, ESC ESC x is alt+alt+x, and a bare ESC ESC is alt+esc.
+//
+// The count it returns is the whole run, so DecodeAll moves past every byte the
+// name used. That is the invariant the old path broke: it named alt+up from one
+// byte and left ESC [ A for the next call, which decoded a plain up.
+func decodeAltEsc(buf []byte) (Key, int, bool) {
+	inner, n, ok := Decode(buf[1:])
+	if !ok {
+		// The inner sequence is still arriving. The caller keeps every byte and
+		// tries again after the next read.
+		return Key{}, 0, false
+	}
+	// A bare ESC ESC is a complete alt+esc, but it is also the head of every
+	// escape-doubled arrow: a read that splits ESC ESC [ A across two chunks
+	// would name alt+esc and leave "[A" to arrive as text. So a run that is
+	// exactly two escapes waits for one byte more.
+	//
+	// That wait is the one every unfinished sequence already takes: the loop
+	// keeps a partial ESC [ the same way, and the next byte resolves either.
+	// No view binds alt+esc, so a bare pair nobody finished costs a head that
+	// the next key completes.
+	if n == 1 && len(buf) == 2 {
+		return Key{}, 0, false
+	}
+	return Key{Name: "alt+" + inner.Name}, n + 1, true
 }
 
 // escapeNames is the escape sequence table. The sources are named at the top of
@@ -176,15 +223,70 @@ func decodeCSIu(seq []byte) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	switch mods - 1 {
-	case 0:
-		return name, true
-	case 1:
-		return "shift+" + name, true
-	case 4:
-		return "ctrl+" + name, true
+	return modName(name, mods-1)
+}
+
+// decodeCSIMods names a key from the CSI modifier form, ESC [ 1 ; mods A,
+// where mods is one plus a bit mask: 1 shift, 2 alt, 4 ctrl. The arrows are the
+// keys a terminal spells this way, so the final byte picks the key and the mask
+// composes the name. 3 is alt, so ESC [ 1 ; 3 A is alt+up.
+//
+// This is the same grammar decodeCSIu reads, for the final bytes a terminal
+// gives a modified arrow: it shares modName, so a mask cannot mean one thing in
+// one form and something else in the other.
+func decodeCSIMods(seq []byte) (string, bool) {
+	if len(seq) < 5 || seq[1] != '[' {
+		return "", false
 	}
-	return "", false
+	final := seq[len(seq)-1]
+	arrows := map[byte]string{'A': "up", 'B': "down", 'C': "right", 'D': "left"}
+	base, ok := arrows[final]
+	if !ok {
+		return "", false
+	}
+	body := string(seq[2 : len(seq)-1])
+	codePart, modsPart, hasMods := strings.Cut(body, ";")
+	if !hasMods || codePart != "1" {
+		return "", false
+	}
+	mods, err := strconv.Atoi(modsPart)
+	if err != nil || mods < 1 {
+		return "", false
+	}
+	name, ok := modName(base, mods-1)
+	if !ok {
+		return "", false
+	}
+	return name, true
+}
+
+// modName composes a key's name from a modifier mask, which is one bit per
+// modifier: 1 shift, 2 alt, 4 ctrl. It is the one place the mask becomes a name,
+// so the CSI u form and the CSI modifier form cannot disagree. Any other bit is
+// a modifier no view binds, and the caller consumes the sequence whole.
+func modName(base string, mask int) (string, bool) {
+	var prefix string
+	switch {
+	case mask == 0:
+		return base, true
+	case mask&^(1|2|4) != 0:
+		return "", false
+	case mask == 1:
+		prefix = "shift+"
+	case mask == 2:
+		prefix = "alt+"
+	case mask == 4:
+		prefix = "ctrl+"
+	case mask == 1|2:
+		prefix = "shift+alt+"
+	case mask == 1|4:
+		prefix = "ctrl+shift+"
+	case mask == 2|4:
+		prefix = "alt+ctrl+"
+	default:
+		prefix = "ctrl+shift+alt+"
+	}
+	return prefix + base, true
 }
 
 // csiUKeyName names one kitty key code in the table's vocabulary. An ASCII code

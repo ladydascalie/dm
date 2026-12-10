@@ -121,26 +121,39 @@ func TestEveryTableRowHasABuilder(t *testing.T) {
 	}
 }
 
-// sin is quiet until its first turn, so it cannot answer the ready poll.
-func TestSinDoesNotReportAStatus(t *testing.T) {
+// sin reports idle from its first painted frame, so it can answer the ready
+// poll like pi does. Before it did, the poll settled on its first pass and a
+// brief typed into sin landed in the field as a newline instead of being sent.
+func TestSinReportsAStatus(t *testing.T) {
 	sin, _ := HarnessFor("sin")
 	pi, _ := HarnessFor("pi")
-	if sin.ReportsStatus() || !pi.ReportsStatus() {
-		t.Fatalf("sin reports %v, pi reports %v", sin.ReportsStatus(), pi.ReportsStatus())
+	if !sin.ReportsStatus() || !pi.ReportsStatus() {
+		t.Fatalf("sin reports %v, pi reports %v, want both true", sin.ReportsStatus(), pi.ReportsStatus())
 	}
 }
 
-// The poll keeps its 30s for a harness that can answer it, and settles at once
-// for one that cannot.
-func TestQuietHarnessSettlesWithoutTheWait(t *testing.T) {
+// Both harnesses keep the full deadline, so a launch waits for the ready sign
+// instead of typing into a program that has not taken its terminal yet.
+func TestReportingHarnessesKeepTheWait(t *testing.T) {
 	pi, _ := HarnessFor("pi")
 	sin, _ := HarnessFor("sin")
 	now := time.Unix(0, 0)
-	if got, want := pi.readyDeadline(now), now.Add(ReadyTimeout); !got.Equal(want) {
-		t.Fatalf("pi deadline = %v, want %v", got, want)
+	for _, h := range []Harness{pi, sin} {
+		if got, want := h.readyDeadline(now), now.Add(ReadyTimeout); !got.Equal(want) {
+			t.Fatalf("%s deadline = %v, want %v", h.Name(), got, want)
+		}
 	}
-	if got := sin.readyDeadline(now); !got.Equal(now) {
-		t.Fatalf("sin deadline = %v, want it to settle now", got)
+}
+
+// A row that never reports still settles at once. No row is like that today,
+// so the test builds one: the quiet path is the fallback for a harness whose
+// program has no status protocol, and it must not wait 30s for a sign that
+// never comes.
+func TestQuietHarnessSettlesWithoutTheWait(t *testing.T) {
+	quiet := Harness{name: "quiet", reports: false}
+	now := time.Unix(0, 0)
+	if got := quiet.readyDeadline(now); !got.Equal(now) {
+		t.Fatalf("quiet deadline = %v, want it to settle now", got)
 	}
 }
 
