@@ -46,15 +46,27 @@ const (
 	// mcpStopWait bounds how long stop waits for a signalled host before it is
 	// killed.
 	mcpStopWait = 5 * time.Second
-	// mcpProbeWait bounds one status read: the host may dial a server it has
-	// not opened yet, and that server has its own timeout.
-	mcpProbeWait = 60 * time.Second
+	// mcpDialWait bounds the connect to the host's socket. A unix connect is
+	// local: it finds the listener now or never, so waiting longer cannot make
+	// a dead socket answer.
+	mcpDialWait = 1 * time.Second
+	// mcpAnswerWait bounds the wait for the host's answer after the connection
+	// is made. The host may dial a server it has not opened yet, and that
+	// server has its own timeout, so this bound is the long one.
+	mcpAnswerWait = 60 * time.Second
 	// mcpFrameCap bounds one reply line, so a runaway reply cannot exhaust the
 	// verb's memory.
 	mcpFrameCap = 1 << 20
 	// mcpMethodToolsList is the one method status asks. The wire is the host's;
 	// internal/sin/mcp_pool.go owns the names.
 	mcpMethodToolsList = "tools/list"
+	// mcpClaimPoll is how often the claim looks for the host's nonce.
+	mcpClaimPoll = 20 * time.Millisecond
+	// mcpClaimWait bounds the claim. The host writes its nonce right after it
+	// listens, so a claim that has not seen one by now has no socket to record
+	// and gives up without a pid file. The bound is the claim's own, so a
+	// release never waits on a nonce that never comes.
+	mcpClaimWait = 2 * time.Second
 )
 
 // runMCPVerb is the mcp group's front door. The first word is a subverb; the
@@ -351,7 +363,7 @@ func dialMCPHost(root, session string) (*mcpHostConn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mcp status: session %q published no nonce", session)
 	}
-	conn, err := net.DialTimeout("unix", paths.MCPSockAt(root, session), mcpProbeWait)
+	conn, err := net.DialTimeout("unix", paths.MCPSockAt(root, session), mcpDialWait)
 	if err != nil {
 		return nil, fmt.Errorf("mcp status: %w", err)
 	}
@@ -371,7 +383,7 @@ func (h *mcpHostConn) tools(server string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := h.conn.SetDeadline(time.Now().Add(mcpProbeWait)); err != nil {
+	if err := h.conn.SetDeadline(time.Now().Add(mcpAnswerWait)); err != nil {
 		return 0, err
 	}
 	if _, err := h.conn.Write(append(line, '\n')); err != nil {
@@ -409,19 +421,35 @@ func (h *mcpHostConn) readLine() ([]byte, error) {
 }
 
 // mcpClaimPID records this process as the session's host once its socket
-// answers, and hands back the release that removes the record. A pid file that
-// names a live process is another host's and is left alone.
+// answers, and hands back the release that removes the record. The claim runs
+// beside the host, so serve never waits for it, but the release joins it: the
+// write has landed or been given up before the release reads the file, so a
+// release can never race a write into existence. A pid file that names a live
+// process is another host's and is left alone.
 func mcpClaimPID(root, session string) func() {
 	path := filepath.Join(paths.SessionDirAt(root, session), mcpPIDName)
 	stop := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
-		tick := time.NewTicker(20 * time.Millisecond)
+		defer close(done)
+		tick := time.NewTicker(mcpClaimPoll)
 		defer tick.Stop()
+		deadline := time.Now().Add(mcpClaimWait)
 		for {
 			select {
 			case <-stop:
 				return
 			case <-tick.C:
+			}
+			// Stop is read again after a tick, so a release does not wait a
+			// whole poll for a claim with nothing to do.
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if time.Now().After(deadline) {
+				return
 			}
 			// The nonce is written after the listener, so it is the proof that
 			// this run is the one serving.
@@ -436,7 +464,12 @@ func mcpClaimPID(root, session string) func() {
 		}
 	}()
 	return func() {
+		// Closing stop makes a claim still waiting for the nonce give up, and
+		// done makes a claim already writing finish, before the read below. A
+		// write that is in flight lands on the file this release then reads,
+		// never after it.
 		close(stop)
+		<-done
 		if pid, err := readPID(path); err == nil && pid == os.Getpid() {
 			_ = os.Remove(path)
 		}

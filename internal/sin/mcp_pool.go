@@ -113,8 +113,6 @@ type MCPPool struct {
 	session string
 	// root is the state root the socket and the session lock live under.
 	root string
-	// config is sin's MCP file as the host loaded it.
-	config MCPConfig
 	// servers is every enabled server, by name.
 	servers map[string]*poolServer
 	// disabled is every name the file defines and does not enable, so a
@@ -189,7 +187,6 @@ func NewMCPPool(session string) (*MCPPool, error) {
 	p := &MCPPool{
 		session:  session,
 		root:     paths.StateDir(),
-		config:   cfg,
 		servers:  map[string]*poolServer{},
 		disabled: map[string]bool{},
 		dial:     dialMCPPool,
@@ -210,21 +207,6 @@ func NewMCPPool(session string) (*MCPPool, error) {
 
 // Socket is the unix socket this host serves.
 func (p *MCPPool) Socket() string { return paths.MCPSockAt(p.root, p.session) }
-
-// Session is the session this host serves.
-func (p *MCPPool) Session() string { return p.session }
-
-// Servers is every enabled server's name, in file order. A report reads it to
-// name the servers the host holds without asking the host itself.
-func (p *MCPPool) Servers() []string {
-	out := make([]string, 0, len(p.config.Servers))
-	for _, s := range p.config.Servers {
-		if s.Enabled {
-			out = append(out, s.Name)
-		}
-	}
-	return out
-}
 
 // Run serves the pool until ctx ends, SIGINT or SIGTERM arrives, or the dm
 // session stops holding its lock. Every path closes the held servers, removes

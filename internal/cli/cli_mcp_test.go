@@ -17,6 +17,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"dm/internal/paths"
 	"dm/internal/testutil"
@@ -382,6 +383,39 @@ func TestMCPBarePrintsTheSubcommands(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("dm mcp does not name %q:\n%s", want, out)
 		}
+	}
+}
+
+// TestMCPHostDialFailsFastOnADeadSocket proves the connect to the host has its
+// own short bound: a socket file with no listener refuses the connect at once,
+// so a status against a dead socket returns without waiting for an answer that
+// cannot come.
+func TestMCPHostDialFailsFastOnADeadSocket(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DM_STATE", root)
+	dir := paths.SessionDirAt(root, "main")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mcp.nonce"), []byte("0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Bind and close without unlinking, so the path stays and nothing answers.
+	ln, err := net.Listen("unix", paths.MCPSockAt(root, "main"))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close the listener: %v", err)
+	}
+
+	start := time.Now()
+	if _, err := dialMCPHost(root, "main"); err == nil {
+		t.Fatal("the dial reached a socket nobody serves")
+	}
+	if took := time.Since(start); took > mcpDialWait {
+		t.Fatalf("the dial to a dead socket took %s, want no more than %s", took, mcpDialWait)
 	}
 }
 
