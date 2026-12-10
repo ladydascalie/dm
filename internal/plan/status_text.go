@@ -69,8 +69,14 @@ func renderUnits(w io.Writer, s Snapshot) {
 			if u.Note != "" {
 				detail = collapseLine(u.Note)
 			}
+			status := Pad(u.Status, stW)
+			if u.PromptPending {
+				// A mark, not a column: a unit whose prompt is confirmed
+				// prints exactly as it did before this field existed.
+				status += "  " + PromptPendingMark
+			}
 			fmt.Fprintf(w, "  %s  %s  %s  %s  %s\n",
-				Pad(u.ID, idW), where, Pad(u.Pane, paneW), Pad(u.Status, stW),
+				Pad(u.ID, idW), where, Pad(u.Pane, paneW), status,
 				cells.Truncate(detail+": "+collapseLine(u.Goal), 80))
 		}
 	}
@@ -118,6 +124,10 @@ func renderLoops(w io.Writer, s Snapshot) {
 			Pad(l.ID, idW), Pad(collapseLine(l.Focus), focW), Pad(rounds[i], roundW), l.State)
 	}
 }
+
+// PromptPendingMark names a unit whose prompt was marked sent and never
+// confirmed. Both renderers print it, so the table and the view agree.
+const PromptPendingMark = "prompt unconfirmed"
 
 // collapseLine flattens every whitespace run, newlines included, to one space.
 // A goal or note may come from a YAML block scalar, and a table row is one line.

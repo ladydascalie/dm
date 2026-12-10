@@ -41,6 +41,9 @@ type UnitRow struct {
 	Note      string   `json:"note,omitempty"`
 	Link      string   `json:"link,omitempty"`
 	Landed    string   `json:"landed,omitempty"` // ref@commit of the merge that put this unit on a branch
+	// PromptPending marks a unit marked working whose prompt was never
+	// confirmed. It is a mark, not a verdict: the row keeps its status.
+	PromptPending bool `json:"prompt_pending,omitempty"`
 }
 
 type MinionRow struct {
@@ -148,6 +151,7 @@ func (s snapshotter) unitRow(role string, u Unit) UnitRow {
 		Role:   role,
 		Goal:   u.Goal,
 	}
+	row.PromptPending = s.st.PromptIsPending(u.ID)
 	if us, ok := s.st.Units[u.ID]; ok {
 		row.Note, row.Link = us.Note, us.Link
 		if us.Landed != nil {

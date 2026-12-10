@@ -29,6 +29,16 @@ func LinkMark(u plan.UnitRow) string {
 	return ""
 }
 
+// PromptMark is the row's hint that the unit was marked working with a prompt
+// that was never confirmed. It is a mark, not a verdict: the status column
+// keeps its word and the row keeps its section.
+func PromptMark(u plan.UnitRow) string {
+	if u.PromptPending {
+		return plan.PromptPendingMark + "  "
+	}
+	return ""
+}
+
 // The view composes rows of styled text and one border vocabulary. The library
 // this renderer used to draw with did three things for it: measure a line, draw
 // a rounded box, and centre a block. They are row decoration, so they are
