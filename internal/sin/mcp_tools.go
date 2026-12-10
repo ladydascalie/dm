@@ -73,7 +73,7 @@ func (r *registry) connectMCP(m MCPConfig) {
 	var targets []MCPServer
 	for _, s := range m.Servers {
 		if !s.Enabled {
-			r.notes = append(r.notes, mcpNotePrefix+fmt.Sprintf("%q is disabled", s.Name))
+			r.note(mcpNotePrefix + fmt.Sprintf("%q is disabled", s.Name))
 			continue
 		}
 		targets = append(targets, s)
@@ -102,7 +102,7 @@ func (r *registry) connectMCP(m MCPConfig) {
 	for i, s := range targets {
 		res := results[i]
 		if res.err != nil {
-			r.notes = append(r.notes, res.err.Error())
+			r.note(res.err.Error())
 			// Named once in a search answer: the catalog cannot offer a
 			// server that never started.
 			r.mcpFailed = append(r.mcpFailed, s.Name)
@@ -188,7 +188,7 @@ func (r *registry) poolFallback(ctx context.Context, name string, client MCPClie
 		return nil, false
 	}
 	r.poolNote.Do(func() {
-		r.notes = append(r.notes, "mcp: pool: "+cause.Error()+"; using a local dial")
+		r.note("mcp: pool: " + cause.Error() + "; using a local dial")
 	})
 	local, err := dialMCPLocal(ctx, s)
 	if err != nil {
@@ -229,13 +229,13 @@ func dialMCPLocal(ctx context.Context, s MCPServer) (MCPClient, error) {
 func (r *registry) addMCPTools(s MCPServer, tools []MCPTool) {
 	for _, t := range tools {
 		if t.Name == "" {
-			r.notes = append(r.notes, fmt.Sprintf("%s%q: a tool with no name", mcpNotePrefix, s.Name))
+			r.note(fmt.Sprintf("%s%q: a tool with no name", mcpNotePrefix, s.Name))
 			continue
 		}
 		var schema map[string]any
 		if len(t.Schema) > 0 {
 			if err := json.Unmarshal(t.Schema, &schema); err != nil {
-				r.notes = append(r.notes, fmt.Sprintf("%s%q tool %q: inputSchema: %v", mcpNotePrefix, s.Name, t.Name, err))
+				r.note(fmt.Sprintf("%s%q tool %q: inputSchema: %v", mcpNotePrefix, s.Name, t.Name, err))
 				continue
 			}
 		}
@@ -243,7 +243,7 @@ func (r *registry) addMCPTools(s MCPServer, tools []MCPTool) {
 			schema = map[string]any{"type": "object"}
 		}
 		name := mcpToolName(s.Name, t.Name)
-		r.fns[name] = toolSpec{
+		r.registerTool(name, toolSpec{
 			origin:   "mcp:" + s.Name,
 			exposure: s.exposureFor(t.Name),
 			about:    t.Description,
@@ -255,7 +255,7 @@ func (r *registry) addMCPTools(s MCPServer, tools []MCPTool) {
 			run: func(ctx context.Context, args json.RawMessage) string {
 				return r.callMCP(ctx, s.Name, t.Name, args)
 			},
-		}
+		})
 	}
 }
 
