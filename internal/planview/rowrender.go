@@ -78,7 +78,7 @@ func (m viewModel) rowParts(d displayRow, prefix, suffix, fold string) rowCells 
 		lead:  leadFor(prefix + fold),
 		id:    plan.Pad(d.id, idWidth(m.snap)),
 		rest:  strings.Join(pieces, " "),
-		right: LinkMark(u) + m.statusText(u) + suffix,
+		right: LinkMark(u) + PromptMark(u) + m.statusText(u) + suffix,
 		lane:  laneWidth,
 	}
 }
