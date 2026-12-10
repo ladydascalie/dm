@@ -110,9 +110,10 @@ func TestFrameFillsThePane(t *testing.T) {
 	}
 }
 
-// TestToolBlockBorderCloses pins the block: a top border with the title, body
-// rows between verticals, and a bottom border that spans the content width.
-func TestToolBlockBorderCloses(t *testing.T) {
+// TestToolPanelHasNoFrame pins the look: a tool call is a tinted panel, not a
+// box. A character cell is larger than a box glyph, so a frame left a strip of
+// ground between the line and the panel; the panel runs edge to edge instead.
+func TestToolPanelHasNoFrame(t *testing.T) {
 	log := fakeLog(t, "main",
 		userRecord("draw the view"),
 		assistantRecord("an answer", call("c1", "Read", `{"path":"a.go"}`)),
@@ -120,40 +121,38 @@ func TestToolBlockBorderCloses(t *testing.T) {
 	)
 	m := modelFor(t, log, 100, 30)
 	l := m.layoutOf()
-	lines := strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")
-	content := func(y int) string { return strings.TrimSuffix(lines[y][l.margin:], " ") }
+	grid := testutilGrid(t, m)
+	tint := blockBG()
 
-	top, bottom := -1, -1
+	panels := 0
 	for y := l.bodyTop; y < l.bodyTop+l.bodyRows; y++ {
-		line := content(y)
-		if strings.HasPrefix(line, th.Glyphs.BorderTopLeft) {
-			top = y
+		tinted := 0
+		var text strings.Builder
+		for x := l.margin; x < l.margin+l.width; x++ {
+			cell := grid.Cell(x, y)
+			text.WriteString(cell.Content)
+			if sameRGB(cell.Style.Bg, tint) {
+				tinted++
+			}
 		}
-		if strings.HasPrefix(line, th.Glyphs.BorderBottomLeft) {
-			bottom = y
+		if tinted == 0 {
+			continue
+		}
+		panels++
+		if tinted != l.width {
+			t.Errorf("panel row %d: %d of %d cells are on the panel, want edge to edge", y, tinted, l.width)
+		}
+		for _, glyph := range []string{
+			th.Glyphs.BorderTopLeft, th.Glyphs.BorderTopRight, th.Glyphs.BorderBottomLeft,
+			th.Glyphs.BorderVertical, th.Glyphs.BorderHorizontal,
+		} {
+			if strings.Contains(text.String(), glyph) {
+				t.Errorf("panel row %d carries the frame glyph %q: %q", y, glyph, text.String())
+			}
 		}
 	}
-	if top < 0 || bottom < 0 {
-		t.Fatalf("no bordered block in the body:\n%s", m.view())
-	}
-	if !strings.HasPrefix(content(top), th.Glyphs.BorderTopLeft+" ") {
-		t.Errorf("top border does not open with the corner: %q", content(top))
-	}
-	if !strings.HasSuffix(content(top), th.Glyphs.BorderTopRight) {
-		t.Errorf("top border does not close: %q", content(top))
-	}
-	if !strings.Contains(content(top), "Read") {
-		t.Errorf("top border carries no title: %q", content(top))
-	}
-	wantBottom := th.Glyphs.BorderBottomLeft + strings.Repeat(th.Glyphs.BorderHorizontal, l.width-2) + th.Glyphs.BorderBottomRight
-	if content(bottom) != wantBottom {
-		t.Errorf("bottom border is %q, want %q", content(bottom), wantBottom)
-	}
-	for y := top + 1; y < bottom; y++ {
-		line := content(y)
-		if !strings.HasPrefix(line, th.Glyphs.BorderVertical) || !strings.HasSuffix(line, th.Glyphs.BorderVertical) {
-			t.Errorf("block row %d does not sit between verticals: %q", y, line)
-		}
+	if panels == 0 {
+		t.Fatal("no panel row in the body")
 	}
 }
 
@@ -162,59 +161,41 @@ func blockRowsAt(width int, name, args, result string) [][]segment.Seg {
 	return newModel("main").blockRows(width, name, args, result, true)
 }
 
-// blockInside is one framed row as the text between its verticals, padding
-// and all.
-func blockInside(t *testing.T, row []segment.Seg) string {
+// panelText is one panel row's text without its two pad cells on each side.
+func panelText(t *testing.T, row []segment.Seg) string {
 	t.Helper()
 	text := plainRow(row)
-	if !strings.HasPrefix(text, th.Glyphs.BorderVertical) || !strings.HasSuffix(text, th.Glyphs.BorderVertical) {
-		t.Fatalf("row is not framed: %q", text)
+	if len(text) < 4 {
+		t.Fatalf("panel row is too short: %q", text)
 	}
-	return strings.TrimSuffix(strings.TrimPrefix(text, th.Glyphs.BorderVertical+" "), " "+th.Glyphs.BorderVertical)
+	return text[2 : len(text)-2]
 }
 
-// TestToolBlockTitleKeepsTheCorner pins the top border: the tool's name, a
-// border run, then the corner on the last content cell. A name wider than the
-// box is clipped to the budget, never pushing the corner off the row.
-func TestToolBlockTitleKeepsTheCorner(t *testing.T) {
+// TestToolPanelTitleIsTheFirstRow pins the title: the tool's name on the panel's
+// first row, never the args, and a name wider than the panel is clipped to it.
+func TestToolPanelTitleIsTheFirstRow(t *testing.T) {
 	long := strings.Repeat("dm/", 100)
 	for _, width := range []int{20, 40, 80} {
 		rows := blockRowsAt(width, "bash", `{"command":"`+long+`"}`, "ok")
-		top := plainRow(rows[0])
 		if got := segment.SegCells(rows[0]); got != width {
 			t.Fatalf("%d: the title row is %d cells, want %d", width, got, width)
 		}
-		if !strings.HasPrefix(top, th.Glyphs.BorderTopLeft+" ") {
-			t.Errorf("%d: the title does not open with the corner: %q", width, top)
-		}
-		if !strings.HasSuffix(top, th.Glyphs.BorderTopRight) {
-			t.Errorf("%d: the title does not close: %q", width, top)
-		}
-		title := strings.TrimSuffix(strings.TrimPrefix(top, th.Glyphs.BorderTopLeft+" "), th.Glyphs.BorderTopRight)
-		if !strings.HasPrefix(title, "bash") {
+		title := plainRow(rows[0])
+		if !strings.HasPrefix(title, "  bash") {
 			t.Errorf("%d: the title does not name the tool: %q", width, title)
 		}
-		run := strings.TrimPrefix(title[len("bash"):], " ")
-		if run == "" || strings.Trim(run, th.Glyphs.BorderHorizontal) != "" {
-			t.Errorf("%d: no border run between the name and the corner: %q", width, title)
-		}
-		if strings.Contains(top, "dm/") {
-			t.Errorf("%d: the args reached the top border: %q", width, top)
+		if strings.Contains(title, "dm/") {
+			t.Errorf("%d: the args reached the title row: %q", width, title)
 		}
 	}
 
-	// A name that alone is wider than the budget is clipped, and the corner
-	// still lands on the last content cell.
 	rows := blockRowsAt(20, strings.Repeat("N", 40), "", "ok")
-	top := plainRow(rows[0])
+	title := plainRow(rows[0])
 	if got := segment.SegCells(rows[0]); got != 20 {
 		t.Fatalf("the clipped title row is %d cells, want 20", got)
 	}
-	if !strings.HasSuffix(top, th.Glyphs.BorderTopRight) {
-		t.Errorf("the clipped title does not close: %q", top)
-	}
-	if strings.Contains(top, strings.Repeat("N", 18)) {
-		t.Errorf("the name is not clipped to the budget: %q", top)
+	if got := strings.Count(title, "N"); got != 16 {
+		t.Errorf("the name runs %d cells, want the panel's 16: %q", got, title)
 	}
 }
 
@@ -236,13 +217,13 @@ func TestToolBlockSummaryWrapsTheCommand(t *testing.T) {
 			t.Fatalf("%d: the command wraps to nothing", width)
 		}
 		var painted []string
-		for _, row := range rows[1 : len(rows)-2] {
-			if row[2].FG != th.Palette.RailDim {
-				t.Errorf("%d: a summary row is not dim: %+v", width, row[2])
+		for _, row := range rows[1 : len(rows)-1] {
+			if row[0].FG != th.Palette.RailDim {
+				t.Errorf("%d: a summary row is not dim: %+v", width, row[0])
 			}
-			painted = append(painted, strings.TrimRight(blockInside(t, row), " "))
+			painted = append(painted, strings.TrimRight(panelText(t, row), " "))
 		}
-		if got := rows[len(rows)-2][2].FG; got != th.Palette.RailText {
+		if got := rows[len(rows)-1][0].FG; got != th.Palette.RailText {
 			t.Errorf("%d: the body row is not in the body's ink: %+v", width, got)
 		}
 		shown := want
@@ -274,48 +255,38 @@ func TestToolBlockSummaryWrapsTheCommand(t *testing.T) {
 func TestToolBlockWithoutArgsKeepsItsShape(t *testing.T) {
 	for _, args := range []string{"", "  "} {
 		rows := blockRowsAt(40, "Read", args, "package sinview")
-		if len(rows) != 3 {
-			t.Fatalf("args %q: block is %d rows, want the title, the body and the bottom", args, len(rows))
+		if len(rows) != 2 {
+			t.Fatalf("args %q: panel is %d rows, want the title and the body", args, len(rows))
 		}
 		for y, row := range rows {
 			if got := segment.SegCells(row); got != 40 {
 				t.Errorf("args %q row %d: %d cells, want 40", args, y, got)
 			}
 		}
-		if got := strings.TrimRight(blockInside(t, rows[1]), " "); got != "package sinview" {
+		if got := strings.TrimRight(panelText(t, rows[1]), " "); got != "package sinview" {
 			t.Errorf("args %q: the body row is %q", args, got)
 		}
 	}
 }
 
-// TestToolBlockSurfacesTheTint pins the panel: the frame cells stay on the
-// ground, because a character cell is bigger than its glyph and a tint behind
-// the border would show as a band outside the line, and the panel between them
-// carries the tint.
+// TestToolBlockSurfacesTheTint pins the surface: every panel row is one segment
+// of the content width on the tint, so the color reaches the panel's own edge
+// and the ground outside it never cuts in.
 func TestToolBlockSurfacesTheTint(t *testing.T) {
 	tint := blockBG()
 	if tint == th.Palette.RailBG {
 		t.Fatal("the block tint is the rail ground: a call would not read as its own surface")
 	}
-	rows := blockRowsAt(40, "bash", `{"command":"ls"}`, "ok")
-
-	frame := func(row int) {
-		for _, seg := range rows[row] {
-			if seg.BG != th.Palette.RailBG {
-				t.Errorf("frame row %d segment %q is on %+v, want the ground", row, seg.Text, seg.BG)
-			}
+	for y, row := range blockRowsAt(40, "bash", `{"command":"ls"}`, "ok") {
+		if len(row) != 1 {
+			t.Errorf("row %d is %d segments, want the panel's one", y, len(row))
 		}
-	}
-	frame(0)
-	frame(len(rows) - 1)
-
-	for y, row := range rows[1 : len(rows)-1] {
-		if first, last := row[0], row[len(row)-1]; first.BG != th.Palette.RailBG || last.BG != th.Palette.RailBG {
-			t.Errorf("panel row %d: the verticals are on %+v and %+v, want the ground", y+1, first.BG, last.BG)
+		if got := segment.SegCells(row); got != 40 {
+			t.Errorf("row %d is %d cells, want 40", y, got)
 		}
-		for _, seg := range row[1 : len(row)-1] {
+		for _, seg := range row {
 			if seg.BG != tint {
-				t.Errorf("panel row %d segment %q is on %+v, want the tint %+v", y+1, seg.Text, seg.BG, tint)
+				t.Errorf("row %d segment %q is on %+v, want the tint %+v", y, seg.Text, seg.BG, tint)
 			}
 		}
 	}

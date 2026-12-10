@@ -939,14 +939,19 @@ func (m *model) bandRows(width int, text string, images []string) [][]segment.Se
 	return append(out, band(""))
 }
 
-// blockRows draws one tool call as a bordered block: a top border carrying the
-// tool's name, the args summary on dim rows inside the box, one padded row per
-// result line, and a closing border. A running call says so; an empty result
-// says so; a long result is capped until ctrl+o lifts the cap.
+// blockRows draws one tool call as a panel: the tool's name on the first row,
+// the args summary on dim rows, then one padded row per result line. A running
+// call says so; an empty result says so; a long result is capped until ctrl+o
+// lifts the cap.
+//
+// There is no frame. A character cell is larger than the box glyph drawn in it,
+// so a frame leaves a strip of ground between the line and the panel, and the
+// tint cannot reach the edge it belongs to. The panel's own edge is the edge:
+// every row runs the full content width on the block's surface.
 //
 // A skill is the exception: its result is instructions, not output, so it is
-// one line naming what loaded. The body is still in the log; a box of it would
-// bury the turn it was meant to serve.
+// one line naming what loaded. The body is still in the log; a panel of it
+// would bury the turn it was meant to serve.
 func (m *model) blockRows(width int, name, args, result string, found bool) [][]segment.Seg {
 	if width < 4 {
 		return nil
@@ -954,8 +959,9 @@ func (m *model) blockRows(width int, name, args, result string, found bool) [][]
 	if name == "skill" {
 		return m.textRows("⊕ skill "+toolSummary(args), width, th.Palette.RailDim)
 	}
-	out := [][]segment.Seg{m.blockTop(width, name)}
-	for _, line := range summaryBody(toolSummary(args), max(width-4, 1)) {
+	inner := max(width-4, 1)
+	out := [][]segment.Seg{m.blockTitle(width, name)}
+	for _, line := range summaryBody(toolSummary(args), inner) {
 		out = append(out, m.blockDimLine(width, line))
 	}
 	var body []string
@@ -965,12 +971,12 @@ func (m *model) blockRows(width int, name, args, result string, found bool) [][]
 	case strings.TrimSpace(result) == "":
 		body = []string{"(no output)"}
 	default:
-		body = toolBody(result, max(width-4, 1), m.toolLines())
+		body = toolBody(result, inner, m.toolLines())
 	}
 	for _, line := range body {
 		out = append(out, m.blockLine(width, line))
 	}
-	return append(out, m.blockBottom(width))
+	return out
 }
 
 // toolLines is how much of a tool result the block shows: the cap by default,
@@ -1058,78 +1064,41 @@ func sizeBytes(n int) string {
 	}
 }
 
-// blockTop lays the title row: the corner and a pad, the tool's name, then a
-// run of border to the far corner. Only the name belongs here: the args sit
-// inside the box, so the title never ends against cut text.
-func (m *model) blockTop(width int, name string) []segment.Seg {
-	// The frame stands on the ground: a character cell is taller and wider than
-	// the glyph it holds, so a tint behind the border would show as a band
-	// outside the line. The panel inside the frame carries the tint instead.
-	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
-	nameSeg := segment.Seg{Text: sanitize(name, blockInset), FG: th.States["working"].Colour, BG: th.Palette.RailBG}
-	budget := max(width-3, 0)
-	if cells.Cells(nameSeg.Text) > budget {
-		nameSeg.Text = cells.Clip(nameSeg.Text, budget)
-	}
-	if gap := budget - cells.Cells(nameSeg.Text); gap > 0 {
-		nameSeg.Text += " "
-	}
-	fill := strings.Repeat(th.Glyphs.BorderHorizontal, max(budget-cells.Cells(nameSeg.Text), 0))
-
-	top := border
-	top.Text = th.Glyphs.BorderTopLeft + " "
-	end := border
-	end.Text = fill + th.Glyphs.BorderTopRight
-	return []segment.Seg{top, nameSeg, end}
+// blockTitle is the panel's first row: the tool's name in the working ink,
+// riding the surface rather than sitting on a border above it.
+func (m *model) blockTitle(width int, name string) []segment.Seg {
+	return m.blockRow(width, sanitize(name, max(width-4, 1)), th.States["working"].Colour)
 }
 
-// blockBG is the surface inside a tool block: the rail ground lifted toward
-// the palette's green, so a call reads as its own surface against an answer.
-// It is the panel the frame encloses, never the frame itself. The amount is
+// blockBG is the panel's surface: the rail ground lifted toward the palette's
+// green, so a call reads as its own surface against an answer. The amount is
 // taste, so it is a constant here rather than a theme key.
 func blockBG() theme.RGB {
 	return mixRGB(th.Palette.RailBG, th.Accents[5], 0.14)
 }
 
-// blockLine is one body row: the vertical borders and the text padded to the
-// inner width in the body's ink.
+// blockLine is one body row of the panel, in the body's ink.
 func (m *model) blockLine(width int, text string) []segment.Seg {
 	return m.blockRow(width, text, th.Palette.RailText)
 }
 
-// blockDimLine is one summary row: the body's frame in the dim ink, so the
-// command reads as context and the result as the answer.
+// blockDimLine is one summary row: the dim ink, so the command reads as context
+// and the result as the answer.
 func (m *model) blockDimLine(width int, text string) []segment.Seg {
 	return m.blockRow(width, text, th.Palette.RailDim)
 }
 
-// blockRow is one row between the verticals: the frame cells on the ground,
-// and the panel between them, padding included, on the block's own surface.
+// blockRow is one panel row: two cells of pad, the text padded to the panel's
+// inner width, two cells of pad, all on the panel's surface. One segment,
+// because the surface has no seam to break it into more. The two-cell pad keeps
+// a tab at the start of a line on the stop the wrapped text was measured at.
 func (m *model) blockRow(width int, text string, fg theme.RGB) []segment.Seg {
 	inner := max(width-4, 0)
-	glyph := func(text string) segment.Seg {
-		return segment.Seg{Text: text, FG: th.Palette.RailDim, BG: th.Palette.RailBG}
-	}
-	panel := func(text string) segment.Seg {
-		return segment.Seg{Text: text, BG: blockBG()}
-	}
-	return []segment.Seg{
-		glyph(th.Glyphs.BorderVertical),
-		panel(strings.Repeat(" ", blockInset-1)),
-		{Text: padTo(cells.Clip(text, inner), inner), FG: fg, BG: blockBG()},
-		panel(" "),
-		glyph(th.Glyphs.BorderVertical),
-	}
-}
-
-// blockBottom closes the block with the horizontal run the top opened.
-func (m *model) blockBottom(width int) []segment.Seg {
-	border := segment.Seg{FG: th.Palette.RailDim, BG: th.Palette.RailBG}
-	lead := border
-	lead.Text = th.Glyphs.BorderBottomLeft + strings.Repeat(th.Glyphs.BorderHorizontal, max(width-2, 0))
-	tail := border
-	tail.Text = th.Glyphs.BorderBottomRight
-	return []segment.Seg{lead, tail}
+	return []segment.Seg{{
+		Text: "  " + padTo(cells.Clip(text, inner), inner) + "  ",
+		FG:   fg,
+		BG:   blockBG(),
+	}}
 }
 
 // headerRow names the session and the model on the left and pins the bill on
