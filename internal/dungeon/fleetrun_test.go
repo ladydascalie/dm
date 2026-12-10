@@ -1069,6 +1069,7 @@ units:
     accept: test -f one.txt
   - id: U2
     minion: w1
+    deps: [U1]
     paths: [two.txt]
     goal: Two.
     accept: test -f two.txt

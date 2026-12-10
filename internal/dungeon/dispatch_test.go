@@ -1268,6 +1268,7 @@ units:
     accept: true
   - id: B
     minion: w1
+    deps: [A]
     paths: [b/**]
     goal: Do the second thing.
     accept: true
