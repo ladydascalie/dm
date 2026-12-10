@@ -199,6 +199,15 @@ func mcpHelperMain() int {
 				reply(out, req.ID, map[string]any{"tools": mcpHelperPageTools()})
 				continue
 			}
+			if mode == "timeout" {
+				// The two tools a timeout test calls: one that answers and one
+				// that never does.
+				reply(out, req.ID, map[string]any{"tools": []map[string]any{
+					{"name": "echo", "description": "Echo text.", "inputSchema": map[string]any{"type": "object"}},
+					{"name": "slow", "description": "Never answers.", "inputSchema": map[string]any{"type": "object"}},
+				}})
+				continue
+			}
 			if params.Cursor == "" {
 				reply(out, req.ID, map[string]any{
 					"tools": []map[string]any{{

@@ -153,10 +153,28 @@ func mcpListTools(ctx context.Context, s MCPServer, client MCPClient, start time
 	return client.ListTools(ctx)
 }
 
+// poolCallFallback replaces a pool connection that broke under one call with a
+// local dial. A host error reply on a healthy connection is not a fallback: the
+// error is the call's result, and the pool stays in use.
+func (r *registry) poolCallFallback(ctx context.Context, server string, client MCPClient, cause error) (MCPClient, bool) {
+	pc, ok := client.(*mcpPoolClient)
+	if !ok || !pc.unusable() {
+		return nil, false
+	}
+	// A cancelled turn has nobody left to answer, so no second server is
+	// started for it.
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	return r.poolFallback(ctx, server, client, cause)
+}
+
 // poolFallback is what a pool that could not serve costs: one note for the
 // session, and a local connection to the same server. It reports the local
 // client when the failed one was the pool's and the file still defines the
-// server.
+// server. The build path calls it for any failure, because a pool that will not
+// list a server's tools cannot serve that server; the call path calls it only
+// through poolCallFallback.
 func (r *registry) poolFallback(ctx context.Context, name string, client MCPClient, cause error) (MCPClient, bool) {
 	if _, ok := client.(*mcpPoolClient); !ok {
 		return nil, false
@@ -264,9 +282,11 @@ func (r *registry) callMCP(ctx context.Context, server, tool string, args json.R
 	}
 	res, err := client.CallTool(ctx, tool, args)
 	if err != nil {
-		// A pool that went away costs one fallback, not the session's tools:
-		// the local dial takes over and the note is written once.
-		if local, ok := r.poolFallback(ctx, server, client, err); ok {
+		// A pool connection that died costs one fallback, not the session's
+		// tools. A pool that answered an error keeps the call: its answer is the
+		// model's tool result, and dialing a second server for a timed-out or
+		// refused tool is the duplication the pool exists to remove.
+		if local, ok := r.poolCallFallback(ctx, server, client, err); ok {
 			r.mcpClients[server] = local
 			res, err = local.CallTool(ctx, tool, args)
 		}

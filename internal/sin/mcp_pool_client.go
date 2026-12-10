@@ -25,10 +25,18 @@ import (
 	"dm/internal/paths"
 )
 
+// mcpPoolGrace is the margin a pool request adds over the server's own timeout.
+// The host bounds the same call by that timeout and answers on a healthy
+// connection, so the pane must outlast it: a client that gave up first would
+// poison a working connection and dial a second server for an answer the pool
+// already had.
+const mcpPoolGrace = 2
+
 // mcpPoolClient is one socket connection to the session's pool. broken is the
 // first exchange that failed: a half-read reply must never be taken for the
 // next answer, so a broken connection refuses every later request, and the
-// registry falls back to a local dial.
+// registry falls back to a local dial. A host error reply leaves the connection
+// healthy, so the pool stays in use and its answer is the model's result.
 type mcpPoolClient struct {
 	server  string
 	timeout time.Duration
@@ -64,10 +72,14 @@ func openMCPPoolClient(ctx context.Context, s MCPServer) (*mcpPoolClient, error)
 	if err != nil {
 		return nil, nil
 	}
+	// The host times the same call out at the server's own timeout and answers
+	// first; the margin makes that the normal path. Only a host that answers
+	// nothing at all reaches this deadline.
 	timeout := s.Timeout
 	if timeout <= 0 {
 		timeout = defaultMCPTimeout
 	}
+	timeout *= mcpPoolGrace
 	return &mcpPoolClient{
 		server:  s.Name,
 		timeout: timeout,
@@ -106,6 +118,15 @@ func (c *mcpPoolClient) CallTool(ctx context.Context, name string, args json.Raw
 		return MCPResult{}, fmt.Errorf("mcp pool: server %q: tools/call %s reply: %w", c.server, name, err)
 	}
 	return res.result(), nil
+}
+
+// unusable reports whether the connection cannot answer again: it broke
+// mid-exchange, or it was closed. A host error reply leaves it healthy, which is
+// what keeps a refused or timed-out call on the pool instead of on a local dial.
+func (c *mcpPoolClient) unusable() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.broken != nil || c.closed
 }
 
 // Close closes the socket. It never stops a pooled server: keeping the servers
