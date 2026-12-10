@@ -58,6 +58,9 @@ type paneProc struct {
 	vt   *vt.Term
 	ring *scrollRing
 	st   wire.Status
+	// altFrames is the bounded history of what a program on the alternate
+	// screen painted: the line ring holds nothing for it. Guarded by mu.
+	altFrames altRing
 	// sessionFile and sessionID are the OSC 7502 report: the file the pane's
 	// agent writes its structured session to, and the session id. They belong
 	// to the running pane and are never persisted, so a restart starts a new
