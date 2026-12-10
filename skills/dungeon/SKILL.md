@@ -88,6 +88,7 @@ repo "/abs/path/to/repo"
 base "main"
 project "auth"                    // dm rail group. Defaults to the repo folder name
 concurrency 3
+harness "pi"                      // pi (default) or sin: every lane in the encounter
 
 minion "scout" {
     role "scout"
@@ -211,6 +212,9 @@ A minion's `tools` list replaces the role default. The default is `read,bash`
 for staff and `read,bash,edit,write` for writers. Leave the field out to keep
 the default. List lowercase tool names, comma separated, with no empty items
 and no duplicates.
+
+One encounter is one harness: every lane runs the plan's `harness`, and a plan
+started in sin keeps sin.
 
 A reviewer with `of: w1` reads `w1`'s worktree, and its pane starts there, so
 it reviews the branch that was written from the checkout that holds it. A staff

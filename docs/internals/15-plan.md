@@ -15,6 +15,17 @@ names one unit a unit waits on, and a `Loop` names one review and fix cycle.
 The model carries no format. `internal/plan` imports `internal/kdl` for the
 bytes and `gopkg.in/yaml.v3` for the converter only.
 
+## The header
+
+The top-level nodes name the encounter: `version`, `encounter`, `repo`, `base`,
+`project`, `concurrency`, `split` and `harness`. `split` picks the direction a
+role's panes grow. `harness` names the agent binary every lane runs, and it is
+`pi` or `sin`. A plan that sets no `harness` runs pi
+(`internal/plan/plan.go#Plan.HarnessOrDefault`). A plan-level field covers every
+lane: one encounter is one harness. `checkPlanHeader` refuses any other value
+with `E_UNKNOWN_HARNESS`, and the finding names the two it accepts
+(`internal/plan/check.go#EUnknownHarness`).
+
 ## The decoder
 
 `DecodeKDL` maps KDL nodes onto the model (`internal/plan/kdl.go#DecodeKDL`).

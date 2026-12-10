@@ -87,6 +87,12 @@ type SpawnInput struct {
 func SpawnMinions(ctx context.Context, h fleet.Client, in SpawnInput) (SpawnResult, error) {
 	var res SpawnResult
 	planPath, p, st := in.PlanPath, in.Plan, in.State
+	// The harness is resolved before any pane exists, so a plan that names one
+	// this build does not carry is refused with the session untouched.
+	harness, err := fleet.HarnessFor(p.HarnessOrDefault())
+	if err != nil {
+		return res, err
+	}
 	if err := EnsureToken(ctx, h, st, p.Minions, plan.NewToken); err != nil {
 		return res, err
 	}
@@ -112,7 +118,7 @@ func SpawnMinions(ctx context.Context, h fleet.Client, in SpawnInput) (SpawnResu
 
 	run := &spawnRun{
 		ctx: ctx, h: h, in: in, plan: p, state: st, agents: agents, res: &res,
-		direction: direction, dir: dir,
+		harness: harness, direction: direction, dir: dir,
 		tabs: &spawnTabs{ctx: ctx, h: h, plan: p, counts: counts,
 			ws: FindWorkspace(ctx, h, p.Encounter), tabs: map[string]*TabFor{}},
 	}
@@ -134,6 +140,7 @@ type spawnRun struct {
 	agents    map[string]plan.Agent
 	tabs      *spawnTabs
 	res       *SpawnResult
+	harness   fleet.Harness
 	direction string
 	dir       string
 }
@@ -161,10 +168,13 @@ func (r *spawnRun) one(m plan.Minion) error {
 		return err
 	}
 	launch := fleet.Launch{
-		Name: name,
-		Pane: pane,
-		Env:  LaneEnv(r.plan, m),
-		Args: LaneArgs(m.Role, m.Tools, sessionDir),
+		Name:       name,
+		Harness:    r.harness.Name(),
+		Pane:       pane,
+		Env:        LaneEnv(r.plan, m),
+		Role:       m.Role,
+		Tools:      m.Tools,
+		SessionDir: sessionDir,
 	}
 	if err := r.h.StartAgent(r.ctx, launch); err != nil {
 		r.res.Failed = append(r.res.Failed, m.ID)
@@ -398,21 +408,4 @@ func recordedLane(main, branch string) string {
 		}
 	}
 	return ""
-}
-
-// LaneArgs is the pi command line for a role: no skills, no MCP, a session
-// directory inside the encounter, and a tool allowlist. A minion's own tools
-// list replaces the role default; an empty one keeps the default.
-func LaneArgs(role, tools, sessionDir string) []string {
-	if tools == "" {
-		tools = "read,bash,edit,write"
-		if !plan.Writes(role) {
-			tools = "read,bash"
-		}
-	}
-	return []string{
-		"--no-skills", "--no-mcp",
-		"--tools", tools,
-		"--session-dir", sessionDir,
-	}
 }

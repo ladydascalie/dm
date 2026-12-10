@@ -256,20 +256,29 @@ func (d Client) Read(ctx context.Context, id string) (string, error) {
 	return strings.Join(res.Lines, "\n"), nil
 }
 
-// Launch is one agent start: its name, its pane, the environment its shell
-// inherits and the pi argv it runs. The environment carries the lane marker, so
+// Launch is one agent start: its name, the harness it runs, its pane, and the
+// facts a harness spells into argv. The environment carries the lane marker, so
 // every shell the lane starts knows it is a lane.
 type Launch struct {
-	Name string
-	Pane string
-	Env  []string
-	Args []string
+	Name       string
+	Harness    string // pi, sin; empty is pi
+	Pane       string
+	Env        []string
+	Role       string
+	Tools      string
+	SessionDir string
 }
 
 // StartAgent records the agent name in dm, then runs the command line in the
 // pane. It waits until the pane reports a status, which is the signal that the
 // program is up and the feature query was answered.
 func (d Client) StartAgent(ctx context.Context, l Launch) error {
+	// The harness is resolved before the pane is named or typed into, so an
+	// unknown one is refused with nothing touched.
+	h, err := HarnessFor(l.Harness)
+	if err != nil {
+		return err
+	}
 	if err := d.call(ctx, wire.Msg{Action: "set-pane-name", Target: l.Pane, Name: l.Name}, nil); err != nil {
 		return err
 	}
@@ -284,13 +293,16 @@ func (d Client) StartAgent(ctx context.Context, l Launch) error {
 		defer cancel()
 		_ = d.call(unset, wire.Msg{Action: "set-pane-name", Target: l.Pane, Name: ""}, nil)
 	}()
-	line := launchLine(l.Env, l.Args)
+	line := launchLine(h.Args(l.Env, l.Role, l.Tools, l.SessionDir))
 	if err := d.call(ctx, wire.Msg{Action: "write-to", Target: l.Pane, Msg: line, Enter: true}, nil); err != nil {
 		return err
 	}
-	// dm answers OSC 7501, so pi reports idle once it is ready. An unknown
-	// status after the deadline means the program never came up.
-	deadline := time.Now().Add(30 * time.Second)
+	// dm answers OSC 7501, so a program that reports a status is up once the
+	// status arrives. An unknown status after the deadline means the program
+	// never came up. A program with no status protocol cannot answer the poll:
+	// its start is the line landing, so the poll settles on the first pass
+	// instead of failing a lane that is merely quiet.
+	deadline := h.readyDeadline(time.Now())
 	for {
 		var st struct {
 			State string `json:"state"`
@@ -302,6 +314,10 @@ func (d Client) StartAgent(ctx context.Context, l Launch) error {
 			}
 		}
 		if time.Now().After(deadline) {
+			if !h.ReportsStatus() {
+				started = true
+				return nil
+			}
 			return fmt.Errorf("dm: agent %s in pane %s did not report ready", l.Name, l.Pane)
 		}
 		time.Sleep(250 * time.Millisecond)
@@ -418,17 +434,13 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// launchLine is the shell line a pane runs: pi behind the lane environment.
-// env assignments precede the binary, so the program and every shell under it
-// inherit the lane marker.
-func launchLine(env, args []string) string {
+// launchLine is the shell line a pane runs: the argv the harness built. The
+// argv begins with the lane's environment assignments, so the program and every
+// shell under it inherit the lane marker.
+func launchLine(argv []string) string {
 	// exec and env stay bare: the line begins with "exec ", which is how the
 	// pane tells a program start from a prompt.
-	line := "exec env"
-	for _, e := range env {
-		line += " " + shellQuote(e)
-	}
-	return line + " " + shellJoin(append([]string{"pi"}, args...))
+	return "exec env " + shellJoin(argv)
 }
 
 // shellJoin quotes argv for a POSIX shell.
