@@ -231,35 +231,36 @@ func TestChatDoesNotRetryClientError(t *testing.T) {
 	}
 }
 
-func TestTurnFoldsOnceOnContextOverflow(t *testing.T) {
+// TestTurnOverflowsWithoutFolding proves the harness leaves an over-window
+// conversation alone: the provider's refusal is reported with the two ways
+// forward, and nothing is summarized behind the operator's back.
+func TestTurnOverflowsWithoutFolding(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
-		// The first request is refused for its size. The fold that follows, and
-		// the retried request, both stream an answer.
-		if calls.Add(1) == 1 {
-			http.Error(w, `{"error":{"message":"This model's maximum context length is 8192 tokens"}}`, http.StatusBadRequest)
-			return
-		}
-		fmt.Fprint(w, streamText("ok", 5, 2))
+		http.Error(w, `{"error":{"message":"This model's maximum context length is 8192 tokens"}}`, http.StatusBadRequest)
 	}))
 	defer srv.Close()
 
 	a := testAgent(t, srv.URL)
-	a.budget = 0 // the cap is off, so only the refusal can cause a fold
 	for i := range 10 {
 		if err := a.log.append(Message{Role: "user", Content: fmt.Sprintf("message %d", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := a.Turn(context.Background(), ""); err != nil {
-		t.Fatal(err)
+	err := a.Turn(context.Background(), "")
+	if err == nil {
+		t.Fatal("the refused turn was reported as a success")
 	}
-	if n := calls.Load(); n < 2 {
-		t.Fatalf("calls = %d, want the refused call and a retry after the fold", n)
+	if !strings.Contains(err.Error(), "/fold") || !strings.Contains(err.Error(), "new session") {
+		t.Fatalf("err = %v, want the two ways forward named", err)
 	}
-	if a.log.LastNote("compact") == "" {
-		t.Fatal("the conversation was not folded")
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("calls = %d, want one: a refusal on size is not retried", n)
+	}
+	if note := a.log.LastNote("compact"); note != "" {
+		t.Fatalf("the conversation was folded without being asked: %q", note)
 	}
 }
 
@@ -311,9 +312,9 @@ func TestLoadConfigReadsTurnLimit(t *testing.T) {
 	}
 }
 
-// TestLoadConfigTurnLimitIsOptIn proves the cap derives from nothing: the
-// default budget, a set budget and a set allowance all leave it off, and only
-// the file or SIN_TURN_LIMIT turns it on.
+// TestLoadConfigTurnLimitIsOptIn proves the cap derives from nothing: neither
+// the default nor a set allowance leaves it on, so only the file or
+// SIN_TURN_LIMIT turns it on.
 func TestLoadConfigTurnLimitIsOptIn(t *testing.T) {
 	seamHome(t, "")
 	cfg, err := LoadConfig()
@@ -324,27 +325,26 @@ func TestLoadConfigTurnLimitIsOptIn(t *testing.T) {
 		t.Fatalf("TurnLimit = %d, want 0: the defaults derive no cap", cfg.TurnLimit)
 	}
 
-	// A budget and an allowance move, and neither derives a cap.
-	seamHome(t, "budget 1000\nrounds 40\n")
+	// An allowance moves, and it derives no cap.
+	seamHome(t, "rounds 40\n")
 	cfg, err = LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Budget != 1000 || cfg.Rounds != 40 {
-		t.Fatalf("Budget, Rounds = %d, %d, want the file's 1000 and 40", cfg.Budget, cfg.Rounds)
+	if cfg.Rounds != 40 {
+		t.Fatalf("Rounds = %d, want the file's 40", cfg.Rounds)
 	}
 	if cfg.TurnLimit != 0 {
-		t.Fatalf("TurnLimit = %d, want 0 with a budget and an allowance set", cfg.TurnLimit)
+		t.Fatalf("TurnLimit = %d, want 0 with an allowance set", cfg.TurnLimit)
 	}
 
-	t.Setenv("SIN_BUDGET", "2000")
 	t.Setenv("SIN_ROUNDS", "6")
 	cfg, err = LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.TurnLimit != 0 {
-		t.Fatalf("TurnLimit = %d, want 0 after SIN_BUDGET and SIN_ROUNDS", cfg.TurnLimit)
+		t.Fatalf("TurnLimit = %d, want 0 after SIN_ROUNDS", cfg.TurnLimit)
 	}
 
 	// SIN_TURN_LIMIT is the switch.

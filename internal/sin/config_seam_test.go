@@ -62,19 +62,18 @@ func TestLoadConfigSeamDefaults(t *testing.T) {
 		t.Fatalf("pickRuntime = %q, %v, want lua", name, err)
 	}
 
-	// A budget and an allowance are not a cap: the turn is bounded by its
-	// rounds alone, so the operator is asked at one boundary, not two.
-	t.Setenv("SIN_BUDGET", "1000")
+	// An allowance is not a cap: the turn is bounded by its rounds alone, so
+	// the operator is asked at one boundary, not two.
 	t.Setenv("SIN_ROUNDS", "3")
 	cfg, err = LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Budget != 1000 || cfg.Rounds != 3 {
-		t.Fatalf("Budget, Rounds = %d, %d, want the environment's 1000 and 3", cfg.Budget, cfg.Rounds)
+	if cfg.Rounds != 3 {
+		t.Fatalf("Rounds = %d, want the environment's 3", cfg.Rounds)
 	}
 	if cfg.TurnLimit != 0 {
-		t.Fatalf("TurnLimit = %d, want 0 after SIN_BUDGET and SIN_ROUNDS", cfg.TurnLimit)
+		t.Fatalf("TurnLimit = %d, want 0 after SIN_ROUNDS", cfg.TurnLimit)
 	}
 	if cfg.Runtime != RuntimeAuto {
 		t.Fatalf("Runtime = %q, want auto", cfg.Runtime)
@@ -85,7 +84,7 @@ func TestLoadConfigSeamDefaults(t *testing.T) {
 // runtime and an explicit cap both survive, from the file and from the
 // environment.
 func TestLoadConfigSeamExplicitHonoursBoth(t *testing.T) {
-	seamHome(t, "runtime \"lua\"\nturn-limit 5000\nbudget 1000\n")
+	seamHome(t, "runtime \"lua\"\nturn-limit 5000\n")
 
 	cfg, err := LoadConfig()
 	if err != nil {
@@ -152,70 +151,63 @@ func seamCatalog(t *testing.T, models ...ModelEntry) {
 	}
 }
 
-// TestLoadConfigSeamFoldBudget proves the fold threshold's seam: the operator's
-// number wins when one is given, and the model's own window otherwise.
-func TestLoadConfigSeamFoldBudget(t *testing.T) {
+// TestLoadConfigSeamWindow proves the window's seam: it belongs to the final
+// model, it is read from the catalog and nowhere else, and nothing folds on it.
+func TestLoadConfigSeamWindow(t *testing.T) {
 	seamHome(t, "")
 
-	// A catalog that names no window leaves the flat default standing, and the
-	// threshold says so rather than pretending to a window.
+	// A catalog that names no window leaves the session without one, which is
+	// the honest answer: the meter prints no share rather than a guess.
 	cfg, err := LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Budget != DefaultBudget || cfg.BudgetFrom != "default" || cfg.Window != 0 {
-		t.Fatalf("Budget, from, Window = %d, %q, %d, want the default and no window", cfg.Budget, cfg.BudgetFrom, cfg.Window)
+	if cfg.Window != 0 {
+		t.Fatalf("Window = %d, want none from an absent catalog", cfg.Window)
 	}
 
-	// A catalog that names the window gives three quarters of it.
+	// A catalog that names the window resolves it against the final model.
 	seamCatalog(t, ModelEntry{ID: DefaultModel, ContextLength: 1048576})
 	cfg, err = LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Window != 1048576 || cfg.Budget != 786432 || cfg.BudgetFrom != "window" {
-		t.Fatalf("Budget, from, Window = %d, %q, %d, want 786432 from the window", cfg.Budget, cfg.BudgetFrom, cfg.Window)
+	if cfg.Window != 1048576 {
+		t.Fatalf("Window = %d, want the catalog's 1048576", cfg.Window)
 	}
 
-	// A model the catalog does not name is a window nobody knows: the flat
-	// default, not another model's window.
-	seamHome(t, "model \"someone/else\"\n")
-	seamCatalog(t, ModelEntry{ID: DefaultModel, ContextLength: 1048576})
+	// SIN_MODEL moves the model, and the window follows it rather than staying
+	// on the model the file named.
+	t.Setenv("SIN_MODEL", "someone/else")
 	cfg, err = LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Budget != DefaultBudget || cfg.BudgetFrom != "default" {
-		t.Fatalf("Budget, from = %d, %q, want the default for an unknown model", cfg.Budget, cfg.BudgetFrom)
+	if cfg.Window != 0 {
+		t.Fatalf("Window = %d, want none for a model the catalog does not name", cfg.Window)
 	}
 
-	// The file's number wins over the window, and SIN_BUDGET wins over both.
-	seamHome(t, "budget 800000\n")
-	seamCatalog(t, ModelEntry{ID: DefaultModel, ContextLength: 1048576})
-	cfg, err = LoadConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Budget != 800000 || cfg.BudgetFrom != "config" {
-		t.Fatalf("Budget, from = %d, %q, want the file's 800000", cfg.Budget, cfg.BudgetFrom)
-	}
-	t.Setenv("SIN_BUDGET", "120000")
-	cfg, err = LoadConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Budget != 120000 || cfg.BudgetFrom != "env" {
-		t.Fatalf("Budget, from = %d, %q, want the environment's 120000", cfg.Budget, cfg.BudgetFrom)
+	// A budget is refused at its own line, because there is no fold threshold
+	// left for it to set.
+	seamHome(t, "budget 1500\n")
+	_, err = LoadConfig()
+	if err == nil || !strings.Contains(err.Error(), "budget is gone") {
+		t.Fatalf("err = %v, want the gone-budget refusal", err)
 	}
 
-	// Zero is off, not a window: the setting says so and the report repeats it.
-	seamHome(t, "budget 0\n")
-	seamCatalog(t, ModelEntry{ID: DefaultModel, ContextLength: 1048576})
-	cfg, err = LoadConfig()
-	if err != nil {
-		t.Fatal(err)
+	// SIN_BUDGET says the same thing once on stderr and changes nothing else.
+	seamHome(t, "")
+	t.Setenv("SIN_BUDGET", "1500")
+	var got Config
+	var lerr error
+	out := captureStderr(t, func() { got, lerr = LoadConfig() })
+	if lerr != nil {
+		t.Fatal(lerr)
 	}
-	if cfg.Budget != 0 || cfg.BudgetFrom != "config" {
-		t.Fatalf("Budget, from = %d, %q, want off by the file", cfg.Budget, cfg.BudgetFrom)
+	if !strings.Contains(out, "SIN_BUDGET is no longer read") {
+		t.Fatalf("stderr = %q, want the SIN_BUDGET note", out)
+	}
+	if got.Window != 0 {
+		t.Fatalf("Window = %d: SIN_BUDGET is not a window", got.Window)
 	}
 }

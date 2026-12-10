@@ -97,8 +97,9 @@ func TestPickerListsEveryCommandInTableOrder(t *testing.T) {
 func TestPickerQueryNarrowsAndRanks(t *testing.T) {
 	m := newModel("main")
 	rows := pickRows(t, m)
-	m.key(tui.Key{Name: "down"})
-	m.key(tui.Key{Name: "down"})
+	for range len(rows) - 1 {
+		m.key(tui.Key{Name: "down"})
+	}
 	if m.pick != len(rows)-1 {
 		t.Fatalf("down walked to %d, want the last row %d", m.pick, len(rows)-1)
 	}
@@ -186,6 +187,9 @@ func TestPickerEnterRunsTheHighlightedCommand(t *testing.T) {
 	m := modelFor(t, log, 80, 24)
 	typeLine(m, "/")
 	for m.pick < len(commandTable)-1 {
+		if commandTable[m.pickerMatches()[m.pick]].Name == "/timeline" {
+			break
+		}
 		m.key(tui.Key{Name: "down"})
 	}
 	if got := commandTable[m.pickerMatches()[m.pick]].Name; got != "/timeline" {
@@ -547,6 +551,11 @@ func TestPickerBlockHasAirAboveAndBelowTheList(t *testing.T) {
 // TestPickerBlockDropsTheTrailingAirFirst pins the short body: at four body
 // rows and three commands the leading air stays and the trailing one goes.
 func TestPickerBlockDropsTheTrailingAirFirst(t *testing.T) {
+	withCommands(t,
+		commandEntry{Name: "/alpha", Hint: "one"},
+		commandEntry{Name: "/bravo", Hint: "two"},
+		commandEntry{Name: "/charlie", Hint: "three"},
+	)
 	m := newModel("main")
 	m.cols, m.rows = 60, 8
 	l := m.layoutOf()

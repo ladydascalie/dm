@@ -31,6 +31,12 @@ type chat interface {
 	TurnTyped(ctx context.Context, input, typed string, images []string) error
 }
 
+// folder is a loop that can rewrite its conversation into a summary. It is the
+// operator's door only: nothing calls it but the /fold command.
+type folder interface {
+	Fold(ctx context.Context) error
+}
+
 // closer is a loop that owns resources: the agent's MCP connections. The view
 // closes a loop it replaces and the one the screen ends with, so no MCP server
 // process outlives its session.
@@ -83,7 +89,13 @@ type model struct {
 	cols, rows int
 	session    string
 	modelID    string
-	budget     int
+	// window is the model's context window, zero when the catalog names none.
+	// The header measures the last prompt against it and warns as it fills.
+	window int
+	// used is the last prompt as a percentage of that window, and known says
+	// whether it could be measured at all.
+	used  int
+	known bool
 	// workspace is the directory this view runs in. The header names it
 	// because a view started in the wrong directory is otherwise
 	// indistinguishable from one started in the right one.
@@ -646,6 +658,7 @@ var commandTable = []commandEntry{
 	{Name: "/new", Hint: "start a session, or open the named one", Arg: true},
 	{Name: "/session", Hint: "switch to a session, or list them", Arg: true},
 	{Name: "/timeline", Hint: "show the session's timetable"},
+	{Name: "/fold", Hint: "fold the conversation into a summary"},
 }
 
 // commandAliases are the names that dispatch a table entry without listing it.
@@ -700,8 +713,36 @@ func (m *model) command(text string) []tui.Cmd {
 		}
 	case "/timeline":
 		m.showTimeline()
+	case "/fold":
+		return m.fold()
 	}
 	return nil
+}
+
+// fold rewrites the conversation into a summary at the operator's word. It is
+// the only fold sin has: the harness never folds on its own, so a header that
+// turns amber is a request for this, not a promise that it happens anyway.
+func (m *model) fold() []tui.Cmd {
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return nil
+	}
+	loop, ok := m.agent.(folder)
+	if !ok {
+		m.notice, m.noticeErr = "this session cannot fold", true
+		return nil
+	}
+	m.busy = true
+	m.label = "folding"
+	m.notice, m.noticeErr = "", false
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	m.turns.Add(1)
+	return []tui.Cmd{{Read: func() any {
+		defer m.turns.Done()
+		defer cancel()
+		return turnDone{err: loop.Fold(ctx)}
+	}}}
 }
 
 // pickerOpen says the picker exists. It is derived, never a flag: the line is
@@ -819,7 +860,7 @@ func (m *model) switchSession(id string) {
 	m.prompt, m.caret = nil, 0
 	m.images = nil
 	m.cache, m.cacheKey = nil, rowsKey{}
-	m.bill = ""
+	m.bill, m.used, m.known = "", 0, false
 	if m.stream != nil {
 		m.stream.settle()
 	}

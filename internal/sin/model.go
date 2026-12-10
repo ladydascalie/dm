@@ -155,17 +155,6 @@ func ContextWindow(models []ModelEntry, id string) int {
 	return 0
 }
 
-// FoldBudget is the fold threshold for a conversation of this window: three
-// quarters of it, so the answer and the turns after it keep the rest. A window
-// nothing names falls back to DefaultBudget, which is a guess the operator's
-// own budget setting is there to overrule.
-func FoldBudget(window int) int {
-	if window <= 0 {
-		return DefaultBudget
-	}
-	return window - window/4
-}
-
 // catalogWindow is the window the cached catalog names for a model, or zero.
 // It reads the cache and never the network: a session's start must not wait on
 // a request, and a window a week old is still the right window.
@@ -207,44 +196,56 @@ func SessionUsage(recs []Record) (lastPrompt int, cost float64, calls int) {
 }
 
 // MeterLine is the line printed after a turn: the last prompt, the session's
-// bill so far, and the share of the budget that prompt used.
-func MeterLine(recs []Record, budget int) string {
-	head, share, ok := meterParts(recs, budget)
+// bill so far, and the share of the model's window that prompt used.
+func MeterLine(recs []Record, window int) string {
+	head, share, ok := meterParts(recs, window)
 	if !ok {
 		return ""
 	}
 	// Compact enough that the whole status fits one row in a narrow pane:
-	// the last prompt, the session cost, the share of the budget.
+	// the last prompt, the session cost, the share of the window.
 	return head + " · " + share
 }
 
+// PromptShare is the last prompt as a percentage of the model's window, and
+// whether it can be measured at all. The percentage is the provider's number
+// over the window the catalog reports, so the meter says what the bill says.
+func PromptShare(recs []Record, window int) (pct int, ok bool) {
+	last, _, calls := SessionUsage(recs)
+	if calls == 0 || window <= 0 {
+		return 0, false
+	}
+	return last * 100 / window, true
+}
+
 // meterParts is the bill's two halves: the last prompt with the session cost,
-// and the share of the budget that prompt used. A log with no usage has neither.
-func meterParts(recs []Record, budget int) (head, share string, ok bool) {
+// and the share of the window that prompt used. A log with no usage has
+// neither.
+func meterParts(recs []Record, window int) (head, share string, ok bool) {
 	last, cost, calls := SessionUsage(recs)
 	if calls == 0 {
 		return "", "", false
 	}
-	share = "no budget"
-	if budget > 0 {
+	share = "no window"
+	if pct, known := PromptShare(recs, window); known {
 		// Short enough not to wrap in a narrow pane: the meter is a glance.
-		share = fmt.Sprintf("%d%% of %s", last*100/budget, ContextSize(budget))
+		share = fmt.Sprintf("%d%% of %s", pct, ContextSize(window))
 	}
 	return fmt.Sprintf("%s ctx · $%.5f", compact(last), cost), share, true
 }
 
 // TurnMeter is the bill with the open turn folded in: the turn's own cost, the
-// tool rounds it has run, and the session's share of the budget. The turn
+// tool rounds it has run, and the session's share of the window. The turn
 // starts at the last operator line, so an earlier turn's spend stays in the
 // session's bill and out of the turn's segment. A log with no operator line has
 // no open turn, and the row is the plain bill.
 //
 // The row folds rather than grows, because it is pinned on the header and a
 // narrow pane clips what does not fit. The round count goes first, then the
-// turn's cost, then the share of the budget: the session bill is the last thing
+// turn's cost, then the share of the window: the session bill is the last thing
 // to go. Width zero means no fold, for a caller that has no pane.
-func TurnMeter(recs []Record, budget, width int) string {
-	head, share, ok := meterParts(recs, budget)
+func TurnMeter(recs []Record, window, width int) string {
+	head, share, ok := meterParts(recs, window)
 	if !ok {
 		return ""
 	}

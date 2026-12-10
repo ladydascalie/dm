@@ -221,18 +221,18 @@ func TestMeterLineReadsUsageRecords(t *testing.T) {
 		{Kind: "cmd", Note: "tree", Body: "a\n"},
 	}
 
-	got := MeterLine(recs, 32000)
-	for _, want := range []string{"12k ctx", "$0.00300", "37% of 32k"} {
+	got := MeterLine(recs, 32768)
+	for _, want := range []string{"12k ctx", "$0.00300", "36% of 32k"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("meter = %q, missing %q", got, want)
 		}
 	}
 
-	if got := MeterLine(nil, 32000); got != "" {
+	if got := MeterLine(nil, 32768); got != "" {
 		t.Fatalf("no usage rendered %q", got)
 	}
-	if got := MeterLine(recs, 0); !strings.Contains(got, "no budget") {
-		t.Fatalf("budget 0 rendered %q", got)
+	if got := MeterLine(recs, 0); !strings.Contains(got, "no window") {
+		t.Fatalf("no window rendered %q", got)
 	}
 
 	last, cost, calls := SessionUsage(recs)
@@ -279,8 +279,8 @@ func twoTurnLog() []Record {
 func TestTurnMeterReadsTheOpenTurn(t *testing.T) {
 	recs := twoTurnLog()
 
-	full := "13k ctx · $0.01789 · turn $0.00410 · r7 · 42% of 32k"
-	got := TurnMeter(recs, 32000, 80)
+	full := "13k ctx · $0.01789 · turn $0.00410 · r7 · 41% of 32k"
+	got := TurnMeter(recs, 32768, 80)
 	if got != full {
 		t.Fatalf("meter = %q, want %q", got, full)
 	}
@@ -291,22 +291,22 @@ func TestTurnMeterReadsTheOpenTurn(t *testing.T) {
 	// The row folds, it does not grow: 40 columns drops the turn segment before
 	// the cost or the share, and one column short of the full row drops the
 	// round count before the turn cost.
-	narrow := TurnMeter(recs, 32000, 40)
-	if want := MeterLine(recs, 32000); narrow != want {
+	narrow := TurnMeter(recs, 32768, 40)
+	if want := MeterLine(recs, 32768); narrow != want {
 		t.Fatalf("meter at 40 = %q, want the plain bill %q", narrow, want)
 	}
 	short := len(full) - len(" · r7")
-	noRounds := TurnMeter(recs, 32000, short)
-	if want := "13k ctx · $0.01789 · turn $0.00410 · 42% of 32k"; noRounds != want {
+	noRounds := TurnMeter(recs, 32768, short)
+	if want := "13k ctx · $0.01789 · turn $0.00410 · 41% of 32k"; noRounds != want {
 		t.Fatalf("meter at %d = %q, want %q", short, noRounds, want)
 	}
 	for _, w := range []int{40, 80} {
-		if row := TurnMeter(recs, 32000, w); len(row) > w {
+		if row := TurnMeter(recs, 32768, w); len(row) > w {
 			t.Fatalf("meter at %d is %d cells: %q", w, len(row), row)
 		}
 	}
 	// Width zero is no fold, for a caller with no pane.
-	if got := TurnMeter(recs, 32000, 0); got != full {
+	if got := TurnMeter(recs, 32768, 0); got != full {
 		t.Fatalf("meter with no width = %q, want %q", got, full)
 	}
 }
@@ -320,8 +320,8 @@ func TestTurnMeterWithoutSpendShowsTheBill(t *testing.T) {
 		{Kind: "usage", Usage: &Usage{PromptTokens: 12000, CompletionTokens: 100, Cost: 0.002}},
 		{Kind: "msg", Msg: &Message{Role: "user", Content: "second"}},
 	}
-	got := TurnMeter(recs, 32000, 80)
-	if want := MeterLine(recs, 32000); got != want {
+	got := TurnMeter(recs, 32768, 80)
+	if want := MeterLine(recs, 32768); got != want {
 		t.Fatalf("meter = %q, want the plain bill %q", got, want)
 	}
 	if strings.Contains(got, "turn ") {
@@ -335,10 +335,10 @@ func TestTurnMeterWithoutAnOperatorLine(t *testing.T) {
 	recs := []Record{
 		{Kind: "usage", Usage: &Usage{PromptTokens: 900, CompletionTokens: 10, Cost: 0.001}},
 	}
-	if got, want := TurnMeter(recs, 32000, 80), MeterLine(recs, 32000); got != want {
+	if got, want := TurnMeter(recs, 32768, 80), MeterLine(recs, 32768); got != want {
 		t.Fatalf("meter = %q, want %q", got, want)
 	}
-	if got := TurnMeter(nil, 32000, 80); got != "" {
+	if got := TurnMeter(nil, 32768, 80); got != "" {
 		t.Fatalf("no usage rendered %q", got)
 	}
 }
@@ -364,23 +364,21 @@ func TestContextWindow(t *testing.T) {
 	}
 }
 
-// TestFoldBudget pins the derivation: three quarters of the window, so the
-// answer and the turns after it keep the rest. A window nothing names falls
-// back to the flat default rather than to a guess.
-func TestFoldBudget(t *testing.T) {
-	tests := []struct {
-		name   string
-		window int
-		want   int
-	}{
-		{"the default model's million", 1048576, 786432},
-		{"a small window", 131072, 98304},
-		{"a window the catalog never gave", 0, DefaultBudget},
-		{"a negative window", -1, DefaultBudget},
+// TestPromptShare pins the warning's number: the provider's prompt over the
+// window the catalog reports, and no number at all when there is no window.
+func TestPromptShare(t *testing.T) {
+	recs := []Record{
+		{Kind: "msg", Msg: &Message{Role: "user", Content: "hello"}},
+		{Kind: "usage", Usage: &Usage{PromptTokens: 4000, Cost: 0.001}},
+		{Kind: "usage", Usage: &Usage{PromptTokens: 786432, Cost: 0.002}},
 	}
-	for _, tt := range tests {
-		if got := FoldBudget(tt.window); got != tt.want {
-			t.Fatalf("%s: FoldBudget(%d) = %d, want %d", tt.name, tt.window, got, tt.want)
-		}
+	if pct, ok := PromptShare(recs, 1048576); !ok || pct != 75 {
+		t.Fatalf("share = %d%% (%v), want 75%% of 1M", pct, ok)
+	}
+	if _, ok := PromptShare(recs, 0); ok {
+		t.Fatal("a session with no window measured a share")
+	}
+	if _, ok := PromptShare(recs[:1], 1048576); ok {
+		t.Fatal("a log with no usage measured a share")
 	}
 }

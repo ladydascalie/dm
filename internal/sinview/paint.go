@@ -461,7 +461,8 @@ func (m *model) transcript(width int) [][]segment.Seg {
 	m.cache, m.cacheKey = m.buildRows(width, snapshot), key
 	// The bill is folded to this frame's width: it is pinned on the header, so
 	// a narrow pane is the meter's own business, not the row's.
-	m.bill = sin.TurnMeter(snapshot, m.budget, width)
+	m.bill = sin.TurnMeter(snapshot, m.window, width)
+	m.used, m.known = sin.PromptShare(snapshot, m.window)
 	return m.cache
 }
 
@@ -1175,9 +1176,33 @@ func (m *model) headerRow(l layout) []segment.Seg {
 	}
 	var right []segment.Seg
 	if meter := m.meter(); meter != "" {
-		right = []segment.Seg{{Text: meter, FG: th.Palette.RailDim, BG: th.Palette.RailBG}}
+		right = []segment.Seg{{Text: meter, FG: m.meterFG(), BG: th.Palette.RailBG}}
 	}
 	return m.row(l, spread(left, right, l.width))
+}
+
+// The meter's two warnings, as a share of the model's window. Amber says the
+// conversation is filling; red says the next long turn can be refused, which is
+// the moment to fold it or start again. Nothing acts on either: the operator
+// reads the colour and decides.
+const (
+	meterWarnPct  = 70
+	meterAlertPct = 90
+)
+
+// meterFG is the bill's colour, from the same measured share the bill prints.
+// A session that cannot measure its prompt keeps the dim colour: a warning it
+// cannot back with a number is noise.
+func (m *model) meterFG() theme.RGB {
+	switch {
+	case !m.known:
+		return th.Palette.RailDim
+	case m.used >= meterAlertPct:
+		return th.Palette.RailDiffDel
+	case m.used >= meterWarnPct:
+		return th.Palette.RailWorking
+	}
+	return th.Palette.RailDim
 }
 
 // workspaceLabel is the working directory as the operator reads it: home

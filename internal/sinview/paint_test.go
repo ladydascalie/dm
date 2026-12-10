@@ -944,7 +944,7 @@ func TestHeaderAndFooterCarryTheBill(t *testing.T) {
 		},
 	)
 	m := modelFor(t, log, 100, 30)
-	m.budget = 32000
+	m.window = 1048576
 	l := m.layoutOf()
 	view := m.view()
 	header := strings.Split(view, "\n")[l.header]
@@ -981,10 +981,10 @@ func TestHeaderBillReadsTheOpenTurn(t *testing.T) {
 		},
 	)
 	m := modelFor(t, log, 100, 30)
-	m.budget = 32000
+	m.window = 1048576
 	l := m.layoutOf()
 	header := strings.Split(m.view(), "\n")[l.header]
-	for _, want := range []string{"13k ctx", "$0.00410", "42% of 32k", "turn $"} {
+	for _, want := range []string{"13k ctx", "$0.00410", "1% of 1M", "turn $"} {
 		if !strings.Contains(header, want) {
 			t.Fatalf("header = %q, missing %q", header, want)
 		}
@@ -993,7 +993,7 @@ func TestHeaderBillReadsTheOpenTurn(t *testing.T) {
 	// At 40 columns the turn's cost is the segment that goes, so the bill still
 	// fits the pane.
 	narrow := modelFor(t, log, 40, 30)
-	narrow.budget = 32000
+	narrow.window = 1048576
 	nl := narrow.layoutOf()
 	hrow := strings.Split(narrow.view(), "\n")[nl.header]
 	if strings.Contains(hrow, "turn $") {
@@ -1059,5 +1059,42 @@ func TestLoopPaintsResizesAndQuits(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "\x1b[?25h\x1b[?1049l\x1b[0m") {
 		t.Fatalf("the loop left the terminal on the alternate screen:\n%q", out.String())
+	}
+}
+
+// TestHeaderColoursTheBillByWindowShare pins the warning: the bill stays dim
+// with room, turns amber at 70 percent of the window and red at 90. A session
+// that cannot measure its prompt keeps the dim colour, because a warning with
+// no number behind it is noise.
+func TestHeaderColoursTheBillByWindowShare(t *testing.T) {
+	tests := []struct {
+		name   string
+		prompt int
+		window int
+		want   theme.RGB
+	}{
+		{"room", 10000, 100000, th.Palette.RailDim},
+		{"under the warn", 69999, 100000, th.Palette.RailDim},
+		{"at the warn", 70000, 100000, th.Palette.RailWorking},
+		{"under the alert", 89999, 100000, th.Palette.RailWorking},
+		{"at the alert", 90000, 100000, th.Palette.RailDiffDel},
+		{"no window", 90000, 0, th.Palette.RailDim},
+	}
+	for _, tc := range tests {
+		log := fakeLog(t, "main",
+			userRecord("go"),
+			sin.Record{
+				Kind:  "usage",
+				Model: "test/model",
+				Usage: &sin.Usage{PromptTokens: tc.prompt, Cost: 0.01},
+				Chars: &sin.ReqChars{},
+			},
+		)
+		m := modelFor(t, log, 100, 30)
+		m.window = tc.window
+		m.meter()
+		if got := m.meterFG(); got != tc.want {
+			t.Fatalf("%s: the bill is %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

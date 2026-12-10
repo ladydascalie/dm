@@ -6,6 +6,7 @@ package sinview
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -586,5 +587,59 @@ func TestShutdownJoinsTheTurn(t *testing.T) {
 	case <-joined:
 	case <-time.After(2 * time.Second):
 		t.Fatal("shutdown returned before the turn goroutine")
+	}
+}
+
+// foldChat is a loop that only records a fold, so a test can prove the command
+// reached it.
+type foldChat struct {
+	fakeChat
+	folded int
+	err    error
+}
+
+func (f *foldChat) Fold(context.Context) error {
+	f.folded++
+	return f.err
+}
+
+// TestFoldRunsOnlyWhenAsked pins the one door a conversation is rewritten by:
+// the /fold command runs the loop's fold, and nothing else in the view does.
+func TestFoldRunsOnlyWhenAsked(t *testing.T) {
+	m := newModel("main")
+	loop := &foldChat{}
+	m.agent = loop
+
+	typeLine(m, "/fold")
+	cmds := m.enter()
+	if len(cmds) != 1 {
+		t.Fatalf("enter returned %d commands, want the one fold", len(cmds))
+	}
+	if !m.busy || m.label != "folding" {
+		t.Fatalf("busy, label = %v, %q, want the fold in flight", m.busy, m.label)
+	}
+	m.apply(cmds[0].Read())
+	if loop.folded != 1 {
+		t.Fatalf("the loop folded %d times, want once", loop.folded)
+	}
+	if m.busy || m.label != "" {
+		t.Fatalf("busy, label = %v, %q, want the fold settled", m.busy, m.label)
+	}
+}
+
+// TestFoldFailureIsANotice proves a fold that fails says so in the footer and
+// leaves the session usable.
+func TestFoldFailureIsANotice(t *testing.T) {
+	m := newModel("main")
+	m.agent = &foldChat{err: errors.New("no summary model")}
+
+	typeLine(m, "/fold")
+	cmds := m.enter()
+	m.apply(cmds[0].Read())
+	if !m.noticeErr || !strings.Contains(m.notice, "no summary model") {
+		t.Fatalf("notice = %q (%v), want the fold's failure", m.notice, m.noticeErr)
+	}
+	if m.busy {
+		t.Fatal("the failed fold left the session busy")
 	}
 }

@@ -31,7 +31,6 @@ type Agent struct {
 	hooks   Hooks
 	asker   Asker
 	notes   []string
-	budget  int
 	limit   int
 	rounds  int
 	git     Git
@@ -129,7 +128,6 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		prompts: prompts,
 		hooks:   hooks,
 		asker:   o.Asker,
-		budget:  cfg.Budget,
 		limit:   cfg.TurnLimit,
 		rounds:  rounds,
 		git:     o.Git,
@@ -186,9 +184,6 @@ func (a *Agent) SetModel(id string) { a.client.Model = id }
 
 // Key is the provider key, for the catalog request and nothing else.
 func (a *Agent) Key() string { return a.client.Key }
-
-// Budget is the prompt size at which the loop folds the conversation.
-func (a *Agent) Budget() int { return a.budget }
 
 // Close releases the tool surface's connections. A session that ends without
 // it leaves an MCP server process running.
@@ -274,21 +269,13 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		chars := requestChars(msgs, decls, len(a.prompts.System))
 		sink := StreamSink{Text: a.Stream, Think: a.Think}
 		answer, usage, err := a.client.Chat(ctx, msgs, decls, sink)
-		if err != nil && overflow(err) {
-			// The provider named the size of the problem, so fold on its word
-			// rather than on a measurement, then ask once more. Once: a second
-			// refusal is the answer.
-			if ferr := a.compact(ctx); ferr != nil {
-				a.report(Turn{Kind: "result", Name: "fold", Text: ferr.Error()})
-			}
-			msgs = a.prompts.Messages(a.log.contextMessages())
-			decls = a.tools.decls()
-			chars = requestChars(msgs, decls, len(a.prompts.System))
-			answer, usage, err = a.client.Chat(ctx, msgs, decls, sink)
-		}
 		if err != nil {
-			// A refusal the fold repaired is in the log as the fold itself, so
-			// only the failure that stands is a provider failure.
+			// A refusal on size is the operator's decision, not the harness's:
+			// the turn fails naming the two ways forward, and nothing rewrites
+			// the conversation behind their back.
+			if overflow(err) {
+				return a.fail("provider", fmt.Errorf("%w: the conversation is over the model's window, so /fold it or start a new session", err))
+			}
 			return a.fail("provider", err)
 		}
 		if answer.Reasoning != "" {
@@ -301,9 +288,6 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 		if usage != nil {
 			_ = a.log.noteUsage(usage, a.client.Model, chars)
-			if err := a.fold(ctx, usage.PromptTokens); err != nil {
-				a.report(Turn{Kind: "result", Name: "fold", Text: err.Error()})
-			}
 		}
 
 		if len(answer.ToolCalls) == 0 {
@@ -567,19 +551,11 @@ func turnCost(recs []Record) float64 {
 	return total
 }
 
-// fold happens when the provider reports a prompt past the budget. The trigger
-// is the measured size, never an estimate: the same number that decides the
-// bill decides when the harness rewrites the conversation.
-func (a *Agent) fold(ctx context.Context, promptTokens int) error {
-	if a.budget <= 0 || promptTokens < a.budget {
-		return nil
-	}
-	return a.compact(ctx)
-}
-
-// compact is the fold itself, with no opinion on why it runs: the measured
-// prompt crossed the budget, or the provider refused the request for its size.
-func (a *Agent) compact(ctx context.Context) error {
+// Fold rewrites the conversation into a summary. It runs on the operator's word
+// and nothing else: the harness never folds on its own, so what the model
+// remembers changes only when someone asks for it. The summary stands in for
+// every message but the last few, which stay verbatim.
+func (a *Agent) Fold(ctx context.Context) error {
 	const keep = 6
 	abs := a.log.messages()
 	if len(abs) < keep+4 {

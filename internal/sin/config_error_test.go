@@ -22,9 +22,10 @@ func TestConfigErrorNamesTheFileAndLine(t *testing.T) {
 		line int
 		want string
 	}{
-		{"unknown node", "budget 1000\ncolour \"red\"\n", 2, `unknown node "colour"`},
-		{"duplicate node", "model \"a/b\"\nbudget 1000\nbudget 2000\n", 3, "budget is set twice"},
-		{"non-integer budget", "budget lots\n", 1, "budget wants a non-negative integer"},
+		{"unknown node", "rounds 2\ncolour \"red\"\n", 2, `unknown node "colour"`},
+		{"duplicate node", "model \"a/b\"\nrounds 2\nrounds 3\n", 3, "rounds is set twice"},
+		{"non-integer rounds", "rounds lots\n", 1, "rounds wants a whole number"},
+		{"a budget that is gone", "budget 1500\n", 1, "budget is gone"},
 		{"unknown runtime", "runtime \"ruby\"\n", 1, "not one of"},
 	}
 	for _, tc := range tests {
@@ -64,7 +65,7 @@ func TestConfigErrorNamesTheFileAndLine(t *testing.T) {
 // TestParseSettingsRefusalType proves a parse refusal is the same type, with
 // the line set and no path yet: only the reader knows the path.
 func TestParseSettingsRefusalType(t *testing.T) {
-	_, err := parseSettings("budget 1000\ncolour \"red\"\n")
+	_, err := parseSettings("rounds 2\ncolour \"red\"\n")
 	var ce *ConfigError
 	if !errors.As(err, &ce) {
 		t.Fatalf("err = %v (%T), want a *ConfigError", err, err)
@@ -111,7 +112,7 @@ func TestRuntimeSettingRefusalType(t *testing.T) {
 // TestLoadConfigValidFileUnaffected proves a good file still loads and never
 // comes back as a refusal.
 func TestLoadConfigValidFileUnaffected(t *testing.T) {
-	seamHome(t, "model \"someone/else\"\nbudget 1500\nruntime \"lua\"\n")
+	seamHome(t, "model \"someone/else\"\nturn-limit 1500\nruntime \"lua\"\n")
 	cfg, err := LoadConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +121,7 @@ func TestLoadConfigValidFileUnaffected(t *testing.T) {
 	if errors.As(err, &ce) {
 		t.Fatalf("a valid file was refused: %v", ce)
 	}
-	if cfg.Model != "someone/else" || cfg.Budget != 1500 || cfg.Runtime != "lua" {
+	if cfg.Model != "someone/else" || cfg.TurnLimit != 1500 || cfg.Runtime != "lua" {
 		t.Fatalf("cfg = %+v", cfg)
 	}
 }

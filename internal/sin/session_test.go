@@ -136,8 +136,9 @@ func TestTurnErrorWritesOneFailRecord(t *testing.T) {
 	}
 }
 
-// TestFoldErrorWritesOneFailRecord pins the fold's own failure: the turn runs
-// on without its summary, and the log carries one failure for the fold.
+// TestFoldErrorWritesOneFailRecord pins the fold's own failure: the fold that
+// was asked for is the only thing that fails, and the log carries one failure
+// for it.
 func TestFoldErrorWritesOneFailRecord(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -153,14 +154,14 @@ func TestFoldErrorWritesOneFailRecord(t *testing.T) {
 	defer srv.Close()
 
 	a := testAgent(t, srv.URL)
-	a.budget = 1 // the first measured prompt is past it, so the fold runs
 	for i := range 10 {
 		if err := a.log.append(Message{Role: "user", Content: fmt.Sprintf("m%d", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := a.Turn(context.Background(), "go"); err != nil {
-		t.Fatalf("the fold's failure ended a turn that could carry on: %v", err)
+	err := a.Fold(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "no summary model") {
+		t.Fatalf("Fold() = %v, want the provider's refusal", err)
 	}
 	recs := fails(a.log)
 	if len(recs) != 1 {

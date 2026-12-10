@@ -71,9 +71,9 @@ func TestRunRefusesARefusedFile(t *testing.T) {
 		line int
 		want string
 	}{
-		{"unknown node", "budget 1000\ncolour \"red\"\n", 2, `unknown node "colour"`},
-		{"duplicate node", "model \"a/b\"\nbudget 1000\nbudget 2000\n", 3, "budget is set twice"},
-		{"non-integer budget", "budget lots\n", 1, "budget wants a non-negative integer"},
+		{"unknown node", "rounds 2\ncolour \"red\"\n", 2, `unknown node "colour"`},
+		{"duplicate node", "model \"a/b\"\nrounds 2\nrounds 3\n", 3, "rounds is set twice"},
+		{"a budget that is gone", "budget 1500\n", 1, "budget is gone"},
 		{"unknown runtime", "runtime \"ruby\"\n", 1, "not one of"},
 	}
 	for _, tc := range tests {
@@ -153,7 +153,7 @@ func TestRunMissingKeyKeepsItsBehaviour(t *testing.T) {
 // TestRunValidFileStillAnswers proves a good file reaches the doors unchanged:
 // the report and the frame print and leave 0.
 func TestRunValidFileStillAnswers(t *testing.T) {
-	sinHome(t, "model \"someone/else\"\nbudget 1500\n")
+	sinHome(t, "model \"someone/else\"\nturn-limit 1500\n")
 
 	var out, errOut bytes.Buffer
 	if code := Run(t.Context(), Options{
@@ -163,7 +163,7 @@ func TestRunValidFileStillAnswers(t *testing.T) {
 	}); code != 0 {
 		t.Fatalf("--config left %d: %s", code, errOut.String())
 	}
-	if !strings.Contains(out.String(), "model    someone/else") || !strings.Contains(out.String(), "budget   1500 tok") {
+	if !strings.Contains(out.String(), "model    someone/else") || !strings.Contains(out.String(), "turn cap 1500 tok") {
 		t.Fatalf("--config printed:\n%s", out.String())
 	}
 
@@ -181,7 +181,7 @@ func TestRunValidFileStillAnswers(t *testing.T) {
 // paint a refused file. A real terminal is out of reach here, so this pins the
 // shared check on the path both take.
 func TestRunRefusesBeforeTheFrame(t *testing.T) {
-	path := sinHome(t, "budget lots\n")
+	path := sinHome(t, "rounds lots\n")
 	var errOut bytes.Buffer
 	code := Run(t.Context(), Options{Width: 40, Height: 8, Out: io.Discard, ErrOut: &errOut})
 	if code == 0 {

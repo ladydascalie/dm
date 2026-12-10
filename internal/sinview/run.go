@@ -159,7 +159,7 @@ func Run(ctx context.Context, o Options) int {
 		return 1
 	}
 	m.modelID = cfg.Model
-	m.budget = cfg.Budget
+	m.window = cfg.Window
 	m.workspace = cfg.Workspace
 
 	// A session belongs to the workspace it was opened in, so the same name in

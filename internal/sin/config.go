@@ -27,11 +27,6 @@ const DefaultModel = "deepseek/deepseek-v4.1-flash-1017"
 // that is the floor.
 const DefaultRounds = 96
 
-// DefaultBudget is the fold threshold for a model whose window the catalog
-// cannot name. It is a fallback, not a policy: a session that knows the window
-// folds at three quarters of it.
-const DefaultBudget = 32000
-
 // Config is everything the core needs. Nothing here is a plugin point.
 type Config struct {
 	Model     string
@@ -41,17 +36,9 @@ type Config struct {
 	Dir     string
 	State   string
 	KeyFrom string
-	// Budget is the prompt size at which the harness folds the older part of
-	// the conversation into a summary. The file or SIN_BUDGET may name it; a
-	// session with neither takes three quarters of the model's window. Zero
-	// disables compaction.
-	Budget int
-	// BudgetFrom names what set the threshold: "config", "env", "window" or
-	// "default". The report prints it, because a number alone does not say
-	// whether the operator set it or the model's window did.
-	BudgetFrom string
 	// Window is the context window the catalog names for the model, or zero
-	// when it names none. The threshold derives from it.
+	// when it names none. The meter measures a prompt against it, and the fold
+	// is never the harness's own idea, so it is a warning and nothing else.
 	Window int
 	// TurnLimit is the tokens one turn may spend. Zero is the default and
 	// means no cap: the round allowance already bounds a turn, and a cap
@@ -159,7 +146,6 @@ func refuseLoad(c Config, err error) (Config, error) {
 // run never needs an edit.
 type fileSettings struct {
 	Model     string
-	Budget    *int
 	TurnLimit *int
 	Rounds    *int
 	Runtime   string
@@ -177,7 +163,6 @@ func LoadConfig() (Config, error) {
 		Model:   os.Getenv("SIN_MODEL"),
 		Dir:     dir,
 		State:   filepath.Join(stateHome(), "sin"),
-		Budget:  DefaultBudget,
 		Rounds:  DefaultRounds,
 		Runtime: RuntimeAuto,
 	}
@@ -187,9 +172,6 @@ func LoadConfig() (Config, error) {
 	}
 	if fs.Model != "" {
 		c.Model = fs.Model
-	}
-	if fs.Budget != nil {
-		c.Budget = *fs.Budget
 	}
 	if fs.TurnLimit != nil {
 		c.TurnLimit = *fs.TurnLimit
@@ -234,25 +216,14 @@ func LoadConfig() (Config, error) {
 	}
 	c.Workspace = wd
 
-	// The fold threshold resolves last, because the window it may derive from
-	// is the one the final model names. The operator's number wins over the
-	// window, and SIN_BUDGET's over the file's. Nothing said means three
-	// quarters of the window, and the flat default only when the catalog names
-	// no window at all.
+	// The window resolves last, because it belongs to the final model. Nothing
+	// folds on it: the meter measures a prompt against it and the header warns,
+	// so the conversation is the operator's to spend.
 	c.Window = catalogWindow(c.Model)
-	if v := os.Getenv("SIN_BUDGET"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			c.Budget, c.BudgetFrom = n, "env"
-		}
-	}
-	if c.BudgetFrom == "" && fs.Budget != nil {
-		c.Budget, c.BudgetFrom = *fs.Budget, "config"
-	}
-	if c.BudgetFrom == "" {
-		c.Budget, c.BudgetFrom = FoldBudget(c.Window), "window"
-		if c.Window == 0 {
-			c.BudgetFrom = "default"
-		}
+	if os.Getenv("SIN_BUDGET") != "" {
+		// The setting named a fold threshold the harness no longer has. Saying
+		// so beats ignoring a number someone still believes in.
+		fmt.Fprintf(os.Stderr, "sin: SIN_BUDGET is no longer read; sin warns on the model's window instead of folding\n")
 	}
 
 	key, from, err := apiKey(dir)
@@ -308,8 +279,13 @@ func parseSettings(src string) (fileSettings, error) {
 		if t.Kind != kdl.Ident || !t.Bol {
 			return fs, refusal(t.Line, "expected a node name, got %q", t.Value)
 		}
+		// A budget was a fold threshold the harness no longer has. Naming the
+		// setting here beats "unknown node", which would read as a typo.
+		if t.Value == "budget" {
+			return fs, refusal(t.Line, "budget is gone: sin warns on the model's window and folds only when you ask")
+		}
 		switch t.Value {
-		case "model", "budget", "turn-limit", "rounds", "runtime", "mcp-config", "skills-hide":
+		case "model", "turn-limit", "rounds", "runtime", "mcp-config", "skills-hide":
 		default:
 			return fs, refusal(t.Line, "unknown node %q", t.Value)
 		}
@@ -352,8 +328,8 @@ func parseSettings(src string) (fileSettings, error) {
 }
 
 // setSetting assigns one node's value. A model and a runtime are strings; a
-// budget and a turn limit are non-negative integers, quoted or bare; a round
-// count is an integer of at least one.
+// turn limit is a non-negative integer, quoted or bare; a round count is an
+// integer of at least one.
 func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 	switch name {
 	case "mcp-config":
@@ -402,11 +378,7 @@ func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 	if err != nil || n < 0 {
 		return refusal(v.Line, "%s wants a non-negative integer, got %q", name, v.Value)
 	}
-	if name == "budget" {
-		fs.Budget = &n
-	} else {
-		fs.TurnLimit = &n
-	}
+	fs.TurnLimit = &n
 	return nil
 }
 

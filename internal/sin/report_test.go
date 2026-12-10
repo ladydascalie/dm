@@ -24,13 +24,13 @@ func TestReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The config file is present, the key is not: a report must not need one.
-	if err := os.WriteFile(filepath.Join(dir, configName), []byte("budget 32000\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, configName), []byte("turn-limit 200000\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	cfg := Config{
 		Model:     "test/model",
-		Budget:    32000,
+		Window:    1048576,
 		TurnLimit: 200000,
 		Dir:       dir,
 		State:     filepath.Join(home, ".local", "state", "sin"),
@@ -73,7 +73,7 @@ func TestReports(t *testing.T) {
 			run:  func(w io.Writer) { ReportConfig(w, cfg) },
 			want: []string{
 				"model    test/model",
-				"budget   32000 tok",
+				"window   1048576 tok (1M)",
 				"turn cap 200000 tok",
 				fmt.Sprintf("%-8s %d rounds", "rounds", DefaultRounds),
 				"dir      " + dir,
@@ -259,7 +259,7 @@ func reportConfig(t *testing.T, runtime string) string {
 	var b bytes.Buffer
 	ReportConfig(&b, Config{
 		Model:   "test/model",
-		Budget:  32000,
+		Window:  1048576,
 		Runtime: runtime,
 		Dir:     t.TempDir(),
 		State:   t.TempDir(),

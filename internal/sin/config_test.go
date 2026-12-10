@@ -38,8 +38,7 @@ func TestParseSettingsKeys(t *testing.T) {
 	src := `// sin settings
 model "someone/else"
 
-budget 1500 // the fold size
-turn-limit "9000"
+turn-limit "9000" // the cap
 rounds 6
 runtime "lua"
 skills-hide "htmx-*" "mockery"
@@ -50,9 +49,6 @@ skills-hide "htmx-*" "mockery"
 	}
 	if fs.Model != "someone/else" {
 		t.Fatalf("Model = %q", fs.Model)
-	}
-	if fs.Budget == nil || *fs.Budget != 1500 {
-		t.Fatalf("Budget = %v", fs.Budget)
 	}
 	if fs.TurnLimit == nil || *fs.TurnLimit != 9000 {
 		t.Fatalf("TurnLimit = %v", fs.TurnLimit)
@@ -74,7 +70,7 @@ func TestParseSettingsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fs.Model != "" || fs.Budget != nil || fs.TurnLimit != nil || fs.Rounds != nil || fs.Runtime != "" {
+	if fs.Model != "" || fs.TurnLimit != nil || fs.Rounds != nil || fs.Runtime != "" {
 		t.Fatalf("settings = %+v, want zero", fs)
 	}
 }
@@ -86,25 +82,24 @@ func TestParseSettingsRefuses(t *testing.T) {
 		src  string
 		want string
 	}{
-		{"unknown node", "budget 1000\ncolour \"red\"\n", `line 2: unknown node "colour"`},
-		{"duplicate node", "budget 1000\nmodel \"a/b\"\nbudget 2000\n", "line 3: budget is set twice"},
-		{"non-integer budget", "budget lots\n", `line 1: budget wants a non-negative integer, got "lots"`},
-		{"fractional budget", "budget 1.5\n", `line 1: budget wants a non-negative integer, got "1.5"`},
-		{"negative budget", "budget -1\n", `line 1: budget wants a non-negative integer, got "-1"`},
+		{"unknown node", "rounds 2\ncolour \"red\"\n", `line 2: unknown node "colour"`},
+		{"duplicate node", "rounds 2\nmodel \"a/b\"\nrounds 3\n", "line 3: rounds is set twice"},
+		{"budget is gone", "budget 1500\n", "line 1: budget is gone: sin warns on the model's window and folds only when you ask"},
+		{"fractional turn limit", "turn-limit 1.5\n", `line 1: turn-limit wants a non-negative integer, got "1.5"`},
 		{"negative turn limit", "turn-limit -5\n", `line 1: turn-limit wants a non-negative integer, got "-5"`},
 		{"zero rounds", "rounds 0\n", `line 1: rounds wants a whole number of rounds, at least 1, got "0"`},
 		{"negative rounds", "rounds -3\n", `line 1: rounds wants a whole number of rounds, at least 1, got "-3"`},
 		{"non-integer rounds", "rounds lots\n", `line 1: rounds wants a whole number of rounds, at least 1, got "lots"`},
 		{"stringless model", "model deepseek/x\n", `line 1: model wants a string, got "deepseek/x"`},
 		{"stringless runtime", "runtime lua\n", `line 1: runtime wants a string, got "lua"`},
-		{"two values", "budget 1000 2000\n", "line 1: budget takes one value"},
+		{"two values", "turn-limit 1000 2000\n", "line 1: turn-limit takes one value"},
 		{"stringless hide", "skills-hide 7\n", `line 1: skills-hide wants a string, got "7"`},
 		{"empty hide", "skills-hide\n", "line 1: skills-hide takes at least one value"},
 		{"bad hide pattern", "skills-hide \"[\"\n", `line 1: skills-hide "[" is not a pattern`},
-		{"no value", "budget\n", "line 1: budget takes one value"},
-		{"block", "budget {\n  }\n", "line 1: budget takes no block"},
+		{"no value", "turn-limit\n", "line 1: turn-limit takes one value"},
+		{"block", "turn-limit {\n  }\n", "line 1: turn-limit takes no block"},
 		{"unterminated string", "model \"open\n", "line 1: unterminated string"},
-		{"unterminated comment", "budget 1 /*\n", "line 1: unterminated block comment"},
+		{"unterminated comment", "turn-limit 1 /*\n", "line 1: unterminated block comment"},
 		{"value on its own line", "model\n\"a/b\"\n", "line 1: model takes one value"},
 	}
 	for _, tc := range tests {
@@ -124,11 +119,11 @@ func TestParseSettingsRefuses(t *testing.T) {
 // what the file says, and a malformed file names its own path and line.
 func TestReadSettings(t *testing.T) {
 	dir := t.TempDir()
-	if fs, err := readSettings(dir); err != nil || fs.Model != "" || fs.Budget != nil {
+	if fs, err := readSettings(dir); err != nil || fs.Model != "" || fs.TurnLimit != nil {
 		t.Fatalf("missing file = %+v, %v", fs, err)
 	}
 
-	body := "model \"someone/else\"\nbudget 1500\n"
+	body := "model \"someone/else\"\nturn-limit 1500\n"
 	if err := os.WriteFile(filepath.Join(dir, configName), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -136,12 +131,12 @@ func TestReadSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fs.Model != "someone/else" || fs.Budget == nil || *fs.Budget != 1500 {
+	if fs.Model != "someone/else" || fs.TurnLimit == nil || *fs.TurnLimit != 1500 {
 		t.Fatalf("settings = %+v", fs)
 	}
 
 	path := filepath.Join(dir, configName)
-	if err := os.WriteFile(path, []byte("budget 1000\ncolour \"red\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("rounds 2\ncolour \"red\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err = readSettings(dir)
@@ -169,7 +164,7 @@ func TestReadSettingsStaleJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fs.Budget != nil || fs.Model != "" || fs.Runtime != "" {
+	if fs.TurnLimit != nil || fs.Model != "" || fs.Runtime != "" {
 		t.Fatalf("settings = %+v, want the defaults: the JSON file is not parsed", fs)
 	}
 	const want = "sin: config.json is no longer read; settings live in config.kdl\n"
@@ -180,7 +175,7 @@ func TestReadSettingsStaleJSON(t *testing.T) {
 		t.Fatalf("the stale warning names config.json %d times, want once", n)
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, configName), []byte("budget 1000\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, configName), []byte("rounds 5\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out = captureStderr(t, func() { _, _ = readSettings(dir) })
@@ -189,10 +184,10 @@ func TestReadSettingsStaleJSON(t *testing.T) {
 	}
 }
 
-// TestLoadConfigKDLSettings proves the loader reads the four keys from the file
-// and reports them.
+// TestLoadConfigKDLSettings proves the loader reads the keys from the file and
+// reports them.
 func TestLoadConfigKDLSettings(t *testing.T) {
-	seamHome(t, "model \"someone/else\"\nbudget 1000\nturn-limit 5000\nruntime \"lua\"\n")
+	seamHome(t, "model \"someone/else\"\nturn-limit 5000\nruntime \"lua\"\n")
 
 	cfg, err := LoadConfig()
 	if err != nil {
@@ -200,9 +195,6 @@ func TestLoadConfigKDLSettings(t *testing.T) {
 	}
 	if cfg.Model != "someone/else" {
 		t.Fatalf("Model = %q", cfg.Model)
-	}
-	if cfg.Budget != 1000 {
-		t.Fatalf("Budget = %d", cfg.Budget)
 	}
 	if cfg.TurnLimit != 5000 {
 		t.Fatalf("TurnLimit = %d, want the file's cap", cfg.TurnLimit)
@@ -232,9 +224,8 @@ func TestLoadConfigSkillsHide(t *testing.T) {
 // TestLoadConfigEnvWins proves every environment override still wins over the
 // file, and that no seam setting a cap leaves it off.
 func TestLoadConfigEnvWins(t *testing.T) {
-	seamHome(t, "model \"file/model\"\nbudget 1000\nturn-limit 5000\nruntime \"lua\"\n")
+	seamHome(t, "model \"file/model\"\nturn-limit 5000\nruntime \"lua\"\n")
 	t.Setenv("SIN_MODEL", "env/model")
-	t.Setenv("SIN_BUDGET", "2000")
 	t.Setenv("SIN_TURN_LIMIT", "4000")
 	t.Setenv("SIN_RUNTIME", "node")
 
@@ -245,9 +236,6 @@ func TestLoadConfigEnvWins(t *testing.T) {
 	if cfg.Model != "env/model" {
 		t.Fatalf("Model = %q, want the environment's", cfg.Model)
 	}
-	if cfg.Budget != 2000 {
-		t.Fatalf("Budget = %d, want the environment's", cfg.Budget)
-	}
 	if cfg.TurnLimit != 4000 {
 		t.Fatalf("TurnLimit = %d, want the environment's", cfg.TurnLimit)
 	}
@@ -255,25 +243,22 @@ func TestLoadConfigEnvWins(t *testing.T) {
 		t.Fatalf("Runtime = %q, want the environment's", cfg.Runtime)
 	}
 
-	// With neither seam setting a cap, the final budget derives nothing.
-	seamHome(t, "budget 1000\n")
-	t.Setenv("SIN_BUDGET", "2000")
+	// Nothing but the file or SIN_TURN_LIMIT turns a cap on: an allowance
+	// alone leaves it off.
+	seamHome(t, "rounds 12\n")
 	cfg, err = LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Budget != 2000 {
-		t.Fatalf("Budget = %d, want the environment's 2000", cfg.Budget)
-	}
 	if cfg.TurnLimit != 0 {
-		t.Fatalf("TurnLimit = %d, want 0: the budget derives no cap", cfg.TurnLimit)
+		t.Fatalf("TurnLimit = %d, want 0: an allowance derives no cap", cfg.TurnLimit)
 	}
 }
 
 // TestLoadConfigMalformedNamesThePath proves a malformed file refuses the load
 // and names the file and the line, never a silent default.
 func TestLoadConfigMalformedNamesThePath(t *testing.T) {
-	seamHome(t, "budget 1000\ncolour \"red\"\n")
+	seamHome(t, "rounds 2\ncolour \"red\"\n")
 
 	_, err := LoadConfig()
 	if err == nil {
@@ -325,7 +310,7 @@ func TestLoadConfigRounds(t *testing.T) {
 // the line, and that the environment gets the same refusal with no file to
 // name.
 func TestLoadConfigRefusesZeroRounds(t *testing.T) {
-	seamHome(t, "budget 1000\nrounds 0\n")
+	seamHome(t, "turn-limit 1000\nrounds 0\n")
 	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sin", configName)
 
 	cfg, err := LoadConfig()

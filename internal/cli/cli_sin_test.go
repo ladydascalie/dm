@@ -92,7 +92,7 @@ func TestSinHeadlessFlags(t *testing.T) {
 			name: "config prints the settings and the paths",
 			args: []string{"sin", "--config"},
 			want: []string{
-				"model    ", "budget   ", "dir      ", "config   ", "state    ", "absent",
+				"model    ", "window   ", "dir      ", "config   ", "state    ", "absent",
 				// The shipped set is named on its own row, under state, and it
 				// reads absent until a registry build installs the kit.
 				shippedRow("absent"),

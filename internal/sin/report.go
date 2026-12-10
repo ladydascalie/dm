@@ -17,7 +17,7 @@ import (
 // "present" never hides where the value came from.
 func ReportConfig(w io.Writer, cfg Config) {
 	fmt.Fprintf(w, "model    %s\n", cfg.Model)
-	budgetRow(w, cfg)
+	windowRow(w, cfg)
 	// The cap is off unless the file or the environment sets one, so the
 	// ordinary row says off.
 	if cfg.TurnLimit > 0 {
@@ -48,7 +48,7 @@ func ReportConfig(w io.Writer, cfg Config) {
 	// every build and have no path of their own to stat.
 	carried(w, "embedded", "prompts/system.md")
 	carried(w, "fold", "prompts/fold.md")
-	// The catalog is where a window comes from, so a budget that reads default
+	// The catalog is where the window comes from, so a row that reads unknown
 	// is explained by the row beneath it being absent.
 	presence(w, "catalog", ModelsCachePath())
 	presence(w, "key", filepath.Join(cfg.Dir, "key"))
@@ -70,22 +70,15 @@ func ReportConfig(w io.Writer, cfg Config) {
 	}
 }
 
-// budgetRow names the fold threshold and what set it. A number alone does not
-// say whether the operator chose it or the model's window did, and the two fold
-// at very different sizes.
-func budgetRow(w io.Writer, cfg Config) {
-	switch {
-	case cfg.Budget == 0:
-		fmt.Fprintf(w, "budget   off\n")
-	case cfg.BudgetFrom == "window":
-		fmt.Fprintf(w, "budget   %d tok (3/4 of the %s window)\n", cfg.Budget, ContextSize(cfg.Window))
-	case cfg.BudgetFrom == "config":
-		fmt.Fprintf(w, "budget   %d tok (config.kdl)\n", cfg.Budget)
-	case cfg.BudgetFrom == "env":
-		fmt.Fprintf(w, "budget   %d tok (SIN_BUDGET)\n", cfg.Budget)
-	default:
-		fmt.Fprintf(w, "budget   %d tok (default: the catalog names no window)\n", cfg.Budget)
+// windowRow names the context window the meter measures against. Nothing folds
+// on it: it is the size the header warns about, so a session that reads unknown
+// has no warning to give.
+func windowRow(w io.Writer, cfg Config) {
+	if cfg.Window <= 0 {
+		fmt.Fprintf(w, "window   unknown: the catalog names no size\n")
+		return
 	}
+	fmt.Fprintf(w, "window   %d tok (%s)\n", cfg.Window, ContextSize(cfg.Window))
 }
 
 // runtimeRow names the interpreter a run call would use and where it lives. An
