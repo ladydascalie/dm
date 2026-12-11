@@ -107,8 +107,9 @@ before any change that crosses a process.
 12. [Shipping](12-release.md). How a release is built and versioned, and how a
     binary updates itself. Read it before you cut a tag or change the update
     check.
-13. [Harnesses](13-harnesses.md). What an agent harness must provide, and what
-    a second one costs. Read it before you add one.
+13. [Harnesses](13-harnesses.md). What an agent harness must provide, what a
+    second one costs, and how sin routes a call to an OpenRouter host. Read it
+    before you add a harness or change the routing.
 14. [Dev registry](14-dev.md). Where a dev run keeps its record, and how the
     lock decides it is live. Read it before you change `dm dev` or the port
     evidence.
@@ -139,7 +140,7 @@ which maps each action to its keys, and a handler in 06. A new binding lands in
 | [10 Config and the CLI surface](10-config.md) | Where is the verb table, and how do the config files load? |
 | [11 Layers](11-layers.md) | Which layer may import which, and what enforces it? |
 | [12 Shipping](12-release.md) | How is a release built and versioned, and how does a binary update itself? |
-| [13 Harnesses](13-harnesses.md) | What must an agent harness provide, and what does a second one cost? |
+| [13 Harnesses](13-harnesses.md) | What must an agent harness provide, what does a second one cost, and how does sin pick a host? |
 | [14 Dev registry](14-dev.md) | Where does a dev run keep its record, and how does the lock decide it is live? |
 | [15 The plan](15-plan.md) | How does a plan file become a model, and where does a plan change land? |
 | [Generated package graph](generated/package-graph.md) | What is the package graph? Generated, not written by hand. |

@@ -46,6 +46,71 @@ binary, so provision stays pi and claude, and a mount exists only for a harness
 that is not dm. A dm update moves sin's skills with the binary, and sin needs no
 install, no link and no provision run.
 
+## Host routing
+
+sin ranks OpenRouter's hosts and pins each call to the order it ranks. The
+behaviour is a port of the `openrouter-discount-guard.ts` pi extension, and the
+port keeps the extension's constants and comparisons rather than reinventing
+them (`internal/sin/route.go#package`).
+
+The rule is the bill, not the sticker price. An agentic session re-reads a large
+context every turn, and on this account 96.4 percent of prompt tokens arrive as
+cache reads while completion tokens are 0.49 percent of prompt. Both were
+measured on 2026-10-18, and `routeCacheReadShare` and `routeOutputPerInput`
+(`internal/sin/route.go#routeCacheReadShare`) hold them. The blend is
+`0.036 * prompt + 0.964 * cache_read + 0.0049 * completion`, so a host with a
+cheap prompt and a dear cache read loses to one the other way round. Ranking on
+the prompt price alone picks the dearest host.
+
+The `Router` (`internal/sin/route.go#Router`) reads
+`<base>/api/v1/models/<model>/endpoints`, maps every endpoint to one
+`RouteHost` (`internal/sin/route.go#RouteHost`), and keeps one row per slug. A
+host qualifies when its context window holds the floor, its uptime is at least
+98 percent or unmeasured, and its p50 throughput is measured and reaches the
+stage. `Rank` (`internal/sin/route.go#Rank`) keeps the cheapest row of each
+slug, lets the hosts within 1.25 times the cheapest compete on throughput, and
+takes five. The throughput floor starts at 80 tok/s and relaxes to 50 and then
+0 when a stage routes nowhere (`internal/sin/route.go#routeStages`), so a quiet
+window costs speed and never control. Context and uptime never relax, because a
+host that cannot hold the session is not a fallback.
+
+`Order` (`internal/sin/route.go#Router.Order`) returns the slugs, and the
+request carries them as `provider.order` with `allow_fallbacks: false`
+(`internal/sin/provider.go#Client.routeOrder`). That is the fallback ladder:
+OpenRouter walks the list in turn and never leaves it. `min_context` is never
+sent, because OpenRouter refuses it as an unknown key under `provider` with HTTP
+400, which is why the guard filters the list itself and pins the order instead.
+
+**The guard fails open.** A nil router, an empty order and a failed lookup all
+send the body with no `provider` key at all, so a routing failure costs money
+and never a turn. That is the one place the port is deliberately permissive.
+
+The context floor is the one knob. It is `route-context` in sin's config file,
+`SIN_ROUTE_CONTEXT` in the environment for a run, and `/route-floor` in a live
+session (`internal/sin/config.go#Config.RouteFloor`). All three parse one
+grammar, `500k`, `1m`, `250000` or `off`, through `ParseRouteFloor`
+(`internal/sin/config.go#ParseRouteFloor`), so a value one door accepts cannot
+be refused by another. The default is `RouteFloorDefault`
+(`internal/sin/route.go#RouteFloorDefault`), 500 thousand tokens. Moving the
+floor clears the ranking cache for every model (`internal/sin/route.go#Router.SetFloor`),
+so the next call ranks the list again rather than a stale one.
+
+The session shows its decision three ways. The loop writes one `route` record
+when a host is first decided for a model and floor, and again when the pick
+changes, never once a turn (`internal/sin/agent.go#Agent.noteRoute`). The
+transcript draws that record as one dim line. `/route` opens the whole host
+table over the transcript, and `dm sin --routes` prints the same table for a
+script (`internal/sinview/headless.go#runRoutes`). A failed lookup writes no
+record and no line, because a failure is not a routing decision.
+
+Re-measure the mix before changing either constant, and read the bill as the
+smoke test. The `openrouter-host-triage` skill carries the query, the management
+key it needs and the two divisions that turn the response into the constants. It
+lives in the pi agent's skills directory, not in this repo, so sin cites it by
+name rather than by a path a clone would not have
+(`internal/sin/route.go#routeCacheReadShare`). A workload that changed shape
+makes the ranking wrong in a way no test in this tree can see.
+
 ## Lane launch
 
 A lane starts with an argv a table builds, not with a line dungeon hardcodes.
