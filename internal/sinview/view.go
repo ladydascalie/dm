@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"dm/internal/cells"
@@ -113,12 +114,15 @@ type clipboardRead struct {
 
 // rowsKey says what a cached transcript was built from. The log is append-only,
 // so its record count plus the render switches name every change a frame needs.
+// running is the one thing that changes with no record: how long the call the
+// log has not answered has been out, folded to the coarse value it paints.
 type rowsKey struct {
 	width   int
 	session string
 	recs    int
 	think   bool
 	expand  bool
+	running int
 }
 
 // model is one sin frame: its size, the session it names, the transcript read
@@ -205,6 +209,11 @@ type model struct {
 	busy    bool
 	aborted bool
 	label   string
+
+	// now is the clock a running tool block reads. Zero means the real one, so
+	// the live path leaves it alone and a test stops it on a fixed instant
+	// rather than racing the wall clock.
+	now time.Time
 
 	// queued is every line the turn has not read yet, in arrival order, as the
 	// loop reported it on the last key that added one. The view holds a copy so

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"dm/internal/cells"
 	"dm/internal/segment"
@@ -145,6 +146,53 @@ func TestTranscriptGapsTheTurns(t *testing.T) {
 				t.Errorf("the turn took %d band rows, want the two pads and the line", band)
 			}
 		})
+	}
+}
+
+// TestRunningBlockNamesItsAge pins the label of a call with no result: the wait
+// as the operator asks it, in the coarsest unit that is still honest. A call
+// whose stamp is missing still says it is running and invents no age.
+func TestRunningBlockNamesItsAge(t *testing.T) {
+	cases := []struct {
+		name  string
+		start time.Time
+		want  string
+	}{
+		{"under a second", time.Date(2025, 1, 2, 3, 4, 47, 400_000_000, time.UTC), "running"},
+		{"seconds", time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC), "running for 42s"},
+		{"minutes", time.Date(2025, 1, 2, 3, 0, 0, 0, time.UTC), "running for 4m"},
+		{"hours carry their minutes", time.Date(2025, 1, 2, 0, 19, 0, 0, time.UTC), "running for 2h45m"},
+	}
+	now := time.Date(2025, 1, 2, 3, 4, 47, 0, time.UTC)
+	for _, c := range cases {
+		if got := runningLine(c.start, now); got != c.want {
+			t.Errorf("%s: runningLine = %q, want %q", c.name, got, c.want)
+		}
+	}
+	if got := runningLine(time.Time{}, now); got != "running" {
+		t.Errorf("a call with no stamp reads %q, want plain \"running\"", got)
+	}
+}
+
+// TestRunningBlockAgeReachesTheFrame proves the age is in the painted rows and
+// that it advances. The bug this pins: a transcript cached on the log's record
+// count froze the label at its first render, so a long call said "running for
+// 0s" until it finished.
+func TestRunningBlockAgeReachesTheFrame(t *testing.T) {
+	log := fakeLog(t, "main",
+		userRecord("go"),
+		assistantRecord("", call("c1", "bash", `{"command":"sleep 90"}`)),
+	)
+	m := modelFor(t, log, 60, 20)
+
+	m.now = time.Date(2025, 1, 2, 3, 4, 47, 0, time.UTC)
+	if view := m.view(); !strings.Contains(view, "running for 42s") {
+		t.Fatalf("the block does not name its age:\n%s", view)
+	}
+	// No record is appended between these two frames: the age alone moves.
+	m.now = time.Date(2025, 1, 2, 3, 8, 47, 0, time.UTC)
+	if view := m.view(); !strings.Contains(view, "running for 4m") {
+		t.Fatalf("the cached block kept its first age:\n%s", view)
 	}
 }
 

@@ -33,6 +33,11 @@ type Session struct {
 	// loaded is every tool a search declared early. A replay restores it, so a
 	// resumed session declares the same tools its first run did.
 	loaded map[string]bool
+	// waiting is when the model asked for each call the log has not answered,
+	// keyed by call id. A replay rebuilds it, so a call that never came back
+	// still says how long it has been out. The order of a map is nothing, so
+	// the oldest is found by comparing, not by taking the first.
+	waiting map[string]time.Time
 
 	// compactAt is how many messages the current summary stands in for.
 	compactAt int
@@ -162,7 +167,7 @@ func OpenSession(dir, id string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{id: id, file: f, notes: map[string]string{}, files: map[string]string{}, loaded: map[string]bool{}}
+	s := &Session{id: id, file: f, notes: map[string]string{}, files: map[string]string{}, loaded: map[string]bool{}, waiting: map[string]time.Time{}}
 	if err := s.load(); err != nil {
 		_ = f.Close()
 		return nil, err
@@ -206,6 +211,7 @@ func (s *Session) load() error {
 		if r.Kind == "msg" && r.Msg != nil {
 			s.msgs = append(s.msgs, *r.Msg)
 		}
+		s.noteWaiting(r)
 		if r.Kind == "compact" {
 			s.compactAt, _ = strconv.Atoi(r.Note)
 			s.summary = r.Body
@@ -329,6 +335,7 @@ func (s *Session) write(r Record) error {
 	if r.Kind == "msg" && r.Msg != nil {
 		s.msgs = append(s.msgs, *r.Msg)
 	}
+	s.noteWaiting(r)
 	if r.Kind == "compact" {
 		s.compactAt, _ = strconv.Atoi(r.Note)
 		s.summary = r.Body
@@ -344,6 +351,48 @@ func (s *Session) write(r Record) error {
 	}
 	s.recs = append(s.recs, r)
 	return s.file.Sync()
+}
+
+// noteWaiting keeps waiting current for one record: an assistant message arms an
+// entry for every call it asks for, and a tool message clears the entry it
+// answers. A call with no result therefore stays in the map, and its start is
+// the stamp of the assistant message that asked.
+//
+// The stamp is parsed once as the record lands, so a view never walks the log to
+// find out how long a command has been out.
+func (s *Session) noteWaiting(r Record) {
+	if r.Kind != "msg" || r.Msg == nil {
+		return
+	}
+	switch r.Msg.Role {
+	case "assistant":
+		if len(r.Msg.ToolCalls) == 0 {
+			return
+		}
+		at, err := time.Parse(time.RFC3339Nano, r.TS)
+		if err != nil {
+			return
+		}
+		for _, call := range r.Msg.ToolCalls {
+			s.waiting[call.ID] = at
+		}
+	case "tool":
+		delete(s.waiting, r.Msg.ToolCallID)
+	}
+}
+
+// Waiting is the call the log has not answered, and when the model asked for
+// it. The oldest wins: a batch runs in order, so the oldest call is the one the
+// reader is waiting on. A log with every call answered answers false.
+func (s *Session) Waiting() (start time.Time, ok bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, at := range s.waiting {
+		if !ok || at.Before(start) {
+			start, ok = at, true
+		}
+	}
+	return start, ok
 }
 
 func (s *Session) messages() []Message {

@@ -158,7 +158,7 @@ func TestToolPanelHasNoFrame(t *testing.T) {
 
 // blockRowsAt paints one tool call's block at a content width.
 func blockRowsAt(width int, name, args, result string) [][]segment.Seg {
-	return newModel("main").blockRows(width, name, args, result, true)
+	return newModel("main").blockRows(width, blockCall{name: name, args: args, result: result, found: true})
 }
 
 // panelText is one panel row's text without its two pad cells on each side.

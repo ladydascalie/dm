@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -458,11 +459,18 @@ func pickerHintCol() int {
 func (m *model) transcript(width int) [][]segment.Seg {
 	recs := 0
 	session := ""
+	// A call the log has not answered paints an age that moves with no record,
+	// so the key carries that age. Nothing waiting answers zero, and a lookup
+	// costs nothing until a call is actually out.
+	running := 0
 	if m.log != nil {
 		recs = m.log.Records()
 		session = m.session
+		if start, ok := m.log.Waiting(); ok {
+			running = ageKey(start, m.clock())
+		}
 	}
-	key := rowsKey{width: width, session: session, recs: recs, think: m.showThink, expand: m.expandTools}
+	key := rowsKey{width: width, session: session, recs: recs, think: m.showThink, expand: m.expandTools, running: running}
 	if key == m.cacheKey && m.cache != nil {
 		return m.cache
 	}
@@ -583,6 +591,16 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 		}
 	}
 
+	// stamped reads a record's start as the panel measures it. A stamp the
+	// parser rejects is no stamp: the block says "running" and invents nothing.
+	stamped := func(r sin.Record) time.Time {
+		at, err := time.Parse(time.RFC3339Nano, r.TS)
+		if err != nil {
+			return time.Time{}
+		}
+		return at
+	}
+
 	for _, r := range recs {
 		switch r.Kind {
 		case "compact":
@@ -635,7 +653,13 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 				}
 				for _, call := range r.Msg.ToolCalls {
 					space()
-					rows = append(rows, m.blockRows(width, call.Function.Name, call.Function.Arguments, results[call.ID], hasResult(results, call.ID))...)
+					rows = append(rows, m.blockRows(width, blockCall{
+						name:   call.Function.Name,
+						args:   call.Function.Arguments,
+						result: results[call.ID],
+						found:  hasResult(results, call.ID),
+						start:  stamped(r),
+					})...)
 					blank = false
 					space()
 				}
@@ -645,7 +669,11 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 					continue
 				}
 				space()
-				rows = append(rows, m.blockRows(width, "tool", "", r.Msg.Content, true)...)
+				rows = append(rows, m.blockRows(width, blockCall{
+					name:   "tool",
+					result: r.Msg.Content,
+					found:  true,
+				})...)
 				blank = false
 				space()
 			}
@@ -1008,10 +1036,28 @@ func (m *model) bandRows(width int, text string, images []string) [][]segment.Se
 	return append(out, band(""))
 }
 
+// blockCall is one tool call as the panel draws it.
+type blockCall struct {
+	// name is the tool's name, the panel's title row.
+	name string
+	// args is the call's arguments, painted as the summary under the title.
+	args string
+	// result is what the tool printed, empty when it printed nothing or has
+	// not answered yet.
+	result string
+	// found says the log holds a result for this call. A call without one is
+	// still out, so the panel names how long.
+	found bool
+	// start is when the model asked for the call, read from the log's stamp.
+	// Zero when the stamp is missing or rejected, and then the panel says
+	// "running" alone rather than inventing an age.
+	start time.Time
+}
+
 // blockRows draws one tool call as a panel: the tool's name on the first row,
 // the args summary on dim rows, then one padded row per result line. A running
-// call says so; an empty result says so; a long result is capped until ctrl+o
-// lifts the cap.
+// call names how long it has been out; an empty result says so; a long result is
+// capped until ctrl+o lifts the cap.
 //
 // There is no frame. A character cell is larger than the box glyph drawn in it,
 // so a frame leaves a strip of ground between the line and the panel, and the
@@ -1021,31 +1067,83 @@ func (m *model) bandRows(width int, text string, images []string) [][]segment.Se
 // A skill is the exception: its result is instructions, not output, so it is
 // one line naming what loaded. The body is still in the log; a panel of it
 // would bury the turn it was meant to serve.
-func (m *model) blockRows(width int, name, args, result string, found bool) [][]segment.Seg {
+func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	if width < 4 {
 		return nil
 	}
-	if name == "skill" {
-		return m.textRows("⊕ skill "+toolSummary(args), width, th.Palette.RailDim)
+	if c.name == "skill" {
+		return m.textRows("⊕ skill "+toolSummary(c.args), width, th.Palette.RailDim)
 	}
 	inner := max(width-4, 1)
-	out := [][]segment.Seg{m.blockTitle(width, name)}
-	for _, line := range summaryBody(toolSummary(args), inner) {
+	out := [][]segment.Seg{m.blockTitle(width, c.name)}
+	for _, line := range summaryBody(toolSummary(c.args), inner) {
 		out = append(out, m.blockDimLine(width, line))
 	}
 	var body []string
 	switch {
-	case !found:
-		body = []string{"running"}
-	case strings.TrimSpace(result) == "":
+	case !c.found:
+		body = []string{runningLine(c.start, m.clock())}
+	case strings.TrimSpace(c.result) == "":
 		body = []string{"(no output)"}
 	default:
-		body = toolBody(result, inner, m.toolLines())
+		body = toolBody(c.result, inner, m.toolLines())
 	}
 	for _, line := range body {
 		out = append(out, m.blockLine(width, line))
 	}
 	return out
+}
+
+// ageKey is a waiting call's age in whole seconds, kept non-zero so it can never
+// be mistaken for the "nothing waiting" key. Every label the block paints is
+// derived from this age, so a key that moves once a second is fine enough for
+// all of them: the second, minute and hour boundaries of the label all fall on a
+// second boundary. The cost is one rows rebuild per second while a call is out,
+// which is a tenth of what one tick of a long session already does.
+func ageKey(start, now time.Time) int {
+	d := now.Sub(start)
+	if d < 0 {
+		d = 0
+	}
+	return int(d.Seconds()) + 1
+}
+
+// runningLine is a call with no result as the operator asks it: how long the
+// wait has been. It names the coarsest unit that is still honest, seconds under
+// a minute, minutes under an hour, and hours with their minutes above, so a
+// long command reads as long instead of as a spinner that never moves.
+//
+// A call whose start is unknown still says it is running. An invented age would
+// be worse than a short label.
+func runningLine(start, now time.Time) string {
+	if start.IsZero() {
+		return "running"
+	}
+	d := now.Sub(start)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Second:
+		// A call that has been out for no whole second has no age to name. A
+		// "0s" would read as a stuck counter.
+		return "running"
+	case d < time.Minute:
+		return fmt.Sprintf("running for %ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("running for %dm", int(d.Minutes()))
+	default:
+		return fmt.Sprintf("running for %dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+	}
+}
+
+// clock is the instant a running block measures against. The live view leaves
+// now zero, so the wall clock is the answer; a test pins it.
+func (m *model) clock() time.Time {
+	if m.now.IsZero() {
+		return time.Now()
+	}
+	return m.now
 }
 
 // toolLines is how much of a tool result the block shows: the cap by default,
