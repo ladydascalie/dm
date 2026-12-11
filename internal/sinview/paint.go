@@ -1155,6 +1155,11 @@ type blockCall struct {
 // tint cannot reach the edge it belongs to. The panel's own edge is the edge:
 // every row runs the full content width on the block's surface.
 //
+// The edge is one cell of the theme's workspace bar in the call's state colour,
+// then two cells of pad, the text, and two cells of pad. It marks where a block
+// starts without a box, and it is its own run, so the edge and the body stay
+// distinguishable in a row.
+//
 // A skill is the exception: its result is instructions, not output, so it is
 // one line naming what loaded. The body is still in the log; a panel of it
 // would bury the turn it was meant to serve.
@@ -1165,10 +1170,14 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	if c.name == "skill" {
 		return m.textRows("⊕ skill "+toolSummary(c.args), width, th.Palette.RailDim)
 	}
-	inner := max(width-4, 1)
-	out := [][]segment.Seg{m.blockTitle(width, c.name)}
+	// The edge and the title carry the call's state; the title's run is one
+	// cell further in than the edge's.
+	edge := blockStateInk(c.found)
+	inner := max(width-blockOverhead, 1)
+	out := [][]segment.Seg{m.blockTitle(width, c.name, edge)}
+	summary := blockInks{body: th.Palette.RailDim, edge: edge}
 	for _, line := range summaryBody(toolSummary(c.args), inner) {
-		out = append(out, m.blockDimLine(width, line))
+		out = append(out, m.blockDimLine(width, line, summary))
 	}
 	var body []string
 	switch {
@@ -1179,10 +1188,34 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	default:
 		body = toolBody(c.result, inner, m.toolLines())
 	}
+	ink := blockInks{body: blockBodyInk(c.name), edge: edge}
 	for _, line := range body {
-		out = append(out, m.blockLine(width, line))
+		out = append(out, m.blockLine(width, line, ink))
 	}
 	return out
+}
+
+// blockBodyInk is the ink a tool's body rows paint, ranked by what the output is
+// for. A tool whose output is the answer paints in the body's ink. A tool whose
+// output the operator usually already knows, and whose command is what they came
+// for, paints dim. An unknown name keeps the body's ink, so a tool this table
+// has not met is never dimmed by default.
+func blockBodyInk(name string) theme.RGB {
+	switch strings.ToLower(name) {
+	case "bash", "write", "edit":
+		return th.Palette.RailDim
+	}
+	return th.Palette.RailText
+}
+
+// blockStateInk is the colour of the call's edge and its title: a call that has
+// its result is done, and a call still out is working. Failure is not read here:
+// it is the exit status's business, and this painter does not guess it.
+func blockStateInk(found bool) theme.RGB {
+	if found {
+		return th.States["done"].Colour
+	}
+	return th.States["working"].Colour
 }
 
 // ageKey is a waiting call's age in whole seconds, kept non-zero so it can never
@@ -1322,10 +1355,11 @@ func sizeBytes(n int) string {
 	}
 }
 
-// blockTitle is the panel's first row: the tool's name in the working ink,
+// blockTitle is the panel's first row: the tool's name in the call's state ink,
 // riding the surface rather than sitting on a border above it.
-func (m *model) blockTitle(width int, name string) []segment.Seg {
-	return m.blockRow(width, sanitize(name, max(width-4, 1)), th.States["working"].Colour)
+func (m *model) blockTitle(width int, name string, edge theme.RGB) []segment.Seg {
+	name = sanitize(name, max(width-blockOverhead, 1))
+	return m.blockRow(width, name, blockInks{body: edge, edge: edge})
 }
 
 // blockBG is the panel's surface: the rail ground lifted toward the palette's
@@ -1335,28 +1369,43 @@ func blockBG() theme.RGB {
 	return mixRGB(th.Palette.RailBG, th.Accents[5], 0.14)
 }
 
-// blockLine is one body row of the panel, in the body's ink.
-func (m *model) blockLine(width int, text string) []segment.Seg {
-	return m.blockRow(width, text, th.Palette.RailText)
+// blockLine is one body row of the panel, in the ink the tool's output earns.
+func (m *model) blockLine(width int, text string, in blockInks) []segment.Seg {
+	return m.blockRow(width, text, in)
 }
 
 // blockDimLine is one summary row: the dim ink, so the command reads as context
 // and the result as the answer.
-func (m *model) blockDimLine(width int, text string) []segment.Seg {
-	return m.blockRow(width, text, th.Palette.RailDim)
+func (m *model) blockDimLine(width int, text string, in blockInks) []segment.Seg {
+	return m.blockRow(width, text, in)
 }
 
-// blockRow is one panel row: two cells of pad, the text padded to the panel's
-// inner width, two cells of pad, all on the panel's surface. One segment,
-// because the surface has no seam to break it into more. The two-cell pad keeps
-// a tab at the start of a line on the stop the wrapped text was measured at.
-func (m *model) blockRow(width int, text string, fg theme.RGB) []segment.Seg {
-	inner := max(width-4, 0)
-	return []segment.Seg{{
-		Text: "  " + padTo(cells.Clip(text, inner), inner) + "  ",
-		FG:   fg,
-		BG:   blockBG(),
-	}}
+// blockInks are the two colours one panel row paints: the text's ink and the
+// edge's. The edge is the call's state mark, the body is the tool's own ink.
+type blockInks struct {
+	body theme.RGB
+	edge theme.RGB
+}
+
+// blockRow is one panel row: the edge, two cells of pad, the text padded to the
+// panel's inner width, two cells of pad, all on the panel's surface. The edge is
+// its own run, so a row reads as one cell of state and one run of body. The
+// two-cell pad keeps a tab at the start of a line on the stop the wrapped text
+// was measured at.
+//
+// The row is clipped to the content width, so a pane too narrow for the edge and
+// its pads paints what fits instead of a row wider than the frame.
+func (m *model) blockRow(width int, text string, in blockInks) []segment.Seg {
+	width = max(width, 0)
+	if width == 0 {
+		return nil
+	}
+	inner := max(width-blockOverhead, 0)
+	body := "  " + padTo(cells.Clip(text, inner), inner) + "  "
+	return []segment.Seg{
+		{Text: th.Glyphs.WorkspaceBar, FG: in.edge, BG: blockBG()},
+		{Text: padTo(body, width-blockGutter), FG: in.body, BG: blockBG()},
+	}
 }
 
 // headerFloor is the cells the left half keeps before the bill gives way. A
@@ -2097,12 +2146,18 @@ func spread(left, right []segment.Seg, width int) []segment.Seg {
 const tabStop = 4
 
 // bandInset and blockInset are the cells a wrapped line is indented by after it
-// is wrapped: the band's two pad cells, and the block's vertical and its space.
-// A tab is expanded against the column the row paints at, so the wrap is told
-// the inset and the row paints the same number of cells.
+// is wrapped: the band's two pad cells, and the block's edge and its space. A
+// tab is expanded against the column the row paints at, so the wrap is told the
+// inset and the row paints the same number of cells.
+//
+// blockGutter is the panel's one-cell edge, blockPad the space on either side of
+// the text, and blockOverhead what the two spend of the content width.
 const (
-	bandInset  = 2
-	blockInset = 2
+	bandInset     = 2
+	blockInset    = blockGutter + blockPad
+	blockGutter   = 1
+	blockPad      = 2
+	blockOverhead = blockGutter + 2*blockPad
 )
 
 // isControl reports whether r is a byte the view must never paint: the C0
