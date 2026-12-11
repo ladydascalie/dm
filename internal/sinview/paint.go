@@ -1309,20 +1309,20 @@ func blockStateInk(c blockCall) theme.RGB {
 }
 
 // failed says the call went wrong. Two shapes say so, and the shape of the
-// result decides which rule reads it: a result that carries an exit line is the
-// command's own business, and a non-zero status is the failure. A result with no
-// exit line whose first line starts with "error: " is the tool refusing, the
-// prefix every tool in internal/sin returns for its own failures. A command's
-// output can also hold an "error:" line, so the prefix is read only where a
-// refusal would be: the first line, of a result no exit line rules the
-// command's own.
+// result decides which rule reads it. A result that carries an exit line is a
+// command's own business: bash appends its status on every run, clean and
+// failed, so its result always ends with the fact, and a non-zero status is the
+// failure. Every other tool reports its own refusal as one line beginning
+// "error: ", so that is the fallback: one line, no exit line, the prefix. A
+// result with more lines and no exit line is not a refusal: a command's output
+// can begin with those bytes, and a tool that always reports a status never
+// produces the shape.
 func (c blockCall) failed() bool {
 	code, hasStatus := exitStatus(c.result)
 	if hasStatus {
 		return code != 0
 	}
-	first, _, _ := strings.Cut(c.result, "\n")
-	return strings.HasPrefix(first, "error: ")
+	return strings.HasPrefix(c.result, "error: ") && !strings.Contains(c.result, "\n")
 }
 
 // span is how long the call took: the assistant message's stamp to the result's.

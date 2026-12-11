@@ -797,15 +797,17 @@ func TestToolBlockStateColour(t *testing.T) {
 	}
 }
 
-// TestToolBlockPaintsAFailure pins the failure ink: a tool that refused reads
-// the error colour on the gutter and the name, with exit-like meta instead of a
-// tick, while a command whose own output merely mentions an error still reads
-// done. The shape of the result decides, not a search of it.
+// TestToolBlockPaintsAFailure pins the failure ink. The shape of the result
+// decides, and the two shapes are exact: a result that ends with an exit line is
+// the command's own, and its status rules; a one line "error: " result with no
+// exit line is the tool's refusal. A multi line result with no exit line is
+// neither, because a command's output can begin with those bytes and a refusal
+// is one line.
 func TestToolBlockPaintsAFailure(t *testing.T) {
 	err := th.States["error"].Colour
 	done := th.States["done"].Colour
 
-	// A tool's own refusal: first line "error: ", no exit line. The meta reads
+	// A tool's own refusal: one line, "error: ", no exit line. The meta reads
 	// "error", the way an exit reads "exit N".
 	rows := blockRowsAt(40, "read", `{"path":"nope.go"}`, "error: open nope.go: no such file or directory")
 	if rows[0][0].FG != err || rows[0][1].FG != err {
@@ -820,26 +822,47 @@ func TestToolBlockPaintsAFailure(t *testing.T) {
 		}
 	}
 
-	// A command's own output can hold an "error:" line: the exit line rules
-	// the result, and a zero status is done.
-	rows = blockRowsAt(40, "bash", `{"command":"x"}`, "warning\nerror: line inside\nexit: 0\n")
+	// bash appends its status on every run, so a command whose own output
+	// begins with "error: " is a clean run: the exit line rules it.
+	rows = blockRowsAt(40, "bash", `{"command":"cat log"}`, "error: connection refused\nexit: 0\n")
 	if rows[0][0].FG != done {
-		t.Errorf("a zero exit paints %v, want the done ink", rows[0][0].FG)
+		t.Errorf("a clean run whose output begins with an error line paints %v, want the done ink", rows[0][0].FG)
 	}
 	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, "✓ ") {
-		t.Errorf("a zero exit meta reads %q, want the tick", meta)
+		t.Errorf("a clean run's meta reads %q, want the tick", meta)
 	}
 
-	// The refusal prefix is read only on the first line, of a result no exit
-	// line rules.
-	rows = blockRowsAt(40, "bash", `{"command":"x"}`, "error: cannot run it")
+	// A command that printed and then died at the exec layer carries an exit
+	// line with a non-zero status, so the error ink and the exit meta.
+	rows = blockRowsAt(40, "bash", `{"command":"x"}`, "some output\nerror: exec failed\nexit: 1")
 	if rows[0][0].FG != err {
-		t.Errorf("the refused bash title paints %v, want the error ink", rows[0][0].FG)
+		t.Errorf("an exec-layer failure paints %v, want the error ink", rows[0][0].FG)
 	}
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, "exit 1 ") {
+		t.Errorf("an exec-layer failure's meta reads %q, want the exit status", meta)
+	}
+
 	// An "error:" line under the first line is the command's output.
 	rows = blockRowsAt(40, "bash", `{"command":"x"}`, "first line\nerror: later\n")
 	if rows[0][0].FG != done {
 		t.Errorf("a later error line paints %v, want the done ink", rows[0][0].FG)
+	}
+
+	// A non-bash tool's multi line result is not a refusal, even when the
+	// first line begins like one: a refusal is one line, and a command's
+	// output can begin with those bytes. Painted done, with the reason named.
+	rows = blockRowsAt(40, "read", `{"path":"a.go"}`, "error: line one\nand more detail\n")
+	if rows[0][0].FG != done {
+		t.Errorf("a multi line result paints %v, want the done ink: the refusal rule is one line only", rows[0][0].FG)
+	}
+
+	// A tool with no result still reads running.
+	pending := blockRowsWaiting(40, "bash", `{"command":"sleep 5"}`)
+	if pending[0][0].FG != th.States["working"].Colour {
+		t.Errorf("a waiting block paints %v, want the working ink", pending[0][0].FG)
+	}
+	if meta := blockTitleMeta(t, pending[0]); !strings.HasPrefix(meta, "running") {
+		t.Errorf("a waiting block's meta reads %q, want the running line", meta)
 	}
 }
 
