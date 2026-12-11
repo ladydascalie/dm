@@ -6,6 +6,7 @@ package sinview
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -162,14 +163,39 @@ func blockRowsAt(width int, name, args, result string) [][]segment.Seg {
 	return newModel("main").blockRows(width, blockCall{name: name, args: args, result: result, found: true})
 }
 
-// panelText is one panel row's text without its two pad cells on each side.
+// blockRowsWaiting paints one tool call that has no result yet.
+func blockRowsWaiting(width int, name, args string) [][]segment.Seg {
+	return newModel("main").blockRows(width, blockCall{name: name, args: args})
+}
+
+// blockRowsExpanded paints one tool call with ctrl+o set, so the caps are
+// lifted.
+func blockRowsExpanded(width int, name, args, result string) [][]segment.Seg {
+	m := newModel("main")
+	m.expandTools = true
+	return m.blockRows(width, blockCall{name: name, args: args, result: result, found: true})
+}
+
+// blockGutterGlyph is the panel's edge: the theme's workspace bar.
+func blockGutterGlyph() string {
+	return th.Glyphs.WorkspaceBar
+}
+
+// panelText is one panel row's text without the edge and the two pad cells on
+// each side. The pad is cut as text rather than as bytes, so a wide body row
+// survives it whole.
 func panelText(t *testing.T, row []segment.Seg) string {
 	t.Helper()
 	text := plainRow(row)
-	if len(text) < 4 {
+	gutter := blockGutterGlyph()
+	if !strings.HasPrefix(text, gutter) {
+		t.Fatalf("panel row does not start with the edge %q: %q", gutter, text)
+	}
+	text = strings.TrimPrefix(text, gutter)
+	if len(text) < 2*blockPad {
 		t.Fatalf("panel row is too short: %q", text)
 	}
-	return text[2 : len(text)-2]
+	return strings.TrimSuffix(strings.TrimPrefix(text, strings.Repeat(" ", blockPad)), strings.Repeat(" ", blockPad))
 }
 
 // TestToolPanelTitleIsTheFirstRow pins the title: the tool's name on the panel's
@@ -182,7 +208,7 @@ func TestToolPanelTitleIsTheFirstRow(t *testing.T) {
 			t.Fatalf("%d: the title row is %d cells, want %d", width, got, width)
 		}
 		title := plainRow(rows[0])
-		if !strings.HasPrefix(title, "  bash") {
+		if !strings.HasPrefix(title, blockGutterGlyph()+"  bash") {
 			t.Errorf("%d: the title does not name the tool: %q", width, title)
 		}
 		if strings.Contains(title, "dm/") {
@@ -195,8 +221,8 @@ func TestToolPanelTitleIsTheFirstRow(t *testing.T) {
 	if got := segment.SegCells(rows[0]); got != 20 {
 		t.Fatalf("the clipped title row is %d cells, want 20", got)
 	}
-	if got := strings.Count(title, "N"); got != 16 {
-		t.Errorf("the name runs %d cells, want the panel's 16: %q", got, title)
+	if want := 20 - blockOverhead; strings.Count(title, "N") != want {
+		t.Errorf("the name runs %d cells, want the panel's %d: %q", strings.Count(title, "N"), want, title)
 	}
 }
 
@@ -213,19 +239,21 @@ func TestToolBlockSummaryWrapsTheCommand(t *testing.T) {
 				t.Errorf("%d row %d: %d cells, want %d", width, y, got, width)
 			}
 		}
-		want := len(wrapLineAt(cmd, width-4, blockInset))
+		want := len(wrapLineAt(cmd, width-blockOverhead, blockInset))
 		if want < 1 {
 			t.Fatalf("%d: the command wraps to nothing", width)
 		}
 		var painted []string
 		for _, row := range rows[1 : len(rows)-1] {
-			if row[0].FG != th.Palette.RailDim {
-				t.Errorf("%d: a summary row is not dim: %+v", width, row[0])
+			// The row is the edge and the body: the summary's ink is the
+			// body's run, one cell in.
+			if got := row[len(row)-1].FG; got != th.Palette.RailDim {
+				t.Errorf("%d: a summary row is not dim: %+v", width, got)
 			}
 			painted = append(painted, strings.TrimRight(panelText(t, row), " "))
 		}
-		if got := rows[len(rows)-1][0].FG; got != th.Palette.RailText {
-			t.Errorf("%d: the body row is not in the body's ink: %+v", width, got)
+		if got := rows[len(rows)-1][len(rows[len(rows)-1])-1].FG; got != blockBodyInk("bash") {
+			t.Errorf("%d: the body row is not in the tool's ink: %v", width, got)
 		}
 		shown := want
 		if want > toolSummaryLines {
@@ -251,6 +279,125 @@ func TestToolBlockSummaryWrapsTheCommand(t *testing.T) {
 	}
 }
 
+// TestToolBlockKeepsAScriptCommandWhole pins the here-doc: a command written as
+// a script paints its lines verbatim, the indentation under the first line
+// included, and never folds them to one row or breaks a token across two. The
+// args go through json.Marshal, because a provider sends them escaped and the
+// log keeps them that way.
+func TestToolBlockKeepsAScriptCommandWhole(t *testing.T) {
+	// The python here-doc shape an operator really sends: the first line names
+	// the interpreter and the redirection, the body is indented, and the marker
+	// ends it.
+	script := "python3 - <<'EOF'\nimport sys\nfor line in sys.stdin:\n    print(line.strip())\nEOF"
+	wire, err := json.Marshal(map[string]string{"command": script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []int{40, 80} {
+		rows := blockRowsAt(width, "bash", string(wire), "ok")
+		// The summary is every row between the title and the body, and the
+		// script is five lines, under the cap of eight: title, five script
+		// lines, body.
+		if len(rows) != 2+5 {
+			t.Fatalf("%d: the block is %d rows, want title, five script lines and the body", width, len(rows))
+		}
+		for y, line := range strings.Split(script, "\n") {
+			got := strings.TrimRight(panelText(t, rows[y+1]), " ")
+			if got != line {
+				t.Errorf("%d: script row %d paints %q, want the line verbatim: %q", width, y, got, line)
+			}
+		}
+	}
+	// At 20 columns the widest script line cannot fit the row, so the wrap
+	// hard-breaks it; the block still holds its shape and every row is still
+	// the content width.
+	rows := blockRowsAt(20, "bash", string(wire), "ok")
+	for y, row := range rows {
+		if got := segment.SegCells(row); got != 20 {
+			t.Errorf("20 row %d: %d cells, want 20", y, got)
+		}
+	}
+	if got := strings.TrimRight(panelText(t, rows[1]), " "); got != "python3 -" {
+		t.Errorf("20: the first script row paints %q, want the interpreter line", got)
+	}
+}
+
+// TestToolBlockCollapsesASingleLineCommand pins the other half of the rule: a
+// one line command still folds its runs of whitespace to one line and still
+// caps at the three rows a one line command is worth.
+func TestToolBlockCollapsesASingleLineCommand(t *testing.T) {
+	cmd := "echo   " + strings.Repeat("dm/", 100) // one line, 300 cells of it
+	for _, width := range []int{20, 40} {
+		rows := blockRowsAt(width, "bash", `{"command":"`+cmd+`"}`, "ok")
+		want := len(wrapLineAt(collapse(cmd), width-blockOverhead, blockInset))
+		if want < 1 {
+			t.Fatalf("%d: the command wraps to nothing", width)
+		}
+		if want <= toolSummaryLines {
+			t.Fatalf("%d: the command wraps to %d rows, want more than the cap", width, want)
+		}
+		// title, three summary rows, the cap row, the body.
+		if len(rows) != 2+toolSummaryLines+1 {
+			t.Fatalf("%d: the block is %d rows, want title, three summary rows, the cap row and the body", width, len(rows))
+		}
+		last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " ")
+		if wantRow := fmt.Sprintf("… %d more rows", want-toolSummaryLines); last != wantRow {
+			t.Errorf("%d: the cap row is %q, want %q", width, last, wantRow)
+		}
+	}
+	// The fold itself: a one line value with runs of whitespace collapses to
+	// one line.
+	if got, want := toolSummary(`{"command":"echo    a   b"}`), "echo a b"; got != want {
+		t.Errorf("the one line summary reads %q, want %q", got, want)
+	}
+}
+
+// TestToolBlockCapsAScriptAtEightRows pins the script's cap: a command written
+// as more rows than the script cap still ends with the more rows line, which
+// counts what it left out.
+func TestToolBlockCapsAScriptAtEightRows(t *testing.T) {
+	script := "for i in 1 2 3; do\n" + strings.Repeat("  echo line\n", 20) + "done"
+	wire, err := json.Marshal(map[string]string{"command": script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []int{20, 40, 80} {
+		rows := blockRowsAt(width, "bash", string(wire), "ok")
+		var want int
+		for _, line := range strings.Split(script, "\n") {
+			want += len(wrapLineAt(line, width-blockOverhead, blockInset))
+		}
+		if want <= toolScriptLines {
+			t.Fatalf("%d: the script wraps to %d rows, want more than the cap", width, want)
+		}
+		// title, the cap's eight rows, the cap row, the body.
+		if len(rows) != 2+toolScriptLines+1 {
+			t.Fatalf("%d: the block is %d rows, want title, eight summary rows, the cap row and the body", width, len(rows))
+		}
+		last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " ")
+		if wantRow := fmt.Sprintf("… %d more rows", want-toolScriptLines); last != wantRow {
+			t.Errorf("%d: the cap row is %q, want %q", width, last, wantRow)
+		}
+	}
+}
+
+// TestToolBlockCollapsesRawJSON pins the raw argument: a summary whose chosen
+// value is the JSON itself still folds to one line, because this rule is about
+// a command written as a script and not about pretty printing JSON.
+func TestToolBlockCollapsesRawJSON(t *testing.T) {
+	args := `{ "target": "a.go",  "note": "two  words" }`
+	if got, want := toolSummary(args), collapse(args); got != want {
+		t.Fatalf("the raw JSON summary reads %q, want the folded %q", got, want)
+	}
+	rows := blockRowsAt(80, "unknown_tool", args, "ok")
+	if len(rows) != 3 { // title, one summary row, body
+		t.Fatalf("the block is %d rows, want title, one summary row and the body", len(rows))
+	}
+	if got := strings.TrimRight(panelText(t, rows[1]), " "); got != collapse(args) {
+		t.Errorf("the raw JSON paints %q, want the folded %q", got, collapse(args))
+	}
+}
+
 // TestToolBlockWithoutArgsKeepsItsShape pins the empty summary: no rows, so the
 // block is the top border, the body and the bottom border, as before.
 func TestToolBlockWithoutArgsKeepsItsShape(t *testing.T) {
@@ -270,17 +417,19 @@ func TestToolBlockWithoutArgsKeepsItsShape(t *testing.T) {
 	}
 }
 
-// TestToolBlockSurfacesTheTint pins the surface: every panel row is one segment
-// of the content width on the tint, so the color reaches the panel's own edge
-// and the ground outside it never cuts in.
+// TestToolBlockSurfacesTheTint pins the surface: every panel row is the edge and
+// the body, two segments of the content width on the tint, so the color reaches
+// the panel's own edge and the ground outside it never cuts in.
 func TestToolBlockSurfacesTheTint(t *testing.T) {
 	tint := blockBG()
 	if tint == th.Palette.RailBG {
 		t.Fatal("the block tint is the rail ground: a call would not read as its own surface")
 	}
 	for y, row := range blockRowsAt(40, "bash", `{"command":"ls"}`, "ok") {
-		if len(row) != 1 {
-			t.Errorf("row %d is %d segments, want the panel's one", y, len(row))
+		// The title row is the edge, the name and the outcome; every other
+		// row is the edge and the body. All of them carry the tint.
+		if len(row) != 2 && len(row) != 3 {
+			t.Errorf("row %d is %d segments, want the panel's edge and its runs", y, len(row))
 		}
 		if got := segment.SegCells(row); got != 40 {
 			t.Errorf("row %d is %d cells, want 40", y, got)
@@ -320,6 +469,595 @@ func TestSkillReadIsOneLine(t *testing.T) {
 	}
 	if rows := blockRowsAt(40, "skill", "{}", body); len(rows) != 1 || strings.TrimSpace(plainRow(rows[0])) != "⊕ skill {}" {
 		t.Errorf("an unnamed skill is %q", plainRow(rows[0]))
+	}
+}
+
+// TestToolBlockStartsWithTheEdge pins the left edge: every row of a call's block
+// opens with the theme's workspace bar in the call's state colour, on the same
+// tint as the rest of the row, and the edge is its own run so the body stays
+// tellable from it. A skill is the one exception, because its block is a single
+// named line and not a panel.
+func TestToolBlockStartsWithTheEdge(t *testing.T) {
+	tint := blockBG()
+	gutter := blockGutterGlyph()
+	if cells.Cells(gutter) != 1 {
+		t.Fatalf("the edge glyph is %d cells, want one", cells.Cells(gutter))
+	}
+	cases := []struct {
+		name   string
+		args   string
+		result string
+		want   theme.RGB
+	}{
+		{"bash", `{"command":"ls"}`, "ok", th.States["done"].Colour},
+		{"read", `{"path":"a.go"}`, "package sinview", th.States["done"].Colour},
+		{"write", `{"path":"a.go"}`, "wrote 12 bytes", th.States["done"].Colour},
+		{"edit", `{"path":"a.go"}`, "replaced once", th.States["done"].Colour},
+		{"ask", `{"question":"which?"}`, "the second", th.States["done"].Colour},
+		{"mcp__svc__lookup", `{"query":"x"}`, "found", th.States["done"].Colour},
+		{"long_tool_name_with_args", `{"command":"ls -la","path":"a.go"}`, "one\ntwo", th.States["done"].Colour},
+	}
+	for _, c := range cases {
+		rows := blockRowsAt(40, c.name, c.args, c.result)
+		if len(rows) == 0 {
+			t.Fatalf("%s: no rows", c.name)
+		}
+		for y, row := range rows {
+			if len(row) < 2 {
+				t.Fatalf("%s row %d: %d segments, want the edge and the body", c.name, y, len(row))
+			}
+			first := row[0]
+			if first.Text != gutter {
+				t.Errorf("%s row %d starts with %q, want the edge %q", c.name, y, first.Text, gutter)
+			}
+			if first.FG != c.want {
+				t.Errorf("%s row %d edge ink is %v, want the state %v", c.name, y, first.FG, c.want)
+			}
+			for _, seg := range row {
+				if seg.BG != tint {
+					t.Errorf("%s row %d segment %q is on %+v, want the tint %+v", c.name, y, seg.Text, seg.BG, tint)
+				}
+			}
+		}
+	}
+}
+
+// TestToolBlockRanksTheInk pins the body ink by what a tool's output is for: the
+// tools whose output is the answer paint in the body's ink, the tools whose
+// output the operator already knows paint dim, and a tool this build has not met
+// keeps the body's ink. The args summary is dim for every tool.
+func TestToolBlockRanksTheInk(t *testing.T) {
+	answer := []string{"read", "code", "ask", "mcp__svc__lookup", "tool_search", "unknown_tool_v9"}
+	context := []string{"bash", "write", "edit", "BASH"}
+	for _, name := range answer {
+		if got := blockBodyInk(name); got != th.Palette.RailText {
+			t.Errorf("%s paints its body in %v, want the body's ink", name, got)
+		}
+	}
+	for _, name := range context {
+		if got := blockBodyInk(name); got != th.Palette.RailDim {
+			t.Errorf("%s paints its body in %v, want the dim ink", name, got)
+		}
+	}
+	if blockBodyInk("") != th.Palette.RailText {
+		t.Error("a nameless tool paints dim: a new tool is dimmed by default")
+	}
+
+	// The painted rows say the same: a bash body is dim, a read body is not,
+	// and every block's summary is dim.
+	for _, c := range []struct {
+		name string
+		want theme.RGB
+	}{
+		{"bash", th.Palette.RailDim},
+		{"read", th.Palette.RailText},
+	} {
+		rows := blockRowsAt(40, c.name, `{"command":"ls","path":"a.go"}`, "ok")
+		body := rows[len(rows)-1]
+		if got := body[len(body)-1].FG; got != c.want {
+			t.Errorf("%s: the body row paints %v, want %v", c.name, got, c.want)
+		}
+		if len(rows) > 2 {
+			summary := rows[1]
+			if got := summary[len(summary)-1].FG; got != th.Palette.RailDim {
+				t.Errorf("%s: the summary row paints %v, want the dim ink", c.name, got)
+			}
+		}
+	}
+}
+
+// TestToolBlockStateColour pins the edge and title ink: a call with no result
+// yet is working, and a call whose result the log holds is done. Failure is not
+// read here: it is the exit status's business.
+func TestToolBlockStateColour(t *testing.T) {
+	working := th.States["working"].Colour
+	done := th.States["done"].Colour
+	if working == done {
+		t.Fatal("the working and done inks are the same colour")
+	}
+	pending := blockRowsWaiting(40, "bash", `{"command":"sleep 5"}`)
+	filled := blockRowsAt(40, "bash", `{"command":"ls"}`, "ok")
+	if len(pending) == 0 || len(filled) == 0 {
+		t.Fatal("a block painted no rows")
+	}
+	for _, row := range pending {
+		if row[0].FG != working {
+			t.Errorf("a waiting row's edge paints %v, want the working ink", row[0].FG)
+		}
+	}
+	for _, row := range filled {
+		if row[0].FG != done {
+			t.Errorf("a settled row's edge paints %v, want the done ink", row[0].FG)
+		}
+	}
+	// The title carries the same state as the edge, on its name run. The
+	// outcome flush right is the dim ink by design.
+	for _, r := range []struct {
+		rows [][]segment.Seg
+		want theme.RGB
+	}{{pending, working}, {filled, done}} {
+		title := r.rows[0]
+		if !strings.Contains(plainRow(title), "bash") {
+			t.Fatalf("the first row is not the title: %q", plainRow(title))
+		}
+		for _, seg := range title[:2] {
+			if seg.FG != r.want {
+				t.Errorf("the title's name paints %v, want the state %v", seg.FG, r.want)
+			}
+		}
+	}
+}
+
+// TestToolBlockPaintsAFailure pins the failure ink: a tool that refused reads
+// the error colour on the gutter and the name, with exit-like meta instead of a
+// tick, while a command whose own output merely mentions an error still reads
+// done. The shape of the result decides, not a search of it.
+func TestToolBlockPaintsAFailure(t *testing.T) {
+	err := th.States["error"].Colour
+	done := th.States["done"].Colour
+
+	// A tool's own refusal: first line "error: ", no exit line. The meta reads
+	// "error", the way an exit reads "exit N".
+	rows := blockRowsAt(40, "read", `{"path":"nope.go"}`, "error: open nope.go: no such file or directory")
+	if rows[0][0].FG != err || rows[0][1].FG != err {
+		t.Errorf("the refused title paints %v and %v, want the error ink on the gutter and the name", rows[0][0].FG, rows[0][1].FG)
+	}
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, "error ") {
+		t.Errorf("the refused meta reads %q, want the error outcome", meta)
+	}
+	for y, row := range rows {
+		if row[0].FG != err {
+			t.Errorf("the refused row %d paints %v, want the error ink", y, row[0].FG)
+		}
+	}
+
+	// A command's own output can hold an "error:" line: the exit line rules
+	// the result, and a zero status is done.
+	rows = blockRowsAt(40, "bash", `{"command":"x"}`, "warning\nerror: line inside\nexit: 0\n")
+	if rows[0][0].FG != done {
+		t.Errorf("a zero exit paints %v, want the done ink", rows[0][0].FG)
+	}
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, "✓ ") {
+		t.Errorf("a zero exit meta reads %q, want the tick", meta)
+	}
+
+	// The refusal prefix is read only on the first line, of a result no exit
+	// line rules.
+	rows = blockRowsAt(40, "bash", `{"command":"x"}`, "error: cannot run it")
+	if rows[0][0].FG != err {
+		t.Errorf("the refused bash title paints %v, want the error ink", rows[0][0].FG)
+	}
+	// An "error:" line under the first line is the command's output.
+	rows = blockRowsAt(40, "bash", `{"command":"x"}`, "first line\nerror: later\n")
+	if rows[0][0].FG != done {
+		t.Errorf("a later error line paints %v, want the done ink", rows[0][0].FG)
+	}
+}
+
+// TestSkillLoadPaintsAFailure pins the skill line's failure: a failed load
+// paints the error ink on its one row, and a good load keeps the dim one. The
+// row's shape, its ⊕ mark and its rail ground, is not this test's to change.
+func TestSkillLoadPaintsAFailure(t *testing.T) {
+	err := th.States["error"].Colour
+	dim := th.Palette.RailDim
+	rows := blockRowsAt(40, "skill", `{"name":"dungeon"}`, "instructions")
+	if len(rows) != 1 {
+		t.Fatalf("a good load is %d rows, want one", len(rows))
+	}
+	if rows[0][0].FG != dim {
+		t.Errorf("a good load paints %v, want the dim ink", rows[0][0].FG)
+	}
+
+	rows = blockRowsAt(40, "skill", `{"name":"nope"}`, `error: no skill named "nope"`)
+	if len(rows) != 1 {
+		t.Fatalf("a failed load is %d rows, want one", len(rows))
+	}
+	if rows[0][0].FG != err {
+		t.Errorf("a failed load paints %v, want the error ink", rows[0][0].FG)
+	}
+	text := plainRow(rows[0])
+	if !strings.Contains(text, "⊕ skill nope") {
+		t.Errorf("the failed line does not name the load: %q", text)
+	}
+	if got := segment.SegCells(rows[0]); got != 40 {
+		t.Errorf("the failed line is %d cells, want 40", got)
+	}
+}
+
+// TestToolBlockFillsTheContentWidth pins every row of a block to exactly the
+// content width, at the widths a pane really takes, so the tint reaches the last
+// cell and the renderer never leaves a hole beside a row.
+func TestToolBlockFillsTheContentWidth(t *testing.T) {
+	cmd := strings.Repeat("dm/", 100)
+	for _, width := range []int{20, 40, 80} {
+		for _, name := range []string{"bash", "read", "write", "edit", "ask", "mcp__svc__lookup"} {
+			for _, rows := range [][][]segment.Seg{
+				blockRowsAt(width, name, `{"command":"`+cmd+`"}`, strings.Repeat("out\n", 30)),
+				blockRowsWaiting(width, name, `{"command":"ls"}`),
+			} {
+				for y, row := range rows {
+					if got := segment.SegCells(row); got != width {
+						t.Errorf("%d %s row %d: %d cells, want %d", width, name, y, got, width)
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestToolBlockSurvivesANarrowPane pins the two widths a block still has to
+// paint: four and five cells, where the edge and its pads leave one cell or two
+// for the text. Neither may panic or paint a negative width.
+func TestToolBlockSurvivesANarrowPane(t *testing.T) {
+	for _, width := range []int{4, 5} {
+		rows := blockRowsAt(width, "bash", `{"command":"ls -la"}`, "a\nb")
+		if len(rows) == 0 {
+			t.Fatalf("%d: no rows", width)
+		}
+		for y, row := range rows {
+			for _, seg := range row {
+				if n := segment.SegCells([]segment.Seg{seg}); n < 0 {
+					t.Errorf("%d row %d: segment %q is %d cells", width, y, seg.Text, n)
+				}
+			}
+			if got := segment.SegCells(row); got != width {
+				t.Errorf("%d row %d: %d cells, want %d", width, y, got, width)
+			}
+			if got := plainRow(row); !strings.HasPrefix(got, blockGutterGlyph()) {
+				t.Errorf("%d row %d does not open with the edge: %q", width, y, got)
+			}
+		}
+	}
+	// Below four cells the block paints nothing at all, as it always has.
+	if rows := blockRowsAt(3, "bash", `{"command":"ls"}`, "ok"); len(rows) != 0 {
+		t.Errorf("a three-cell pane painted %d rows, want none", len(rows))
+	}
+}
+
+// blockTitleMeta is a title row's outcome text: the dim run flush right.
+func blockTitleMeta(t *testing.T, row []segment.Seg) string {
+	t.Helper()
+	if len(row) < 3 {
+		t.Fatalf("the title has no outcome run: %q", plainRow(row))
+	}
+	if row[2].FG != th.Palette.RailDim {
+		t.Errorf("the outcome paints %+v, want the dim ink", row[2].FG)
+	}
+	return strings.TrimRight(row[2].Text, " ")
+}
+
+// blockRowsDated paints one settled call whose stamps the panel can read: the
+// call went out at start and the result landed span later.
+func blockRowsDated(width int, name, args, result string, start time.Time, span time.Duration) [][]segment.Seg {
+	return newModel("main").blockRows(width, blockCall{
+		name: name, args: args, result: result, found: true,
+		start: start, end: start.Add(span),
+	})
+}
+
+// TestToolTitleNamesTheOutcome pins the meta: a settled call's title ends with
+// its duration and size and names no running state, a failed bash block reads
+// its exit status, and the failure paints the error ink on the gutter and the
+// name.
+func TestToolTitleNamesTheOutcome(t *testing.T) {
+	start := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	rows := blockRowsDated(40, "read", `{"path":"a.go"}`, "package sinview\n", start, 400*time.Millisecond)
+	title := plainRow(rows[0])
+	if !strings.Contains(title, "read") {
+		t.Fatalf("the title does not name the tool: %q", title)
+	}
+	meta := blockTitleMeta(t, rows[0])
+	if meta != "✓ 0.4s 16 B" {
+		t.Errorf("the settled meta reads %q, want a tick, the duration and the size", meta)
+	}
+	if strings.Contains(title, "running") {
+		t.Errorf("the settled title names a running state: %q", title)
+	}
+
+	// A failure reads the exit registry.bash appends, not a tick, and the
+	// error ink reaches the gutter and the name.
+	rows = blockRowsAt(40, "bash", `{"command":"false"}`, "sh: false: not found\nexit: 1\n")
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, "exit 1 ") {
+		t.Errorf("the failed meta reads %q, want the exit status", meta)
+	}
+	if rows[0][0].FG != th.States["error"].Colour || rows[0][1].FG != th.States["error"].Colour {
+		t.Errorf("the failed title paints %v and %v, want the error ink on the gutter and the name",
+			rows[0][0].FG, rows[0][1].FG)
+	}
+
+	// A zero exit is done: the tick stands and the ink is done's.
+	rows = blockRowsAt(40, "bash", `{"command":"true"}`, "exit: 0\n")
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, "✓ ") {
+		t.Errorf("the settled meta reads %q, want the tick", meta)
+	}
+	if rows[0][0].FG != th.States["done"].Colour {
+		t.Errorf("the settled gutter paints %v, want the done ink", rows[0][0].FG)
+	}
+}
+
+// TestToolTitleRunningKeepsTheWorkingInk pins the block still out: the meta is
+// the running line alone, on the working colour, and no duration or size rides
+// beside it.
+func TestToolTitleRunningKeepsTheWorkingInk(t *testing.T) {
+	m := newModel("main")
+	m.now = time.Date(2025, 1, 2, 3, 4, 47, 0, time.UTC)
+	rows := m.blockRows(40, blockCall{
+		name: "bash", args: `{"command":"sleep 90"}`,
+		start: time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC),
+	})
+	meta := blockTitleMeta(t, rows[0])
+	if meta != "running for 42s" {
+		t.Errorf("the running meta reads %q, want the running line", meta)
+	}
+	if rows[0][0].FG != th.States["working"].Colour || rows[0][1].FG != th.States["working"].Colour {
+		t.Errorf("the running title paints %v and %v, want the working ink", rows[0][0].FG, rows[0][1].FG)
+	}
+}
+
+// TestToolTitleNeverCutsTheMetaBare pins the meta's clip: a meta the row cannot
+// hold whole is elided from its tail or dropped whole, never cut bare, so a
+// byte count or a duration is never read as a wrong one. The widths are the
+// reviewer's: a 46 byte result on a long MCP name at 25 to 35 columns.
+func TestToolTitleNeverCutsTheMetaBare(t *testing.T) {
+	start := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, width := range []int{25, 27, 29, 31, 33, 35} {
+		rows := blockRowsDated(width, "mcp__svc__lookup", `{"query":"x"}`, strings.Repeat("x", 46), start, 1500*time.Millisecond)
+		title := rows[0]
+		if got := segment.SegCells(title); got != width {
+			t.Errorf("%d: the title is %d cells, want %d", width, got, width)
+		}
+		if len(title) < 3 {
+			t.Errorf("%d: the title has no meta run: %q", width, plainRow(title))
+			continue
+		}
+		meta := strings.TrimRight(title[2].Text, " ")
+		mark := th.Glyphs.ElideMark()
+		whole := meta == "✓ 1.5s 46 B"
+		if !whole && !strings.Contains(meta, mark) {
+			t.Errorf("%d: the meta %q is cut bare, want it elided or whole", width, meta)
+		}
+		if whole && meta != "✓ 1.5s 46 B" {
+			t.Errorf("%d: the meta %q is neither whole nor elided", width, meta)
+		}
+		// The half-width ceiling still bounds the meta, mark included.
+		if cells.Cells(meta) > max(width/2, 1) {
+			t.Errorf("%d: the meta %q runs past its %d-cell ceiling", width, meta, max(width/2, 1))
+		}
+	}
+}
+
+// TestToolTitleElidesTheMeta pins the narrow pane: the outcome gives way before
+// the name does, so the name is the last thing to leave the row.
+func TestToolTitleElidesTheMeta(t *testing.T) {
+	start := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	// The body and the span make the meta wide: "exit 1 1.2s 92 B" wants 16
+	// cells, more than half of either width, so it has to give ground.
+	body := "out " + strings.Repeat("x", 88) + "\nexit: 1\n"
+	for _, width := range []int{20, 30} {
+		rows := blockRowsDated(width, "bash", `{"command":"ls"}`, body, start, 1200*time.Millisecond)
+		title := plainRow(rows[0])
+		if got := segment.SegCells(rows[0]); got != width {
+			t.Errorf("%d: the title is %d cells, want %d", width, got, width)
+		}
+		if !strings.HasPrefix(title, blockGutterGlyph()+"  bash") {
+			t.Errorf("%d: the title does not name the tool: %q", width, title)
+		}
+		meta := blockTitleMeta(t, rows[0])
+		if !strings.Contains(meta, th.Glyphs.ElideMark()) {
+			t.Errorf("%d: the meta %q is not elided, the name should have given way first", width, meta)
+		}
+		// Half the content width is the ceiling the brief gives the meta, and
+		// the tick's own mark is the smallest honest outcome.
+		if want := max(width/2, 1); cells.Cells(meta) > want {
+			t.Errorf("%d: the meta runs %q at %d cells, wider than its %d-cell ceiling", width, meta, cells.Cells(meta), want)
+		}
+	}
+
+	// A pane too narrow for a name and any meta drops the meta whole: no run,
+	// no cut, the edge and the name alone.
+	rows := blockRowsAt(10, "bash", "", "ok")
+	if got := segment.SegCells(rows[0]); got != 10 {
+		t.Errorf("the narrow title is %d cells, want 10", got)
+	}
+	if len(rows[0]) != 2 {
+		t.Errorf("the narrow title is %d segments, want the edge and the name alone", len(rows[0]))
+	}
+}
+
+// TestToolTitleOutcomeReachesTheFrame pins the meta through the real path: the
+// rows read from the log carry the result's stamp, so a settled block's title
+// ends with the tick and the size, and a call still out reads the running line.
+func TestToolTitleOutcomeReachesTheFrame(t *testing.T) {
+	start := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	log := fakeLog(t, "main",
+		sin.Record{Kind: "msg", TS: start.Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "assistant", ToolCalls: []sin.ToolCall{call("c1", "read", `{"path":"a.go"}`)}}},
+		sin.Record{Kind: "msg", TS: start.Add(400 * time.Millisecond).Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "tool", ToolCallID: "c1", Content: "package sinview\n"}},
+	)
+	m := modelFor(t, log, 60, 20)
+	m.now = start
+	view := m.view()
+	if !strings.Contains(view, "✓ 0.4s 16 B") {
+		t.Fatalf("the settled block does not name its duration and size:\n%s", view)
+	}
+	if strings.Contains(view, "running") {
+		t.Errorf("the settled block names a running state:\n%s", view)
+	}
+
+	// A call the log has not answered keeps the running line on the title.
+	pending := fakeLog(t, "main",
+		sin.Record{Kind: "msg", TS: start.Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "assistant", ToolCalls: []sin.ToolCall{call("c2", "bash", `{"command":"sleep 90"}`)}}},
+	)
+	m = modelFor(t, pending, 60, 20)
+	m.now = time.Date(2025, 1, 2, 3, 4, 47, 0, time.UTC)
+	if view := m.view(); !strings.Contains(view, "running for 42s") {
+		t.Errorf("the waiting block does not name its age:\n%s", view)
+	}
+}
+
+// TestToolSummaryRowsFollowTheExpandFlag pins the summary cap under ctrl+o: a
+// script that runs past the cap is capped while collapsed and whole when the
+// flag is set, and a one line command keeps its three rows either way. The bug
+// this pins: the cap ignored the flag, so a fifteen line here-doc was cut off
+// with no way to read it.
+func TestToolSummaryRowsFollowTheExpandFlag(t *testing.T) {
+	lines := []string{"python3 - <<'PY'"}
+	for i := 1; i <= 13; i++ {
+		lines = append(lines, fmt.Sprintf("    step(%d)", i))
+	}
+	lines = append(lines, "PY")
+	script := strings.Join(lines, "\n")
+	wire, err := json.Marshal(map[string]string{"command": script})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Collapsed: title, eight script rows, the more-rows row, the body. Every
+	// script line is short of 85 cells, so each wraps to one row at 90.
+	collapsed := blockRowsAt(90, "bash", string(wire), "ok")
+	if len(collapsed) != 2+toolScriptLines+1 {
+		t.Fatalf("the collapsed block is %d rows, want title, eight script rows, the cap row and the body", len(collapsed))
+	}
+	last := strings.TrimRight(panelText(t, collapsed[len(collapsed)-2]), " ")
+	if wantRow := fmt.Sprintf("… %d more rows", 15-toolScriptLines); last != wantRow {
+		t.Errorf("the cap row is %q, want %q", last, wantRow)
+	}
+
+	// Expanded: all fifteen lines, and no cap row.
+	expanded := blockRowsExpanded(90, "bash", string(wire), "ok")
+	if len(expanded) != 2+15 {
+		t.Fatalf("the expanded block is %d rows, want title, the fifteen script lines and the body", len(expanded))
+	}
+	for y, line := range lines {
+		if got := strings.TrimRight(panelText(t, expanded[y+1]), " "); got != line {
+			t.Errorf("expanded script row %d paints %q, want %q", y, got, line)
+		}
+	}
+	if strings.Contains(plainRow(expanded[len(expanded)-2]), "more rows") {
+		t.Errorf("the expanded block kept a cap row: %q", plainRow(expanded[len(expanded)-2]))
+	}
+	// The reviewer's counter-example: the two blocks must differ.
+	if len(expanded) == len(collapsed) && plainRow(expanded[0]) == plainRow(collapsed[0]) &&
+		plainRow(expanded[len(expanded)-2]) == plainRow(collapsed[len(collapsed)-2]) {
+		t.Error("the expanded block is identical to the collapsed one")
+	}
+
+	// A one line command keeps its three rows with and without the flag, and
+	// the cap row names the rest either way.
+	cmd := "echo " + strings.Repeat("dm/", 100)
+	for _, expand := range []bool{false, true} {
+		var rows [][]segment.Seg
+		if expand {
+			rows = blockRowsExpanded(90, "bash", `{"command":"`+cmd+`"}`, "ok")
+		} else {
+			rows = blockRowsAt(90, "bash", `{"command":"`+cmd+`"}`, "ok")
+		}
+		if expand {
+			continue // the flag lifts this cap too; its own test pins the shape
+		}
+		if len(rows) != 2+toolSummaryLines+1 {
+			t.Fatalf("the one line block is %d rows, want title, three summary rows, the cap row and the body", len(rows))
+		}
+		if last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " "); !strings.HasPrefix(last, "… ") {
+			t.Errorf("the one line cap row is %q, want the more-rows line", last)
+		}
+	}
+	// With the flag, the one line command is whole: every wrapped row of the
+	// fold, and no cap row. The fold breaks at the space, so "echo" leads.
+	expanded = blockRowsExpanded(90, "bash", `{"command":"`+cmd+`"}`, "ok")
+	wantRows := len(summaryBody(collapse(cmd), 90-blockOverhead, 1<<20))
+	if len(expanded) != 2+wantRows {
+		t.Fatalf("the expanded one line block is %d rows, want title, the summary's %d wrapped rows and the body", len(expanded), wantRows)
+	}
+	if first := strings.TrimRight(panelText(t, expanded[1]), " "); first != "echo" {
+		t.Errorf("the expanded summary leads %q, want echo", first)
+	}
+	if last := strings.TrimRight(panelText(t, expanded[len(expanded)-2]), " "); !strings.HasPrefix(last, "dm/") && last != collapse(cmd) {
+		t.Errorf("the expanded summary ends %q, want the command's tail", last)
+	}
+}
+
+// TestToolBodyLiftsWithTheFlag pins the body cap's own expansion, so the summary
+// cannot ride a flag the body lost.
+func TestToolBodyLiftsWithTheFlag(t *testing.T) {
+	var many strings.Builder
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&many, "line %d\n", i)
+	}
+	collapsed := blockRowsAt(90, "read", `{"path":"a.go"}`, many.String())
+	// Title, summary, the body's twelve lines, the cap row.
+	if len(collapsed) != 1+1+toolBodyLines+1 {
+		t.Fatalf("the collapsed block is %d rows, want title, one summary row, the body's %d and the cap row", len(collapsed), toolBodyLines)
+	}
+	if last := strings.TrimRight(panelText(t, collapsed[len(collapsed)-1]), " "); !strings.HasPrefix(last, "… ") {
+		t.Errorf("the body cap row is %q, want the more-lines line", last)
+	}
+
+	expanded := blockRowsExpanded(90, "read", `{"path":"a.go"}`, many.String())
+	// Title, summary, the thirty body lines.
+	if len(expanded) != 2+30 {
+		t.Fatalf("the expanded block is %d rows, want title, one summary row and the thirty body lines", len(expanded))
+	}
+	if last := strings.TrimRight(panelText(t, expanded[len(expanded)-1]), " "); last != "line 29" {
+		t.Errorf("the expanded body ends %q, want line 29", last)
+	}
+}
+
+// TestToolBlockSteadyWhenSettled pins the cache key: the age rides it only while
+// a call is out, so a settled block's rows do not rebuild every second.
+func TestToolBlockSteadyWhenSettled(t *testing.T) {
+	start := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	log := fakeLog(t, "main",
+		sin.Record{Kind: "msg", TS: start.Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "assistant", ToolCalls: []sin.ToolCall{call("c1", "read", `{"path":"a.go"}`)}}},
+		sin.Record{Kind: "msg", TS: start.Add(400 * time.Millisecond).Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "tool", ToolCallID: "c1", Content: "package sinview\n"}},
+	)
+	m := modelFor(t, log, 60, 20)
+	m.now = start
+	m.transcript(60)
+	before := m.cacheKey
+	m.now = start.Add(5 * time.Second)
+	m.transcript(60)
+	if m.cacheKey != before {
+		t.Errorf("a settled block moved the cache key: %+v, want %+v", m.cacheKey, before)
+	}
+
+	// A call still out moves the key once a second, so its age still repaints.
+	open := fakeLog(t, "main",
+		sin.Record{Kind: "msg", TS: start.Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "assistant", ToolCalls: []sin.ToolCall{call("c2", "bash", `{"command":"sleep 90"}`)}}},
+	)
+	m = modelFor(t, open, 60, 20)
+	m.now = start
+	m.transcript(60)
+	before = m.cacheKey
+	m.now = start.Add(3 * time.Second)
+	m.transcript(60)
+	if m.cacheKey == before {
+		t.Error("a waiting block kept its cache key: its age would never move")
 	}
 }
 
