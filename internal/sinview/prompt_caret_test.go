@@ -45,15 +45,13 @@ func TestEmptyPromptRowIsIndentCaretGround(t *testing.T) {
 	if row != l.prompt {
 		t.Fatalf("the caret is on row %d, want the block's only row %d", row, l.prompt)
 	}
-	if want := l.margin + 2; col != want {
+	if want := l.margin + 1; col != want {
 		t.Fatalf("the caret is at column %d, want %d, just past the indent", col, want)
 	}
 
-	// The two cells of indent are ground, and the caret follows them.
-	for x := l.margin; x < l.margin+2; x++ {
-		if got := grid.Cell(x, l.prompt).Content; got != " " {
-			t.Errorf("indent cell %d is %q, want ground", x-l.margin, got)
-		}
+	// The one cell of indent is ground, and the caret follows it.
+	if got := grid.Cell(l.margin, l.prompt).Content; got != " " {
+		t.Errorf("indent cell 0 is %q, want ground", got)
 	}
 	if got := grid.Cell(col, l.prompt); got.Content != " " {
 		t.Errorf("the caret cell is %q, want the blank it stands on", got.Content)
@@ -90,15 +88,13 @@ func TestPromptFieldHoldsNoBarWhenTyped(t *testing.T) {
 
 	bar := th.Glyphs.WorkspaceBar
 	for y := l.prompt; y < l.prompt+l.promptRows; y++ {
-		for x := l.margin; x < l.margin+2; x++ {
-			if got := grid.Cell(x, y).Content; got != " " {
-				t.Errorf("row %d indent cell %d is %q, want ground", y-l.prompt, x-l.margin, got)
-			}
+		if got := grid.Cell(l.margin, y).Content; got != " " {
+			t.Errorf("row %d indent cell 0 is %q, want ground", y-l.prompt, got)
 		}
-		if got := grid.Cell(l.margin+2, y).Content; got == bar {
+		if got := grid.Cell(l.margin+1, y).Content; got == bar {
 			t.Fatalf("row %d opens on the bar glyph, want the line itself", y-l.prompt)
 		}
-		if got := grid.Cell(l.margin+2, y).Content; got != "x" {
+		if got := grid.Cell(l.margin+1, y).Content; got != "x" {
 			t.Errorf("row %d starts its text with %q, want the line", y-l.prompt, got)
 		}
 	}
@@ -122,7 +118,7 @@ func TestCommandLineKeepsTheShellMark(t *testing.T) {
 		t.Errorf("the shell mark paints %v, want the warn amber", mark.Style.Fg)
 	}
 	// And the cell after the mark is the line's own ink, so the two agree.
-	if got := grid.Cell(l.margin+2, l.prompt).Style.Fg; !sameRGB(got, theme.RGB(th.Palette.RailWorking)) {
+	if got := grid.Cell(l.margin+3, l.prompt).Style.Fg; !sameRGB(got, theme.RGB(th.Palette.RailWorking)) {
 		t.Errorf("the command text paints %v, want the same amber", got)
 	}
 }

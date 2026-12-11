@@ -1573,10 +1573,10 @@ func (m *model) ruleCaption(width int) (caption string, head int) {
 const promptMaxRows = 8
 
 // promptRoom is the cells of text a prompt row holds: the content width less
-// the two cells of indent every row spends at its head, which is the mode's mark
-// on a command line and ground on a message.
+// the one cell of indent every row spends at its head, which keeps the wrapped
+// rows and the first row one column in from the margin.
 func promptRoom(width int) int {
-	return max(width-2, 0)
+	return max(width-1, 0)
 }
 
 // promptRow is one row of the prompt block: the runes of the line it holds, as
@@ -1674,17 +1674,17 @@ func (m *model) promptInk() theme.RGB {
 	return th.Palette.RailText
 }
 
-// promptGlyph opens the line: two cells of ground for a message to the model,
-// the shell mark for a command. A message carries no chrome of its own: the
-// field is a plain block and the caret is the only mark in it, so the block
-// indent and the wrapped rows agree. A command keeps the mark, because the mode
-// is the one thing the field must say before enter is pressed, and the mark
-// carries the amber so the colour and the glyph agree.
+// promptGlyph opens the line: one cell of ground for a message to the model,
+// the shell mark and a space for a command. A message carries no chrome of its
+// own: the field is a plain block and the caret is the only mark in it, and the
+// block indent and the wrapped rows agree. A command keeps the mark, because
+// the mode is the one thing the field must say before enter is pressed, and the
+// mark carries the amber so the colour and the glyph agree.
 func (m *model) promptGlyph() segment.Seg {
 	if isLocalLine(m.prompt) {
 		return segment.Seg{Text: th.States["shell"].Glyph + " ", FG: warnInk(), BG: th.Palette.RailBG}
 	}
-	return segment.Seg{Text: strings.Repeat(" ", 2), FG: th.Palette.RailBG, BG: th.Palette.RailBG}
+	return segment.Seg{Text: " ", FG: th.Palette.RailBG, BG: th.Palette.RailBG}
 }
 
 // isLocalLine reports whether the line is a shell command: the "!" prefix the
@@ -1707,7 +1707,7 @@ func (m *model) promptHeight(width int) int {
 }
 
 // promptRowsOf lays the prompt block: one row per wrapped or newline-broken row
-// of the line, two cells of indent at every row's head, the row's text, the
+// of the line, one cell of indent at every row's head, the row's text, the
 // caret as reverse video where it lands, and the row's ground to the content
 // width. Past promptMaxRows the block keeps its rows and windows over the line,
 // so the row the caret is on is always painted.
@@ -1742,11 +1742,12 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 	if l.margin > 0 {
 		runs = append(runs, m.marginSeg())
 	}
-	// The line opens with two cells of indent: the mode's mark on a command
-	// line, plain ground on a message. Every row after it is indented by the
-	// same two cells, so each row's text starts at one column and the caret has
-	// one place to be.
-	glyph := segment.Seg{Text: strings.Repeat(" ", 2), FG: bg, BG: bg}
+	// The line opens with one cell of indent: the mode's mark plus a space on a
+	// command line, plain ground on a message. Every row after it is indented
+	// by the same cell, so each row's text starts at one column and the caret
+	// has one place to be. The cell is also where the footer's hint caps start,
+	// so the caret sits under the cap an idle frame teaches.
+	glyph := segment.Seg{Text: " ", FG: bg, BG: bg}
 	if at == 0 {
 		glyph = m.promptGlyph()
 	}
@@ -1775,7 +1776,7 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 		}
 		before = cells.ClipTail(before, max(room-cells.Cells(caretCh), 0))
 		after = cells.Clip(after, max(room-cells.Cells(before)-cells.Cells(caretCh), 0))
-		caretCol = l.margin + 2 + cells.Cells(before)
+		caretCol = l.margin + 1 + cells.Cells(before)
 		text = before + caretCh + after
 		// The head survived the clip, so the row still opens where the line does.
 		opensOnSlash = row.start == 0 && before == whole

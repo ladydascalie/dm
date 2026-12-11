@@ -811,7 +811,7 @@ func TestPickerSlashPaintsTheAccent(t *testing.T) {
 
 	l := m.layoutOf()
 	grid := testutilGrid(t, m)
-	slash := grid.Cell(l.margin+2, l.prompt)
+	slash := grid.Cell(l.margin+1, l.prompt)
 	if slash.Content != "/" {
 		t.Fatalf("the caret cell holds %q, want the slash", slash.Content)
 	}
@@ -851,7 +851,7 @@ func TestPickerSlashOnAWrappedRow(t *testing.T) {
 	grid := testutilGrid(t, m)
 
 	// Row 0 opens on the slash and wears the accent.
-	head := grid.Cell(l.margin+2, l.prompt)
+	head := grid.Cell(l.margin+1, l.prompt)
 	if head.Content != "/" {
 		t.Fatalf("row 0 opens on %q, want the slash", head.Content)
 	}
@@ -859,7 +859,7 @@ func TestPickerSlashOnAWrappedRow(t *testing.T) {
 		t.Errorf("row 0's slash paints %v, want the accent", head.Style.Fg)
 	}
 	// Row 1 opens mid-line, so it is the line's ink.
-	next := grid.Cell(l.margin+2, l.prompt+1)
+	next := grid.Cell(l.margin+1, l.prompt+1)
 	if next.Content == "/" {
 		t.Fatalf("row 1 opens on the slash, want the wrapped text")
 	}
@@ -874,7 +874,7 @@ func TestPickerSlashOnAWrappedRow(t *testing.T) {
 func TestPickerAccentNeedsTheLinesOwnSlash(t *testing.T) {
 	const line = "/abcdefghijklmnopqrs/tuvwxyz"
 	m := newModel("main")
-	m.cols, m.rows = 24, 16
+	m.cols, m.rows = 23, 16
 	m.setInput(line, len([]rune(line)))
 	if !m.pickerOpen() {
 		t.Fatal("the line did not open the picker")
@@ -883,7 +883,7 @@ func TestPickerAccentNeedsTheLinesOwnSlash(t *testing.T) {
 	grid := testutilGrid(t, m)
 
 	// Row 1 starts with the query's own "/" at index 20, not the line's.
-	second := grid.Cell(l.margin+2, l.prompt+1)
+	second := grid.Cell(l.margin+1, l.prompt+1)
 	if second.Content != "/" {
 		t.Fatalf("row 1 opens on %q, want the wrapped slash", second.Content)
 	}
@@ -891,7 +891,7 @@ func TestPickerAccentNeedsTheLinesOwnSlash(t *testing.T) {
 		t.Fatalf("an inner slash borrowed the accent, want the line's ink")
 	}
 	// Row 0's slash is the line's own and keeps the accent.
-	first := grid.Cell(l.margin+2, l.prompt)
+	first := grid.Cell(l.margin+1, l.prompt)
 	if !sameRGB(first.Style.Fg, th.Palette.BarAccent) {
 		t.Errorf("the opening slash paints %v, want the accent", first.Style.Fg)
 	}
@@ -913,7 +913,7 @@ func TestSlashAccentBelongsToTheCommandPicker(t *testing.T) {
 	}
 	l := m.layoutOf()
 	grid := testutilGrid(t, m)
-	slash := grid.Cell(l.margin+2, l.prompt)
+	slash := grid.Cell(l.margin+1, l.prompt)
 	if slash.Content != "/" {
 		t.Fatalf("the field holds %q, want the slash", slash.Content)
 	}
@@ -939,7 +939,7 @@ func TestPromptPaintsOneInkWithoutThePicker(t *testing.T) {
 
 	// With the picker open the slash is the accent wherever the caret sits.
 	grid := testutilGrid(t, m)
-	if got := grid.Cell(l.margin+2, l.prompt); !sameRGB(got.Style.Fg, th.Palette.BarAccent) {
+	if got := grid.Cell(l.margin+1, l.prompt); !sameRGB(got.Style.Fg, th.Palette.BarAccent) {
 		t.Fatalf("with the picker open the slash paints %v, want the accent", got.Style.Fg)
 	}
 
@@ -950,7 +950,7 @@ func TestPromptPaintsOneInkWithoutThePicker(t *testing.T) {
 		t.Fatal("a line with a space is still a picker")
 	}
 	grid = testutilGrid(t, m)
-	got := grid.Cell(l.margin+2, l.prompt)
+	got := grid.Cell(l.margin+1, l.prompt)
 	if !sameRGB(got.Style.Fg, th.Palette.RailText) {
 		t.Fatalf("a closed picker paints the slash %v, want the line's ink", got.Style.Fg)
 	}

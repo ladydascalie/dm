@@ -459,8 +459,8 @@ func TestCtrlWShrinksThePromptBlock(t *testing.T) {
 		t.Fatalf("the block is %d rows after the delete, want one", l.promptRows)
 	}
 	row, col := caretInBlock(t, m)
-	if row != l.prompt || col != l.margin+2+wantCaret {
-		t.Fatalf("the caret is at (%d,%d), want the block's only row at column %d", row, col, l.margin+2+wantCaret)
+	if row != l.prompt || col != l.margin+1+wantCaret {
+		t.Fatalf("the caret is at (%d,%d), want the block's only row at column %d", row, col, l.margin+1+wantCaret)
 	}
 	frameIsWholeRows(t, m)
 }

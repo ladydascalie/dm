@@ -648,7 +648,7 @@ func TestPromptRowHoldsTheCursor(t *testing.T) {
 	l := m.layoutOf()
 	grid := testutilGrid(t, m)
 
-	cell := grid.Cell(l.margin+2, l.prompt)
+	cell := grid.Cell(l.margin+1, l.prompt)
 	if cell.Style.Attrs&vt.Reverse == 0 {
 		t.Fatalf("the empty prompt's caret cell is not reverse video: %+v", cell)
 	}
@@ -658,10 +658,10 @@ func TestPromptRowHoldsTheCursor(t *testing.T) {
 
 	typeLine(m, "a")
 	grid = testutilGrid(t, m)
-	if got := grid.Cell(l.margin+2, l.prompt).Content; got != "a" {
+	if got := grid.Cell(l.margin+1, l.prompt).Content; got != "a" {
 		t.Errorf("the typed rune is %q, want a", got)
 	}
-	caret := grid.Cell(l.margin+2+m.caret, l.prompt)
+	caret := grid.Cell(l.margin+1+m.caret, l.prompt)
 	if caret.Style.Attrs&vt.Reverse == 0 {
 		t.Fatalf("the caret did not move past the typed rune: %+v", caret)
 	}
@@ -679,12 +679,12 @@ func TestPromptRowKeepsTheCaretOnWideRunes(t *testing.T) {
 	grid := testutilGrid(t, m)
 
 	for i, want := range []string{"日", "本"} {
-		if got := grid.Cell(l.margin+2+i*2, l.prompt).Content; got != want {
-			t.Fatalf("prompt cell %d carries %q, want %q", l.margin+2+i*2, got, want)
+		if got := grid.Cell(l.margin+1+i*2, l.prompt).Content; got != want {
+			t.Fatalf("prompt cell %d carries %q, want %q", l.margin+1+i*2, got, want)
 		}
 	}
 	// Two wide runes are four cells, so the caret sits on the fifth.
-	caret := grid.Cell(l.margin+2+4, l.prompt)
+	caret := grid.Cell(l.margin+1+4, l.prompt)
 	if caret.Style.Attrs&vt.Reverse == 0 {
 		t.Fatalf("the caret did not follow the wide runes: %+v", caret)
 	}
@@ -699,14 +699,14 @@ func TestPromptRowKeepsTheCaretOnWideRunes(t *testing.T) {
 	// and still paints the rune whole.
 	m.key(tui.Key{Name: "left"})
 	grid = testutilGrid(t, m)
-	onRune := grid.Cell(l.margin+2+2, l.prompt)
+	onRune := grid.Cell(l.margin+1+2, l.prompt)
 	if onRune.Style.Attrs&vt.Reverse == 0 {
 		t.Fatalf("the caret on a wide rune is not reverse video: %+v", onRune)
 	}
 	if onRune.Content != "本" {
 		t.Errorf("the caret cell paints %q, want the wide rune", onRune.Content)
 	}
-	if next := grid.Cell(l.margin+2+3, l.prompt); next.Content != "本" {
+	if next := grid.Cell(l.margin+1+3, l.prompt); next.Content != "本" {
 		t.Errorf("the wide rune lost its second cell: %q", next.Content)
 	}
 }
@@ -739,8 +739,8 @@ func caretInBlock(t *testing.T, m *model) (row, col int) {
 	if row < l.prompt || row >= l.prompt+l.promptRows {
 		t.Fatalf("%dx%d: caret row %d is outside the block %d..%d", m.cols, m.rows, row, l.prompt, l.prompt+l.promptRows-1)
 	}
-	if col < l.margin+2 || col > l.margin+l.width-1 {
-		t.Fatalf("%dx%d: caret column %d is outside the content %d..%d", m.cols, m.rows, col, l.margin+2, l.margin+l.width-1)
+	if col < l.margin+1 || col > l.margin+l.width-1 {
+		t.Fatalf("%dx%d: caret column %d is outside the content %d..%d", m.cols, m.rows, col, l.margin+1, l.margin+l.width-1)
 	}
 	return row, col
 }
@@ -754,7 +754,7 @@ func blockText(t *testing.T, m *model) []string {
 	out := make([]string, 0, l.promptRows)
 	for y := l.prompt; y < l.prompt+l.promptRows; y++ {
 		var b strings.Builder
-		for x := l.margin + 2; x < l.margin+l.width; x++ {
+		for x := l.margin + 1; x < l.margin+l.width; x++ {
 			b.WriteString(grid.Cell(x, y).Content)
 		}
 		out = append(out, strings.TrimRight(b.String(), " "))
@@ -888,10 +888,10 @@ func TestPromptKeepsALinePastTheRow(t *testing.T) {
 		checkBlock()
 		l = m.layoutOf()
 		grid := testutilGrid(t, m)
-		if got := grid.Cell(l.margin+2, l.prompt).Content; got != "z" {
+		if got := grid.Cell(l.margin+1, l.prompt).Content; got != "z" {
 			t.Fatalf("%d cols: the block does not start at the line: cell holds %q", cols, got)
 		}
-		if grid.Cell(l.margin+3, l.prompt).Style.Attrs&vt.Reverse == 0 {
+		if grid.Cell(l.margin+2, l.prompt).Style.Attrs&vt.Reverse == 0 {
 			t.Fatalf("%d cols: the caret is not after the inserted rune", cols)
 		}
 	}
@@ -956,7 +956,7 @@ func TestPromptBlockWindowsPastEightRows(t *testing.T) {
 	if strings.Contains(block, "HEAD") {
 		t.Fatalf("the block still paints the head of the line:\n%s", block)
 	}
-	if got := testutilGrid(t, m).Cell(l.margin+2, l.prompt).Content; got != "x" {
+	if got := testutilGrid(t, m).Cell(l.margin+1, l.prompt).Content; got != "x" {
 		t.Fatalf("the block's first row starts with %q, so the head has not scrolled", got)
 	}
 	frameIsWholeRows(t, m)
@@ -968,7 +968,7 @@ func TestPromptBlockWindowsPastEightRows(t *testing.T) {
 	if l.promptRows != 1 {
 		t.Fatalf("a short line takes %d rows, want one", l.promptRows)
 	}
-	if got := testutilGrid(t, m).Cell(l.margin+2, l.prompt).Content; got != "s" {
+	if got := testutilGrid(t, m).Cell(l.margin+1, l.prompt).Content; got != "s" {
 		t.Fatalf("a short line's only row starts with %q, want the head of the line", got)
 	}
 }
@@ -997,8 +997,8 @@ func TestPromptNewlineStartsARow(t *testing.T) {
 			t.Fatalf("%s painted %d rows, want two", key, l.promptRows)
 		}
 		row, col := caretInBlock(t, m)
-		if row != l.prompt+1 || col != l.margin+2 {
-			t.Fatalf("%s put the caret at (%d,%d), want the second row at column %d", key, row, col, l.margin+2)
+		if row != l.prompt+1 || col != l.margin+1 {
+			t.Fatalf("%s put the caret at (%d,%d), want the second row at column %d", key, row, col, l.margin+1)
 		}
 		if fake.calls != 0 {
 			t.Fatalf("%s sent the line", key)
@@ -1026,7 +1026,7 @@ func TestPromptNewlineSplitsTheRowMidLine(t *testing.T) {
 		t.Fatalf("the block paints %q, want the split at the caret", rows)
 	}
 	row, col := caretInBlock(t, m)
-	if row != l.prompt+1 || col != l.margin+2 {
+	if row != l.prompt+1 || col != l.margin+1 {
 		t.Fatalf("the caret is at (%d,%d), want the tail's column 0", row, col)
 	}
 }
@@ -1066,19 +1066,19 @@ func TestPromptBlockKeepsAWideRuneWhole(t *testing.T) {
 		t.Fatalf("the line takes %d rows, want the rune on a row of its own", l.promptRows)
 	}
 	grid := testutilGrid(t, m)
-	for i, x := range []int{l.margin + 2, l.margin + 3} {
+	for i, x := range []int{l.margin + 1, l.margin + 2} {
 		if got := grid.Cell(x, l.prompt+1).Content; got != "日" {
 			t.Fatalf("the rune's cell %d paints %q, want the whole rune", i, got)
 		}
 	}
-	if got := grid.Cell(l.margin+2, l.prompt).Content; got != "x" {
+	if got := grid.Cell(l.margin+1, l.prompt).Content; got != "x" {
 		t.Fatalf("the first row carries %q, want the last x", got)
 	}
 	if last := grid.Cell(l.margin+l.width-1, l.prompt).Content; last == "日" {
 		t.Fatalf("the rune straddles the first row's end")
 	}
 	row, col := caretInBlock(t, m)
-	if row != l.prompt+1 || col != l.margin+4 {
+	if row != l.prompt+1 || col != l.margin+3 {
 		t.Fatalf("the caret is at (%d,%d), want (%d,%d)", row, col, l.prompt+1, l.margin+4)
 	}
 }
@@ -1099,16 +1099,14 @@ func TestPromptBlockRowShape(t *testing.T) {
 	}
 	grid := testutilGrid(t, m)
 
-	// Both cells of the indent are ground on every row, including the first.
+	// The one cell of indent is ground on every row, including the first.
 	for y := l.prompt; y < l.prompt+l.promptRows; y++ {
-		for x := l.margin; x < l.margin+2; x++ {
-			if got := grid.Cell(x, y).Content; got != " " {
-				t.Errorf("row %d cell %d is %q, want ground", y-l.prompt, x-l.margin, got)
-			}
+		if got := grid.Cell(l.margin, y).Content; got != " " {
+			t.Errorf("row %d cell 0 is %q, want ground", y-l.prompt, got)
 		}
 		// The text runs from the same column on every row, and the last cell
 		// before the right margin is the row's own ground.
-		if got := grid.Cell(l.margin+2, y).Content; got != "x" {
+		if got := grid.Cell(l.margin+1, y).Content; got != "x" {
 			t.Errorf("row %d starts its text with %q, want the line", y-l.prompt, got)
 		}
 		if grid.Cell(l.margin+l.width-1, y).Style.Attrs&vt.Reverse != 0 {
@@ -1116,11 +1114,11 @@ func TestPromptBlockRowShape(t *testing.T) {
 		}
 	}
 	// The continuation row holds the tail and the caret sits after it.
-	if got := grid.Cell(l.margin+2+4, l.prompt+1).Content; got != "x" {
+	if got := grid.Cell(l.margin+1+4, l.prompt+1).Content; got != "x" {
 		t.Errorf("the continuation row's last rune is %q, want the line's tail", got)
 	}
-	if row, col := caretInBlock(t, m); row != l.prompt+1 || col != l.margin+2+5 {
-		t.Fatalf("the caret is at (%d,%d), want (%d,%d)", row, col, l.prompt+1, l.margin+7)
+	if row, col := caretInBlock(t, m); row != l.prompt+1 || col != l.margin+1+5 {
+		t.Fatalf("the caret is at (%d,%d), want (%d,%d)", row, col, l.prompt+1, l.margin+6)
 	}
 }
 
@@ -1345,7 +1343,7 @@ func TestCommandModeRuleCarriesTheMode(t *testing.T) {
 	// The rule's leading segment, and the field's first text cell, in one read.
 	leading := func() (vt.Cell, vt.Cell) {
 		grid := testutilGrid(t, m)
-		return grid.Cell(l.margin, l.rule), grid.Cell(l.margin+2, l.prompt)
+		return grid.Cell(l.margin, l.rule), grid.Cell(l.margin+1, l.prompt)
 	}
 	// Both inks, in one place, so a failure names what each surface painted.
 	check := func(mode string, wantRule, wantField theme.RGB) {
