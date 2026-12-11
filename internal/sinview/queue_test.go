@@ -69,6 +69,8 @@ func (r *routePromptChat) Prompts() sin.Prompts { return r.prompts }
 
 func (r *routePromptChat) Route(context.Context) sin.RouteTable { return r.table }
 
+func (r *routePromptChat) Reroute(context.Context) sin.RouteTable { return r.table }
+
 func (r *routePromptChat) SetRouteFloor(int) error { return nil }
 
 func (r *routePromptChat) RouteFloor() int { return r.table.Floor }
@@ -198,7 +200,7 @@ func TestAltUpWithNoQueueSaysSo(t *testing.T) {
 // protects something: a command that writes to the session waits for the turn,
 // because the turn owns the log and the loop the command would change.
 func TestSlashCommandStillRefusesWhileBusy(t *testing.T) {
-	for _, line := range []string{"/fold", "/model", "/route-floor 1m", "/new other"} {
+	for _, line := range []string{"/fold", "/model", "/reroute", "/route-floor 1m", "/new other"} {
 		t.Run(line, func(t *testing.T) {
 			fake := &queueChat{}
 			m := busyModel(t, fake)

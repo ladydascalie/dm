@@ -293,6 +293,23 @@ func (a *Agent) Route(ctx context.Context) RouteTable {
 	return r.Route(ctx, a.client.ModelOf())
 }
 
+// Reroute re-reads the host list past the router's cache and records the
+// decision it lands on. A host's price, limits or uptime can move under a
+// session, and the cache would carry the old reading for up to fifteen minutes;
+// this is the operator's door to ask again now. The rows it reads are the ones
+// the cache now holds, so the next call is pinned by this decision and not by
+// the stale one, and every call after it ranks the same rows for the rest of
+// the window.
+func (a *Agent) Reroute(ctx context.Context) RouteTable {
+	r, ok := a.client.Router.(*Router)
+	if !ok {
+		return RouteTable{Model: a.client.ModelOf(), Floor: a.floor, Err: errors.New("this session has no router: it runs without a key")}
+	}
+	table := r.Reroute(ctx, a.client.ModelOf())
+	a.recordRoute(table)
+	return table
+}
+
 // routePick is one recorded decision: what the request was pinned to, under
 // which model and floor. It is the identity that decides whether a turn writes
 // a new record.
@@ -312,16 +329,24 @@ func (a *Agent) noteRoute(ctx context.Context) RouteTable {
 		return RouteTable{}
 	}
 	table := r.Route(ctx, a.client.ModelOf())
+	a.recordRoute(table)
+	return table
+}
+
+// recordRoute writes the decision a table carries, unless this session already
+// recorded the same one. It is the one place a pick reaches the log, so a turn
+// and a reroute cannot write two records for one decision, and the identity
+// rule cannot drift between them.
+func (a *Agent) recordRoute(table RouteTable) {
 	if table.Err != nil || !table.Pinned() {
-		return table
+		return
 	}
 	pick := routePick{model: table.Model, floor: table.Floor, slug: table.Rows[0].Slug}
 	if pick == a.route {
-		return table
+		return
 	}
 	a.route = pick
 	_ = a.log.route(table)
-	return table
 }
 
 // Close releases the tool surface's connections. A session that ends without

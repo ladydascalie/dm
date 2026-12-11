@@ -103,6 +103,23 @@ table over the transcript, and `dm sin --routes` prints the same table for a
 script (`internal/sinview/headless.go#runRoutes`). A failed lookup writes no
 record and no line, because a failure is not a routing decision.
 
+**A host can move under a session.** Its price, its context limit and its
+uptime are readings from the last 30 minutes, and the router caches an endpoint
+list for 15 minutes, so a host that cut its window or doubled its price keeps
+the pin until the window expires. That is how a session dies mid-turn on a host
+that no longer serves it. `/reroute` is the operator's answer: it calls
+`Router.Reroute` (`internal/sin/route.go#Router.Reroute`), which reads the list
+past the cache, ranks it through the same `Order` and the same floors, records
+the pick through the same `Agent.recordRoute` a turn uses
+(`internal/sin/agent.go#Agent.recordRoute`), and opens the table under its own
+header with the new host named in the notice line. It writes, so it waits for
+the turn in flight unlike `/route`, which only reads the cache.
+
+A failed reroute keeps the last good reading. The rows a session already ranked
+stay in the cache, so a provider blip costs one notice line and never the pin:
+the next turn still routes by the last list that answered
+(`internal/sin/route.go#Router.Hosts`).
+
 Re-measure the mix before changing either constant, and read the bill as the
 smoke test. The `openrouter-host-triage` skill carries the query, the management
 key it needs and the two divisions that turn the response into the constants. It

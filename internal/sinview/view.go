@@ -45,11 +45,12 @@ type folder interface {
 	Fold(ctx context.Context) error
 }
 
-// router is a loop that can say where its calls are pinned and move the floor
-// under them. A loop with no key has no router, so /route and /route-floor say
-// so rather than pretending.
+// router is a loop that can say where its calls are pinned, read the host list
+// again past the cache, and move the floor under both. A loop with no key has no
+// router, so /route, /reroute and /route-floor say so rather than pretending.
 type router interface {
 	Route(ctx context.Context) sin.RouteTable
+	Reroute(ctx context.Context) sin.RouteTable
 	SetRouteFloor(floor int) error
 	RouteFloor() int
 }
@@ -962,7 +963,11 @@ func (m *model) apply(msg any) {
 	case clipboardRead:
 		m.applyClipboard(v)
 	case routeTable:
-		m.applyRoute(v)
+		if v.rerouted {
+			m.applyReroute(v)
+		} else {
+			m.applyRoute(v)
+		}
 	case modelCatalog:
 		m.applyCatalog(v)
 	}
@@ -1174,6 +1179,7 @@ var commandTable = []commandEntry{
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
 	{Name: "/model", Hint: "switch the session's model"},
 	{Name: "/route", Hint: "show the hosts this model could route to", Reads: true},
+	{Name: "/reroute", Hint: "read the host list again and pin what it ranks"},
 	{Name: "/route-floor", Hint: "set the context floor: 500k, 1m, 250000 or off", Arg: true},
 }
 
@@ -1260,6 +1266,8 @@ func (m *model) command(text string) []tui.Cmd {
 		return m.openModel()
 	case "/route":
 		return m.showRoute()
+	case "/reroute":
+		return m.showReroute()
 	case "/route-floor":
 		m.setRouteFloor(arg)
 	}
@@ -1303,6 +1311,62 @@ func (m *model) applyRoute(t routeTable) {
 	m.notice, m.noticeErr = "", false
 }
 
+// showReroute reads the host list past the router's cache and pins the pick it
+// ranks now. A host can change its price, its limits or its uptime under a
+// running session, and the cache would keep the old reading for a quarter of an
+// hour; this is the operator's door to ask the API again on the spot, which is
+// what saves a session that is dying on a host's changed limits.
+//
+// The read runs on its own goroutine for the same reason showRoute's does, and
+// the notice says what it is doing, because a fetch the operator cannot see is a
+// key that looks ignored.
+func (m *model) showReroute() []tui.Cmd {
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return nil
+	}
+	r, ok := m.agent.(router)
+	if !ok {
+		m.notice, m.noticeErr = "this session has no router: it runs without a key", true
+		return nil
+	}
+	m.notice, m.noticeErr = "reroute: reading the host list again", false
+	return []tui.Cmd{{Read: func() any {
+		return routeTable{model: m.modelID, table: r.Reroute(context.Background()), rerouted: true}
+	}}}
+}
+
+// applyReroute opens the panel a reroute answered with and says what the pick
+// became. The panel is the same table /route shows, under its own header, so the
+// operator compares the new pick against the numbers rather than taking one line
+// on trust. A failed read records nothing and says so in the notice line: the
+// session keeps the pin it had.
+func (m *model) applyReroute(t routeTable) {
+	var b strings.Builder
+	t.table.Render(&b)
+	lines := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
+	header := "reroute  pinned  any key closes"
+	switch {
+	case t.table.Err != nil:
+		header = "reroute  a failed lookup  any key closes"
+		m.notice, m.noticeErr = "reroute: "+t.table.Err.Error(), true
+	default:
+		m.notice, m.noticeErr = rerouteNotice(t.table), false
+	}
+	m.openPanel(append([]string{header}, lines...))
+}
+
+// rerouteNotice is one line about what the reroute decided: the new pick and
+// its blended cost, or that nothing cleared the floors and the request goes out
+// unpinned. It is the sentence the operator reads without opening the panel.
+func rerouteNotice(t sin.RouteTable) string {
+	if !t.Pinned() {
+		return "reroute: no host clears the floors, so the request goes unpinned"
+	}
+	pick := t.Rows[0]
+	return "reroute: pinned to " + pick.Name + ", " + sin.PricePerMillion(pick.Blended) + "/M blended"
+}
+
 // setRouteFloor moves the session's floor and drops the ranking cache, so the
 // next call ranks against the new floor. A bad value is refused in the notice
 // line with the accepted spellings, the same grammar the config file parses.
@@ -1329,10 +1393,13 @@ func (m *model) setRouteFloor(arg string) {
 }
 
 // routeTable is what the fetch hands back to the loop: the model it was read
-// for and the table itself.
+// for, the table itself, and which command asked. A reroute reads past the cache
+// and records its pick, so it opens its own panel and says what it pinned; a
+// plain /route only shows what the cache holds.
 type routeTable struct {
-	model string
-	table sin.RouteTable
+	model    string
+	table    sin.RouteTable
+	rerouted bool
 }
 
 // fold rewrites the conversation into a summary at the operator's word. It is

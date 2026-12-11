@@ -18,13 +18,17 @@ import (
 	"dm/internal/tui"
 )
 
-// routeStub is a loop that carries a router: it answers Route and records the
-// floor SetRouteFloor was given.
+// routeStub is a loop that carries a router: it answers Route and Reroute,
+// counts the reroutes, and records the floor SetRouteFloor was given.
 type routeStub struct {
 	table sin.RouteTable
 	err   error
 	floor int
 	sets  int
+	// rerouted is the table a reroute answers with, so a test can say the fresh
+	// reading differs from the cached one.
+	rerouted sin.RouteTable
+	reroutes int
 }
 
 func (r *routeStub) TurnTyped(context.Context, string, string, []string) error { return nil }
@@ -36,6 +40,14 @@ func (r *routeStub) Route(context.Context) sin.RouteTable {
 		t.Err = r.err
 	}
 	return t
+}
+
+func (r *routeStub) Reroute(context.Context) sin.RouteTable {
+	r.reroutes++
+	if r.rerouted.Rows != nil || r.rerouted.Err != nil {
+		return r.rerouted
+	}
+	return r.Route(context.Background())
 }
 
 func (r *routeStub) SetRouteFloor(floor int) error {
@@ -228,7 +240,7 @@ func (plainLoop) TurnTyped(context.Context, string, string, []string) error { re
 // TestRouteCommandsAreInTheTable proves both commands are named once, in the
 // table the picker lists and the line dispatches.
 func TestRouteCommandsAreInTheTable(t *testing.T) {
-	for _, name := range []string{"/route", "/route-floor"} {
+	for _, name := range []string{"/route", "/reroute", "/route-floor"} {
 		entry, ok := lookupCommand(name)
 		if !ok {
 			t.Fatalf("%s is not in the command table", name)
@@ -369,5 +381,103 @@ func TestRunRoutesWithoutAKeySaysSo(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "--routes needs the key") {
 		t.Fatalf("stderr = %q, want the key named", errOut.String())
+	}
+}
+
+// TestRerouteOpensItsPanelAndPinsTheNewHost proves /reroute reads the list
+// again through the loop's own door, opens the table under its own header, and
+// says in the notice line which host it pinned. A reroute that only showed a
+// table would leave the operator guessing what changed.
+func TestRerouteOpensItsPanelAndPinsTheNewHost(t *testing.T) {
+	r := &routeStub{table: routeTableFixture(), floor: sin.RouteFloorDefault}
+	creek := routeTableFixture()
+	creek.Order = []string{"creek"}
+	creek.Rows = []sin.RouteHost{creek.Rows[1], creek.Rows[0]}
+	r.rerouted = creek
+	m := routeModel(t, r)
+
+	cmds := m.command("/reroute")
+	if len(cmds) != 1 {
+		t.Fatalf("/reroute asked for %d commands, want the fetch", len(cmds))
+	}
+	if !strings.Contains(m.notice, "reading the host list again") {
+		t.Fatalf("the notice during the fetch is %q", m.notice)
+	}
+	m.apply(cmds[0].Read())
+
+	if r.reroutes != 1 {
+		t.Fatalf("the loop was asked to reroute %d times, want once", r.reroutes)
+	}
+	if m.panel == nil {
+		t.Fatal("/reroute opened no panel")
+	}
+	if got := m.panel[0]; !strings.HasPrefix(got, "reroute") {
+		t.Fatalf("the panel header is %q, want it to name the reroute", got)
+	}
+	if m.noticeErr {
+		t.Fatalf("a good reroute is an error notice: %q", m.notice)
+	}
+	for _, want := range []string{"pinned to Creek", "$0.100/M blended"} {
+		if !strings.Contains(strings.ToLower(routePanelText(m))+strings.ToLower(m.notice), strings.ToLower(want)) {
+			t.Errorf("the reroute does not say %q: notice %q panel\n%s", want, m.notice, routePanelText(m))
+		}
+	}
+}
+
+// TestRerouteSurvivesAFailedFetch proves a read that fails names the failure,
+// puts it in the notice line, and still opens the panel: the operator reads what
+// went wrong instead of an empty table.
+func TestRerouteSurvivesAFailedFetch(t *testing.T) {
+	r := &routeStub{table: routeTableFixture(), floor: sin.RouteFloorDefault}
+	r.rerouted = sin.RouteTable{Model: "deepseek/deepseek-v4.1-flash", Err: errors.New("the host list is unreachable")}
+	m := routeModel(t, r)
+
+	cmds := m.command("/reroute")
+	m.apply(cmds[0].Read())
+
+	if !m.noticeErr || !strings.Contains(m.notice, "the host list is unreachable") {
+		t.Fatalf("notice = %q (err %v), want the failure named", m.notice, m.noticeErr)
+	}
+	if m.panel == nil {
+		t.Fatal("a failed reroute opened no panel")
+	}
+	if text := routePanelText(m); !strings.Contains(text, "the host list is unreachable") {
+		t.Fatalf("the failure is not in the table:\n%s", text)
+	}
+}
+
+// TestRerouteSaysWhenNothingPins proves the empty case is said in words: a list
+// whose hosts all fail the floors leaves the request unpinned, and the notice
+// says so rather than claiming a pin.
+func TestRerouteSaysWhenNothingPins(t *testing.T) {
+	r := &routeStub{table: routeTableFixture(), floor: sin.RouteFloorDefault}
+	r.rerouted = sin.RouteTable{Model: "deepseek/deepseek-v4.1-flash", Rows: routeTableFixture().Rows[1:]}
+	m := routeModel(t, r)
+
+	cmds := m.command("/reroute")
+	m.apply(cmds[0].Read())
+
+	if m.noticeErr {
+		t.Fatalf("the empty case is an error notice: %q", m.notice)
+	}
+	if !strings.Contains(m.notice, "unpinned") {
+		t.Fatalf("notice = %q, want it to say the request goes unpinned", m.notice)
+	}
+}
+
+// TestRerouteNeedsARouter proves a loop with no key says so, rather than opening
+// a panel it never filled.
+func TestRerouteNeedsARouter(t *testing.T) {
+	log := fakeLog(t, "main")
+	m := modelFor(t, log, 100, 30)
+	m.agent = plainLoop{}
+	if cmds := m.command("/reroute"); len(cmds) != 0 {
+		t.Fatalf("a keyless loop asked for %d commands", len(cmds))
+	}
+	if !m.noticeErr || !strings.Contains(m.notice, "no router") {
+		t.Fatalf("/reroute notice = %q, want the keyless refusal", m.notice)
+	}
+	if m.panel != nil {
+		t.Fatal("a keyless /reroute opened a panel")
 	}
 }

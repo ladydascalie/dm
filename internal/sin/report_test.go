@@ -716,3 +716,88 @@ func TestRouterSetFloorDuringAFetch(t *testing.T) {
 		t.Fatalf("requests = %d after %d, want the late write to serve the read", got, before)
 	}
 }
+
+// TestAgentRerouteRepinsAndRecords proves the operator's door: a reroute reads
+// past the cache, records the pick it lands on, and writes one record per
+// decision, exactly as a turn does. A second reroute over unchanged rows writes
+// nothing, and the next turn inherits the pin without a second fetch.
+func TestAgentRerouteRepinsAndRecords(t *testing.T) {
+	router, api, _ := newRouteServer(t, routeBody(hostCreek, hostDeepInfra))
+	log, err := OpenSession(t.TempDir(), "reroute")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+
+	a := &Agent{client: &Client{Key: "k", Model: routeTestModel, Router: router}, log: log, floor: RouteFloorDefault}
+	routes := func() int {
+		n := 0
+		for _, r := range log.Transcript() {
+			if r.Kind == "route" {
+				n++
+			}
+		}
+		return n
+	}
+
+	// The turn's own decision first: DeepInfra wins on the blend.
+	a.noteRoute(context.Background())
+	if got := routes(); got != 1 {
+		t.Fatalf("route records = %d after the turn, want 1", got)
+	}
+
+	// Creek's price drops under the session, which is the case the command is
+	// for: the cached list would keep DeepInfra for another fifteen minutes.
+	api.set(0, routeBody(hostDeepInfra, `{"tag":"creek/fast","provider_name":"Creek",`+
+		`"context_length":1000000,"uptime_last_30m":99.5,"throughput_last_30m":{"p50":200},`+
+		`"pricing":{"prompt":"0.00000001","completion":"0.00000002","input_cache_read":"0.000000001"}}`))
+	table := a.Reroute(context.Background())
+	if table.Err != nil {
+		t.Fatal(table.Err)
+	}
+	if !table.Pinned() || table.Rows[0].Slug != "creek" {
+		t.Fatalf("the reroute pinned %+v, want creek", table.Order)
+	}
+	if got := routes(); got != 2 {
+		t.Fatalf("route records = %d after the reroute, want the new decision", got)
+	}
+	last, ok := log.LastRoute()
+	if !ok || last.Rows[0].Slug != "creek" {
+		t.Fatalf("the log's last decision is %+v, want creek", last)
+	}
+
+	// A reroute that lands on the same pick is not a new decision.
+	a.Reroute(context.Background())
+	if got := routes(); got != 2 {
+		t.Fatalf("route records = %d after a reroute of one pick, want 2", got)
+	}
+
+	// The turn inherits the pin and pays no second fetch.
+	before := api.count()
+	a.noteRoute(context.Background())
+	if got := api.count(); got != before {
+		t.Fatalf("the turn after a reroute fetched again: %d requests", got)
+	}
+	if got := routes(); got != 2 {
+		t.Fatalf("route records = %d after a turn on the same pick, want 2", got)
+	}
+}
+
+// TestAgentRerouteNeedsARouter proves a keyless session refuses the door rather
+// than answering an empty table it never read.
+func TestAgentRerouteNeedsARouter(t *testing.T) {
+	log, err := OpenSession(t.TempDir(), "reroute")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	a := &Agent{client: &Client{Model: "m"}, log: log, floor: RouteFloorDefault}
+	if table := a.Reroute(context.Background()); table.Err == nil {
+		t.Fatalf("a keyless session rerouted: %+v", table)
+	}
+	for _, r := range log.Transcript() {
+		if r.Kind == "route" {
+			t.Fatal("a keyless reroute wrote a decision")
+		}
+	}
+}

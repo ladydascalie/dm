@@ -26,6 +26,12 @@ const (
 		`"pricing":{"prompt":"0.0000001","completion":"0.0000002","input_cache_read":"0.000001"}}`
 )
 
+// hostShrunk is DeepInfra after it cut its context window below the floor: the
+// same host, the same price, no longer able to carry the session.
+const hostShrunk = `{"tag":"deepinfra/turbo","provider_name":"DeepInfra","context_length":128000,` +
+	`"uptime_last_30m":99.5,"throughput_last_30m":{"p50":100},"latency_last_30m":{"p50":1200},` +
+	`"pricing":{"prompt":"0.0000004","completion":"0.0000016","input_cache_read":"0.00000004"}}`
+
 // routeAPI is an httptest server for one model's endpoint list. It counts what
 // it served, records each request, and a test may change the answer or hold it
 // open.
@@ -640,5 +646,84 @@ func TestRouteFormatting(t *testing.T) {
 				t.Fatalf("%s = %q, want %q", c.name, c.got, c.want)
 			}
 		})
+	}
+}
+
+// TestRerouteReadsPastTheCache pins the one difference between the two doors:
+// /route serves the cache inside its window, and a reroute asks the API again,
+// so a host whose limits moved mid-session is judged on the reading now rather
+// than the one fifteen minutes old.
+func TestRerouteReadsPastTheCache(t *testing.T) {
+	r, api, _ := newRouteServer(t, routeBody(hostDeepInfra))
+	ctx := context.Background()
+
+	if _, err := r.Hosts(ctx, routeTestModel, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Route(ctx, routeTestModel); !wantSlugs("deepinfra", got.Order) {
+		t.Fatalf("the first read pinned %v, want the one host listed", got.Order)
+	}
+
+	// DeepInfra's window drops under the session, which is the case the command
+	// is for: the cached list would keep the dead host pinned.
+	api.set(0, routeBody(hostShrunk, hostCreek))
+	if got := r.Route(ctx, routeTestModel); !wantSlugs("deepinfra", got.Order) {
+		t.Fatalf("the plain read saw the shrunk window, so the cache is not what served it: %v", got.Order)
+	}
+	if got := api.count(); got != 1 {
+		t.Fatalf("the plain read asked the server: %d requests", got)
+	}
+
+	got := r.Reroute(ctx, routeTestModel)
+	if got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	if !wantSlugs("creek", got.Order) {
+		t.Fatalf("the reroute pinned %v, want the host that still clears the floor", got.Order)
+	}
+	if n := api.count(); n != 2 {
+		t.Fatalf("the reroute made %d requests in all, want one more", n)
+	}
+
+	// The fresh rows are the cache's now, so the next plain read ranks them and
+	// makes no request of its own.
+	if got := r.Route(ctx, routeTestModel); !wantSlugs("creek", got.Order) {
+		t.Fatalf("the plain read after a reroute pinned %v, want the reroute's answer", got.Order)
+	}
+	if n := api.count(); n != 2 {
+		t.Fatalf("the plain read after a reroute asked again: %d requests", n)
+	}
+}
+
+// TestRerouteKeepsTheLastGoodReadingOnAFailure proves a blip on a reroute costs
+// a notice and not the pin: the failed read is reported, and the rows the
+// session already had still rank for the next turn.
+func TestRerouteKeepsTheLastGoodReadingOnAFailure(t *testing.T) {
+	r, api, _ := newRouteServer(t, routeBody(hostDeepInfra))
+	ctx := context.Background()
+
+	if _, err := r.Hosts(ctx, routeTestModel, false); err != nil {
+		t.Fatal(err)
+	}
+	api.set(http.StatusInternalServerError, "")
+
+	got := r.Reroute(ctx, routeTestModel)
+	if got.Err == nil {
+		t.Fatalf("a 500 on a reroute came back as a success: %+v", got)
+	}
+	if got.Pinned() || len(got.Rows) != 0 {
+		t.Fatalf("a failed reroute answered rows: %+v", got)
+	}
+
+	// The good reading survived, so the session is still pinned by it.
+	after := r.Route(ctx, routeTestModel)
+	if after.Err != nil {
+		t.Fatalf("the reading before the failure was lost: %v", after.Err)
+	}
+	if !wantSlugs("deepinfra", after.Order) {
+		t.Fatalf("order after a failed reroute = %v, want the pin it had", after.Order)
+	}
+	if n := api.count(); n != 2 {
+		t.Fatalf("the read after the failure asked the server: %d requests", n)
 	}
 }

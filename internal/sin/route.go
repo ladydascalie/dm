@@ -231,7 +231,14 @@ func (r *Router) Hosts(ctx context.Context, model string, refresh bool) ([]Route
 	r.mu.Lock()
 	call.rows, call.err = rows, err
 	delete(r.calls, model)
-	r.cache[model] = routeCache{at: r.clock(), rows: rows, err: err}
+	// A refresh that failed keeps the good reading the cache already had, so a
+	// blip on a reroute costs the operator one notice and not the pin: the next
+	// turn still ranks rows this session read. Only the caller that asked again
+	// is told the API did not answer.
+	prev, had := r.cache[model]
+	if keep := err != nil && refresh && had && len(prev.rows) > 0; !keep {
+		r.cache[model] = routeCache{at: r.clock(), rows: rows, err: err}
+	}
 	close(call.done)
 	r.mu.Unlock()
 	return rows, err
@@ -241,7 +248,15 @@ func (r *Router) Hosts(ctx context.Context, model string, refresh bool) ([]Route
 // that routes nowhere hands its turn to the next one. When every stage is empty
 // the order is empty, and the caller leaves routing to OpenRouter.
 func (r *Router) Order(ctx context.Context, model string) (slugs []string, rows []RouteHost, err error) {
-	rows, err = r.Hosts(ctx, model, false)
+	return r.order(ctx, model, false)
+}
+
+// order is Order with the cache read decided by the caller, so a reroute ranks
+// the list the API is serving now rather than the one it served a quarter of an
+// hour ago. A refresh joins a fetch already in flight, because that read is the
+// live one it asked for.
+func (r *Router) order(ctx context.Context, model string, refresh bool) (slugs []string, rows []RouteHost, err error) {
+	rows, err = r.Hosts(ctx, model, refresh)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -314,8 +329,23 @@ func (t RouteTable) Hits() int { return len(t.Rows) }
 // Route reads one model's host table for the operator: every endpoint, ranked,
 // the pinned order first. A failed lookup returns the error and no rows.
 func (r *Router) Route(ctx context.Context, model string) RouteTable {
+	return r.route(ctx, model, false)
+}
+
+// Reroute reads the host table past the cache, so a host whose limits or
+// uptime moved mid-session is judged on what the API says now. The read is the
+// one thing that changes: a reroute decides nothing on its own, and the next
+// call ranks the fresh rows through the same Order the first call used.
+func (r *Router) Reroute(ctx context.Context, model string) RouteTable {
+	return r.route(ctx, model, true)
+}
+
+// route is Route with the cache read decided by the caller. Both doors rank the
+// rows the same way; only the read differs, so a reroute cannot rank by rules
+// the first decision did not use.
+func (r *Router) route(ctx context.Context, model string, refresh bool) RouteTable {
 	table := RouteTable{Model: model, Floor: r.floorValue()}
-	slugs, rows, err := r.Order(ctx, model)
+	slugs, rows, err := r.order(ctx, model, refresh)
 	if err != nil {
 		table.Err = err
 		return table

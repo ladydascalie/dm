@@ -335,6 +335,7 @@ var (
 	_ noted       = (*reloadingChat)(nil)
 	_ modeler     = (*reloadingChat)(nil)
 	_ keyer       = (*reloadingChat)(nil)
+	_ router      = (*reloadingChat)(nil)
 )
 
 // releaser is the runner that ends the pane its session ran commands in. A
