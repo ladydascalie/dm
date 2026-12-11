@@ -471,7 +471,12 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		}
 		// The list owns the frame, so no key that would start a turn, queue a
 		// line, run a command or open a second list reaches past it. What is
-		// left is the line, which is the filter.
+		// left is the line, which is the filter, and ctrl+x, which drops the
+		// attachments the strip still shows.
+		if k.Name == "ctrl+x" {
+			m.clearImages()
+			return nil
+		}
 		if !editsLine(k) {
 			return nil
 		}
@@ -501,9 +506,13 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 			return nil
 		}
 		// The same rule as the session list: the list keys are the list's, the
-		// line is the filter, and every other key does nothing at all. alt+enter
-		// used to fall through this block and queue a line, which started a turn
-		// under an open list.
+		// line is the filter, ctrl+x drops the attachments, and every other key
+		// does nothing at all. alt+enter used to fall through this block and
+		// queue a line, which started a turn under an open list.
+		if k.Name == "ctrl+x" {
+			m.clearImages()
+			return nil
+		}
 		if !editsLine(k) {
 			return nil
 		}
@@ -578,10 +587,7 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 	case "ctrl+v":
 		return m.paste()
 	case "ctrl+x":
-		if len(m.images) > 0 {
-			m.images = nil
-			m.notice, m.noticeErr = "images cleared", false
-		}
+		m.clearImages()
 	case "enter":
 		return m.enter()
 	case "alt+enter":
@@ -636,10 +642,23 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 	return nil
 }
 
+// clearImages drops the attachments. It is the one frame key a list lets
+// through besides the line itself: the attachment strip still paints under an
+// open list with its own ctrl+x hint, so a dead key would make the frame lie. It
+// starts no turn, queues nothing, runs no command and opens no list, which is
+// what the list block drops.
+func (m *model) clearImages() {
+	if len(m.images) > 0 {
+		m.images = nil
+		m.notice, m.noticeErr = "images cleared", false
+	}
+}
+
 // editsLine says whether a key edits the prompt line: the text keys and the
 // caret keys, and nothing else. A list uses it to hold the frame: the line is
 // its filter, so typing narrows it, while every key that would start a turn,
-// queue a line, run a command or open another list is dropped.
+// queue a line, run a command or open another list is dropped. clearImages is
+// the one exception, and each list block names it above this call.
 func editsLine(k tui.Key) bool {
 	switch k.Name {
 	case "backspace", "delete", "left", "right", "ctrl+a", "ctrl+e", "ctrl+u",

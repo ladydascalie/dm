@@ -37,9 +37,11 @@ func (m *model) openModel() []tui.Cmd {
 		m.showModels()
 		return nil
 	}
+	// The gate proved a key exists, so this reads it and rules nothing out: the
+	// assertion is the read, and a check here would be a second copy of the
+	// gate's rule, free to disagree with it.
 	k, ok := m.agent.(keyer)
-	if !ok || k.Key() == "" {
-		m.notice, m.noticeErr = "this session has no key: the model catalog needs one", true
+	if !ok {
 		return nil
 	}
 	key, path, fetch := k.Key(), m.catalogPath, m.catalog
@@ -62,13 +64,18 @@ func (m *model) openModel() []tui.Cmd {
 //
 // The model belongs to the session and not to the turn, so a running turn
 // refuses the switch the way every other session-changing command does. A loop
-// with no model surface has nothing to switch.
+// with no model surface has nothing to switch. A loop with no key cannot read
+// the catalog, so it is refused here and not after the rows check: a session
+// that holds rows from an earlier open has no road to the list without one.
 func (m *model) canPickModel() (bool, string) {
 	if m.agent == nil {
 		return false, "no session open"
 	}
 	if _, ok := m.agent.(modeler); !ok {
 		return false, "this session cannot switch models"
+	}
+	if k, ok := m.agent.(keyer); !ok || k.Key() == "" {
+		return false, "this session has no key: the model catalog needs one"
 	}
 	if m.busy {
 		return false, "busy: finish or esc first"
@@ -96,20 +103,24 @@ func (m *model) frameBusy() string {
 // applyCatalog takes the read's answer. A failed read is one error notice and
 // no list, because a catalog nobody could fetch is not a choice.
 //
-// The rows are held even when the list cannot open. A turn that started while
-// the read was out is the one case: the switch is refused mid-turn, so the list
-// waits instead of offering a choice enter would have to refuse. The notice
-// names the next /model, so a request nobody could use is never spent twice.
+// The gate is asked before the rows are touched, so an answer landing mid-turn
+// leaves whatever an earlier open holds exactly as it was. When the session
+// holds nothing yet the answer is kept anyway: the switch is refused mid-turn,
+// so the list waits for a later /model instead of the request being spent
+// twice. The notice says so, and names that /model.
 func (m *model) applyCatalog(c modelCatalog) {
 	if c.err != nil {
 		m.notice, m.noticeErr = "model: "+c.err.Error(), true
 		return
 	}
-	m.models = c.models
 	if ok, why := m.canPickModel(); !ok {
+		if len(m.models) == 0 {
+			m.models = c.models
+		}
 		m.notice, m.noticeErr = why+"; the catalog is held, /model again", true
 		return
 	}
+	m.models = c.models
 	m.showModels()
 }
 
@@ -122,6 +133,14 @@ func (m *model) applyCatalog(c modelCatalog) {
 // the operator would have lost their words to a wait they did not cause. So the
 // line keeps its meaning and returns to the field, and the search starts empty.
 func (m *model) showModels() {
+	// A second answer can land on a list that is already open, because two
+	// /model lines are two reads. It replaces the rows and nothing else: the
+	// hold was taken at the first open, and whatever the operator has typed
+	// since is the filter, not their message.
+	if m.modelOpen {
+		m.notice, m.noticeErr = "", false
+		return
+	}
 	if len(m.prompt) > 0 {
 		m.modelHeld = string(m.prompt)
 	}

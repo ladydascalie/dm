@@ -961,3 +961,152 @@ func TestModelWindowFallsBackToTheCache(t *testing.T) {
 		t.Fatalf("windowFor = %d, want the held row's 64000", got)
 	}
 }
+
+// TestModelKeylessHeldRowsAreRefused pins the nicer door: a session that holds
+// rows from an earlier open and has no key is refused by the one gate, on the
+// typed command and on enter alike. The notice keeps its sentence.
+func TestModelKeylessHeldRowsAreRefused(t *testing.T) {
+	m, stub := modelPicker(t)
+	// The rows are already the session's, the shape a switch to a keyless loop
+	// leaves behind.
+	openModelList(t, m)
+	m.key(tui.Key{Name: "esc"})
+	if len(m.models) != len(modelFixture()) {
+		t.Fatalf("the list holds %d rows, want the catalog's", len(m.models))
+	}
+	m.agent = keylessLoop{stub: stub}
+	m.notice = ""
+	if cmds := m.command("/model"); len(cmds) != 0 {
+		t.Fatalf("a keyless session holding rows asked for %d commands", len(cmds))
+	}
+	if m.modelOpen {
+		t.Fatal("a keyless session holding rows opened the list")
+	}
+	if want := "this session has no key: the model catalog needs one"; m.notice != want || !m.noticeErr {
+		t.Fatalf("notice = %q err=%v, want %q", m.notice, m.noticeErr, want)
+	}
+	// The rows are still there, so a session that gets its key back opens them.
+	if got := len(m.models); got != len(modelFixture()) {
+		t.Errorf("the refused open dropped the rows: %d left", got)
+	}
+}
+
+// TestModelRacingReadsKeepTheHeldMessage pins the two-read race: the second
+// answer lands on an open list, so it replaces the rows and leaves the hold the
+// first open took. The composed message comes back, not the filter typed since.
+func TestModelRacingReadsKeepTheHeldMessage(t *testing.T) {
+	m, stub := modelPicker(t)
+	// Two /model lines, so two reads are out at once.
+	first := m.command("/model")
+	second := m.command("/model")
+	if len(first) != 1 || first[0].Read == nil || len(second) != 1 || second[0].Read == nil {
+		t.Fatalf("want two reads, got %d and %d", len(first), len(second))
+	}
+	// The operator composes a message while both reads are out.
+	m.setInput("my message", len("my message"))
+	m.apply(first[0].Read())
+	if !m.modelOpen {
+		t.Fatalf("the first answer opened no list: %q", m.notice)
+	}
+	typeLine(m, "gpt")
+	m.apply(second[0].Read())
+	if got := len(m.models); got != len(modelFixture()) {
+		t.Fatalf("the second answer holds %d rows, want the catalog's %d", got, len(modelFixture()))
+	}
+	if !m.modelOpen {
+		t.Fatal("the second answer closed the list")
+	}
+	m.key(tui.Key{Name: "esc"})
+	if got := string(m.prompt); got != "my message" {
+		t.Fatalf("the closed list left %q, want the composed message back", got)
+	}
+	if got := stub.setRecords(); len(got) != 0 {
+		t.Errorf("esc switched the model to %v", got)
+	}
+}
+
+// TestModelCatalogAnswerLeavesEarlierRowsAlone pins the gate order: an answer
+// landing mid-turn assigns nothing over rows an earlier open holds, and the
+// notice still says the rows are held, because they are.
+func TestModelCatalogAnswerLeavesEarlierRowsAlone(t *testing.T) {
+	m, stub := modelPicker(t)
+	openModelList(t, m)
+	m.key(tui.Key{Name: "esc"})
+	held := append([]sin.ModelEntry(nil), m.models...)
+
+	// A second read answers with a shorter catalog while a turn runs. The read
+	// was in flight before the turn started, which is the shape the race has.
+	smaller := []sin.ModelEntry{{ID: "one/only", Name: "Only"}}
+	stub.models = smaller
+	m.busy = true
+	m.apply(modelCatalog{models: smaller})
+	if m.modelOpen {
+		t.Fatal("the mid-turn answer opened a list")
+	}
+	if len(m.models) != len(held) || m.models[0].ID != held[0].ID {
+		t.Fatalf("the mid-turn answer replaced the held rows: %+v", m.models)
+	}
+	if !m.noticeErr || !strings.Contains(m.notice, "held") {
+		t.Fatalf("notice = %q err=%v, want the rows held and named", m.notice, m.noticeErr)
+	}
+
+	// A session holding nothing keeps the answer, so a request is never spent
+	// for nothing.
+	m.busy = false
+	m.models = nil
+	m.apply(modelCatalog{models: smaller})
+	if !m.modelOpen {
+		t.Fatalf("the answer opened no list on empty rows: %q", m.notice)
+	}
+	if len(m.models) != 1 || m.models[0].ID != "one/only" {
+		t.Fatalf("the rows are %+v, want the answer kept", m.models)
+	}
+}
+
+// TestModelPickResetsTheHeldLine pins the other half of the hold: a pick closes
+// the list, and the filter that closed it is not promoted to a message.
+func TestModelPickResetsTheHeldLine(t *testing.T) {
+	m, _ := modelPicker(t)
+	openModelList(t, m)
+	typeLine(m, "gpt")
+	m.key(tui.Key{Name: "enter"})
+	if got := string(m.prompt); got != "" {
+		t.Fatalf("the pick left the filter on the line: %q", got)
+	}
+	if m.modelHeld != "" {
+		t.Errorf("the pick left a held line: %q", m.modelHeld)
+	}
+}
+
+// TestModelListClearsImages pins the one frame key a list lets through: ctrl+x
+// drops the attachments under either list, because the strip that shows them
+// still paints there with its own hint.
+func TestModelListClearsImages(t *testing.T) {
+	m, _ := modelPicker(t)
+	m.images = []string{"/tmp/a.png"}
+	openModelList(t, m)
+	if !strings.Contains(m.view(), "ctrl+x clears") {
+		t.Fatal("the strip paints no clear hint under the list")
+	}
+	if cmds := m.key(tui.Key{Name: "ctrl+x"}); len(cmds) != 0 {
+		t.Fatalf("ctrl+x under the model list asked for %d commands", len(cmds))
+	}
+	if len(m.images) != 0 {
+		t.Fatalf("ctrl+x left %d attachments under the model list", len(m.images))
+	}
+	if !m.modelOpen {
+		t.Error("ctrl+x closed the model list")
+	}
+
+	other := newModel("main")
+	other.state = t.TempDir()
+	other.images = []string{"/tmp/a.png"}
+	other.openResume(false)
+	other.key(tui.Key{Name: "ctrl+x"})
+	if len(other.images) != 0 {
+		t.Fatalf("ctrl+x left %d attachments under the session list", len(other.images))
+	}
+	if !other.resumeOpen {
+		t.Error("ctrl+x closed the session list")
+	}
+}
