@@ -282,6 +282,25 @@ func TestMeterLineCarriesTheCacheRate(t *testing.T) {
 	if pct, ok := cacheRate([]Record{{Kind: "usage", Usage: &Usage{CachedTokens: 400}}}); ok {
 		t.Fatalf("a rate without a prompt = %d%%, want none", pct)
 	}
+
+	// A cached count larger than the prompt it came from is the provider's bad
+	// arithmetic: the counts are untrusted wire values, so a rate over 100 is
+	// not a fact to print. The bill reads as it does with no cache at all.
+	impossible := []Record{
+		{Kind: "msg", Msg: &Message{Role: "user", Content: "hello"}},
+		{Kind: "usage", Usage: &Usage{PromptTokens: 1000, CompletionTokens: 5, Cost: 0.01, CachedTokens: 5000}},
+	}
+	if got, want := MeterLine(impossible, 1048576), "1.0k ctx · $0.01000 · 0% of 1M"; got != want {
+		t.Fatalf("meter = %q, want %q", got, want)
+	}
+	if pct, ok := cacheRate(impossible); ok {
+		t.Fatalf("a cached count over the prompt = %d%%, want none", pct)
+	}
+	// Exactly the whole prompt is measured, not impossible.
+	full := []Record{{Kind: "usage", Usage: &Usage{PromptTokens: 1000, CachedTokens: 1000}}}
+	if pct, ok := cacheRate(full); !ok || pct != 100 {
+		t.Fatalf("a fully cached prompt = %d%% ok=%v, want 100%%", pct, ok)
+	}
 }
 
 // toolRound is one assistant record that asked for a tool, which is the unit

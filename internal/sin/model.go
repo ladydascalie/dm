@@ -214,11 +214,14 @@ func SessionCached(recs []Record) (cached, prompt int) {
 }
 
 // cacheRate is the session's cache hit rate: cached tokens as a percentage of
-// the last prompt. It is a rate only when it has both halves: a session with no
-// cached tokens, or no measured prompt, states none rather than zero.
+// the last prompt. It is a rate only when both halves are measured and they
+// agree: a session with no cached tokens, no measured prompt, or a cached count
+// larger than the prompt it came from states none rather than a number. The
+// counts arrive from the wire and are untrusted, so a rate over 100 is a
+// provider's bad arithmetic and not a fact to print.
 func cacheRate(recs []Record) (pct int, ok bool) {
 	cached, prompt := SessionCached(recs)
-	if cached <= 0 || prompt <= 0 {
+	if cached <= 0 || prompt <= 0 || cached > prompt {
 		return 0, false
 	}
 	return cached * 100 / prompt, true

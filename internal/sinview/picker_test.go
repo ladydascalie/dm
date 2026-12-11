@@ -897,6 +897,34 @@ func TestPickerAccentNeedsTheLinesOwnSlash(t *testing.T) {
 	}
 }
 
+// TestSlashAccentBelongsToTheCommandPicker pins the review's finding 1: the
+// accent marks the command picker, and a list's filter may begin with a slash
+// too. The model list owns the keys there, so the slash is the filter's text and
+// takes the line's ink. v7 paints the accent only on the command picker's line.
+func TestSlashAccentBelongsToTheCommandPicker(t *testing.T) {
+	m, _ := modelPicker(t)
+	openModelList(t, m)
+	typeLine(m, "/")
+	if !m.modelOpen {
+		t.Fatal("the slash closed the model list")
+	}
+	if !m.pickerOpen() {
+		t.Fatal("the slash line does not satisfy pickerOpen")
+	}
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+	slash := grid.Cell(l.margin+2, l.prompt)
+	if slash.Content != "/" {
+		t.Fatalf("the field holds %q, want the slash", slash.Content)
+	}
+	if sameRGB(slash.Style.Fg, th.Palette.BarAccent) {
+		t.Fatalf("a list's filter slash borrowed the command picker's accent")
+	}
+	if !sameRGB(slash.Style.Fg, th.Palette.RailText) {
+		t.Errorf("the filter slash paints %v, want the line's ink", slash.Style.Fg)
+	}
+}
+
 // TestPromptPaintsOneInkWithoutThePicker pins the other half: a closed picker
 // leaves the field in one ink, including a caret that sits on the slash. v7
 // paints the slash in the accent whenever the picker stands, so the accent is

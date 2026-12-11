@@ -1573,7 +1573,8 @@ func (m *model) ruleCaption(width int) (caption string, head int) {
 const promptMaxRows = 8
 
 // promptRoom is the cells of text a prompt row holds: the content width less
-// the rail glyph and its space, which every row spends on the line's indent.
+// the two cells of indent every row spends at its head, which is the mode's mark
+// on a command line and ground on a message.
 func promptRoom(width int) int {
 	return max(width-2, 0)
 }
@@ -1706,10 +1707,10 @@ func (m *model) promptHeight(width int) int {
 }
 
 // promptRowsOf lays the prompt block: one row per wrapped or newline-broken row
-// of the line, the rail glyph opening the line and two cells of indent on the
-// rows after it, the row's text, the caret as reverse video where it lands, and
-// the row's ground to the content width. Past promptMaxRows the block keeps its
-// rows and windows over the line, so the row the caret is on is always painted.
+// of the line, two cells of indent at every row's head, the row's text, the
+// caret as reverse video where it lands, and the row's ground to the content
+// width. Past promptMaxRows the block keeps its rows and windows over the line,
+// so the row the caret is on is always painted.
 func (m *model) promptRowsOf(l layout) []rowRun {
 	room := promptRoom(l.width)
 	height := max(l.promptRows, 1)
@@ -1782,8 +1783,8 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 		text = cells.Clip(string(m.prompt[row.start:row.end]), room)
 		opensOnSlash = row.start == 0
 	}
-	if opensOnSlash && m.pickerOpen() {
-		runs = append(runs, m.pickerSlashRuns(text, fg, bg)...)
+	if opensOnSlash && m.commandPickerOpen() {
+		runs = append(runs, pickerSlashRuns(text, fg, bg)...)
 	} else {
 		runs = append(runs, run(text))
 	}
@@ -1799,7 +1800,7 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 // pickerSlashRuns lays one row's text with the picker's leading slash in the
 // accent and the rest in the line's ink. A row whose head was clipped no longer
 // opens on the slash, and it paints as one run in the line's ink.
-func (m *model) pickerSlashRuns(text string, fg, bg theme.RGB) []segment.Seg {
+func pickerSlashRuns(text string, fg, bg theme.RGB) []segment.Seg {
 	r, n := utf8.DecodeRuneInString(text)
 	if r != '/' {
 		return []segment.Seg{{Text: text, FG: fg, BG: bg}}
@@ -1886,11 +1887,12 @@ func idleHints() []hintbar.Hint {
 	}
 }
 
-// promptIdle reports whether the field is empty and no picker stands behind it,
-// which is when the footer may teach the two prefixes. An empty line with the
-// picker open is not idle: the picker owns the row's hints then.
+// promptIdle reports whether the field is the frame's only surface and nothing
+// is typed on it, which is when the footer may teach the two prefixes. A picker
+// or a list owns the line, and a panel owns the body: under any of them the
+// hint would teach keys the frame does not honour, so the hint waits.
 func (m *model) promptIdle() bool {
-	return len(m.prompt) == 0 && !m.pickerOpen()
+	return len(m.prompt) == 0 && !m.pickerOpen() && !m.resumeOpen && !m.modelOpen && m.panel == nil
 }
 
 // footerRow is the row that speaks only when it has something to say: a notice,

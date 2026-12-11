@@ -246,6 +246,58 @@ func TestFooterHintYieldsToEveryOtherVoice(t *testing.T) {
 	}
 }
 
+// TestFooterHintWaitsUnderAPanel proves the hint is taught only where the field
+// is the frame's only surface. A panel owns the body and the keys: `/` dismisses
+// it and opens no picker, so the hint would teach a key the frame does not
+// honour. This is the review's finding 2, first repro.
+func TestFooterHintWaitsUnderAPanel(t *testing.T) {
+	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 100, 30)
+	m.window = 1048576
+	m.panel = []string{"timeline row"}
+	l := m.layoutOf()
+	if row := strings.Split(m.view(), "\n")[l.footer]; strings.Contains(row, "commands") {
+		t.Fatalf("a panel keeps the idle hint: %q", row)
+	}
+}
+
+// TestFooterHintWaitsUnderAList pins the lists: an empty field with the model
+// list open is not the operator's prompt, so the hint would teach prefixes the
+// list is not reading. The list owns the keys there.
+func TestFooterHintWaitsUnderAList(t *testing.T) {
+	m, _ := modelPicker(t)
+	openModelList(t, m)
+	l := m.layoutOf()
+	if m.promptIdle() {
+		t.Fatalf("the model list leaves the prompt idle")
+	}
+	if row := strings.Split(m.view(), "\n")[l.footer]; strings.Contains(row, "commands") {
+		t.Fatalf("a list keeps the idle hint: %q", row)
+	}
+
+	// The session list too: it owns its own hint row, so the idle hint must not
+	// share it.
+	s, _ := modelPicker(t)
+	s.resumeOpen = true
+	if s.promptIdle() {
+		t.Fatalf("the session list leaves the prompt idle")
+	}
+}
+
+// TestFooterHintWaitsWhileScrolled pins the scroll branch the review found
+// unpinned: an offset suppresses the hint as it suppresses ground.
+func TestFooterHintWaitsWhileScrolled(t *testing.T) {
+	m := wheelModel(t)
+	m.mouse(tui.Mouse{Wheel: 1})
+	l := m.layoutOf()
+	row := strings.Split(m.view(), "\n")[l.footer]
+	if strings.Contains(row, "commands") {
+		t.Fatalf("a scrolled footer keeps the idle hint: %q", row)
+	}
+	if !strings.Contains(row, "↑") {
+		t.Fatalf("the scrolled footer names no position: %q", row)
+	}
+}
+
 // TestFooterPaintsTheNotice proves the notice still owns the footer, and that it
 // beats the bill: the bill is the header's, so a message about the last action
 // is never crowded off the row by a number.
