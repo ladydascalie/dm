@@ -544,6 +544,16 @@ func (m *model) transcript(width int) [][]segment.Seg {
 	return m.cache
 }
 
+// failLine renders one failed turn as the transcript's error line: the mark the
+// theme gives an error, then the source that raised it. The record's Body is the
+// full error text and stays in the log; a turn row says what stopped it and no
+// more, so a long provider message cannot push the conversation off the frame.
+// An empty source paints the mark alone: a malformed record still says the turn
+// failed, and the row invents no words of its own.
+func failLine(r sin.Record) string {
+	return th.States["error"].Glyph + " " + r.Note
+}
+
 // gateLine renders one gate record as the transcript's one dim line: the answer
 // the operator gave, and the size a Continue bought. The record keeps the
 // question, so the size is read from there rather than repeated in a field.
@@ -679,6 +689,13 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 			// The boundary is one dim line, so a replay shows why the turn ran
 			// on or stopped.
 			line(gateLine(r), th.Palette.RailDim)
+		case "fail":
+			// A turn that failed says so where it stopped, so a replay does not
+			// read as an answer that never came. The line names the source and
+			// stays short of the error text: the Body is the provider's own
+			// words, kept in the log for --stats and too long for a turn row.
+			line(failLine(r), th.States["error"].Colour)
+			space()
 		case "route":
 			// A routing decision is one dim line, written when the pick changes
 			// and not once a turn: the header stays identity only.
@@ -1556,7 +1573,8 @@ func (m *model) ruleCaption(width int) (caption string, head int) {
 const promptMaxRows = 8
 
 // promptRoom is the cells of text a prompt row holds: the content width less
-// the rail glyph and its space, which every row spends on the line's indent.
+// the two cells of indent every row spends at its head, which is the mode's mark
+// on a command line and ground on a message.
 func promptRoom(width int) int {
 	return max(width-2, 0)
 }
@@ -1656,15 +1674,17 @@ func (m *model) promptInk() theme.RGB {
 	return th.Palette.RailText
 }
 
-// promptGlyph opens the line: the accent bar for a message to the model, the
-// shell mark for a command. The glyph is the mode's second signal, so a reader
-// who misses the colour still reads it, and it carries the amber so the two
-// signals agree.
+// promptGlyph opens the line: two cells of ground for a message to the model,
+// the shell mark for a command. A message carries no chrome of its own: the
+// field is a plain block and the caret is the only mark in it, so the block
+// indent and the wrapped rows agree. A command keeps the mark, because the mode
+// is the one thing the field must say before enter is pressed, and the mark
+// carries the amber so the colour and the glyph agree.
 func (m *model) promptGlyph() segment.Seg {
 	if isLocalLine(m.prompt) {
 		return segment.Seg{Text: th.States["shell"].Glyph + " ", FG: warnInk(), BG: th.Palette.RailBG}
 	}
-	return segment.Seg{Text: th.Glyphs.WorkspaceBar + " ", FG: th.Palette.BarAccent, BG: th.Palette.RailBG}
+	return segment.Seg{Text: strings.Repeat(" ", 2), FG: th.Palette.RailBG, BG: th.Palette.RailBG}
 }
 
 // isLocalLine reports whether the line is a shell command: the "!" prefix the
@@ -1687,10 +1707,10 @@ func (m *model) promptHeight(width int) int {
 }
 
 // promptRowsOf lays the prompt block: one row per wrapped or newline-broken row
-// of the line, the rail glyph opening the line and two cells of indent on the
-// rows after it, the row's text, the caret as reverse video where it lands, and
-// the row's ground to the content width. Past promptMaxRows the block keeps its
-// rows and windows over the line, so the row the caret is on is always painted.
+// of the line, two cells of indent at every row's head, the row's text, the
+// caret as reverse video where it lands, and the row's ground to the content
+// width. Past promptMaxRows the block keeps its rows and windows over the line,
+// so the row the caret is on is always painted.
 func (m *model) promptRowsOf(l layout) []rowRun {
 	room := promptRoom(l.width)
 	height := max(l.promptRows, 1)
@@ -1722,9 +1742,10 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 	if l.margin > 0 {
 		runs = append(runs, m.marginSeg())
 	}
-	// The rail glyph opens the line. Every row after it is indented by its two
-	// cells, so each row's text starts at one column and the caret has one place
-	// to be.
+	// The line opens with two cells of indent: the mode's mark on a command
+	// line, plain ground on a message. Every row after it is indented by the
+	// same two cells, so each row's text starts at one column and the caret has
+	// one place to be.
 	glyph := segment.Seg{Text: strings.Repeat(" ", 2), FG: bg, BG: bg}
 	if at == 0 {
 		glyph = m.promptGlyph()
@@ -1734,9 +1755,15 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 	row := fit.rows[at]
 	caretCol := -1
 	text := ""
+	// opensOnSlash says this row's first cell is the picker's own mark. The
+	// slash names the mode for as long as the picker stands, so it is painted
+	// in the accent and the rest of the row in the line's ink, the way the shell
+	// mark names a command line. v7 paints it so in every picker frame.
+	opensOnSlash := false
 	if at == fit.caretRow {
 		caretAt := min(max(m.caret, row.start), row.end)
-		before := string(m.prompt[row.start:caretAt])
+		whole := string(m.prompt[row.start:caretAt])
+		before := whole
 		caretCh := " "
 		after := ""
 		if caretAt < row.end {
@@ -1750,9 +1777,15 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 		after = cells.Clip(after, max(room-cells.Cells(before)-cells.Cells(caretCh), 0))
 		caretCol = l.margin + 2 + cells.Cells(before)
 		text = before + caretCh + after
-		runs = append(runs, run(before), run(caretCh), run(after))
+		// The head survived the clip, so the row still opens where the line does.
+		opensOnSlash = row.start == 0 && before == whole
 	} else {
 		text = cells.Clip(string(m.prompt[row.start:row.end]), room)
+		opensOnSlash = row.start == 0
+	}
+	if opensOnSlash && m.commandPickerOpen() {
+		runs = append(runs, pickerSlashRuns(text, fg, bg)...)
+	} else {
 		runs = append(runs, run(text))
 	}
 	if pad := room - cells.Cells(text); pad > 0 {
@@ -1762,6 +1795,21 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 		runs = append(runs, m.marginSeg())
 	}
 	return rowRun{segs: runs, caret: caretCol}
+}
+
+// pickerSlashRuns lays one row's text with the picker's leading slash in the
+// accent and the rest in the line's ink. A row whose head was clipped no longer
+// opens on the slash, and it paints as one run in the line's ink.
+func pickerSlashRuns(text string, fg, bg theme.RGB) []segment.Seg {
+	r, n := utf8.DecodeRuneInString(text)
+	if r != '/' {
+		return []segment.Seg{{Text: text, FG: fg, BG: bg}}
+	}
+	out := []segment.Seg{{Text: text[:n], FG: th.Palette.BarAccent, BG: bg}}
+	if rest := text[n:]; rest != "" {
+		out = append(out, segment.Seg{Text: rest, FG: fg, BG: bg})
+	}
+	return out
 }
 
 // queuedRows lays the queue block: one row per message the turn has not read
@@ -1829,6 +1877,24 @@ func (m *model) stripRow(l layout) []segment.Seg {
 	return m.row(l, segs)
 }
 
+// idleHints is the hint row an empty prompt wears: the two prefixes the field
+// understands. It is built by the same hintbar every other row uses, so the caps
+// and the pipes match the picker's bar.
+func idleHints() []hintbar.Hint {
+	return []hintbar.Hint{
+		{Keys: []string{"/"}, Label: "commands"},
+		{Keys: []string{"!"}, Label: "shell"},
+	}
+}
+
+// promptIdle reports whether the field is the frame's only surface and nothing
+// is typed on it, which is when the footer may teach the two prefixes. A picker
+// or a list owns the line, and a panel owns the body: under any of them the
+// hint would teach keys the frame does not honour, so the hint waits.
+func (m *model) promptIdle() bool {
+	return len(m.prompt) == 0 && !m.pickerOpen() && !m.resumeOpen && !m.modelOpen && m.panel == nil
+}
+
 // footerRow is the row that speaks only when it has something to say: a notice,
 // the scroll position, the picker's keys, or the busy mark when the rule has no
 // row to carry it. The bill lives on the header and the busy mark lives in the
@@ -1845,6 +1911,13 @@ func (m *model) footerRow(l layout) []segment.Seg {
 			{Keys: []string{"ctrl+d"}, Label: "delete"},
 			{Keys: []string{"esc"}, Label: "quit"},
 		}
+	}
+	// An idle empty prompt names the two modes the field can be in. It is the
+	// one moment the footer has a feature to teach and nothing else to say, so
+	// the hint costs no fact: a notice, a scroll, a busy mark or a picker takes
+	// the row back, and the hint appears only when all four are quiet.
+	if len(hints) == 0 && m.notice == "" && m.scrollLabel() == "" && !m.busy && m.promptIdle() {
+		hints = idleHints()
 	}
 	if len(hints) == 0 && m.notice == "" && m.scrollLabel() == "" && !m.busyHere(l) {
 		return m.row(l, m.ground(l.width))
@@ -2147,12 +2220,14 @@ func (m *model) fill(s *tui.Screen) {
 			s.Row(0, y, r.segs)
 			continue
 		}
-		before, caretCh, after := splitAt(r.segs, r.caret)
+		before, caretCh, after, ink := splitAt(r.segs, r.caret)
 		s.Row(0, y, before)
-		// The caret is reverse video in the line's own ink, so a command line's
-		// block reads as the same mode the text does.
+		// The caret is reverse video in the line's own ink: the ink of the run
+		// it lands on, so a command line reads amber and the picker's slash
+		// reads accent through the reverse video. Every other run in the prompt
+		// carries the line's ink, so this is the same cell it always was.
 		caretStyle := theme.Style{
-			Fg:    rgb(m.promptInk()),
+			Fg:    rgb(ink),
 			Bg:    rgb(th.Palette.RailBG),
 			Attrs: theme.AttrReverse,
 		}
@@ -2162,13 +2237,15 @@ func (m *model) fill(s *tui.Screen) {
 	}
 }
 
-// splitAt cuts a row at cell col: the runs before it, the cluster at it, and
-// the runs after. The caret cell is always inside a text run the renderer laid.
-func splitAt(segs []segment.Seg, col int) (before []segment.Seg, ch string, after []segment.Seg) {
+// splitAt cuts a row at cell col: the runs before it, the cluster at it, the
+// runs after, and the ink of the run the cluster belongs to. The caret cell is
+// always inside a text run the renderer laid, so the ink is that run's own.
+func splitAt(segs []segment.Seg, col int) (before []segment.Seg, ch string, after []segment.Seg, ink theme.RGB) {
 	before = []segment.Seg{}
 	after = []segment.Seg{}
 	x := 0
 	i := 0
+	ink = th.Palette.RailText
 	for ; i < len(segs); i++ {
 		seg := segs[i]
 		w := cells.Cells(seg.Text)
@@ -2177,6 +2254,8 @@ func splitAt(segs []segment.Seg, col int) (before []segment.Seg, ch string, afte
 			x += w
 			continue
 		}
+		// The cluster lands in this run, so this run's ink is the caret's.
+		ink = seg.FG
 		head := cells.Clip(seg.Text, col-x)
 		rest := seg.Text[len(head):]
 		if head != "" {
@@ -2198,7 +2277,7 @@ func splitAt(segs []segment.Seg, col int) (before []segment.Seg, ch string, afte
 	if ch == "" {
 		ch = " "
 	}
-	return before, ch, after
+	return before, ch, after, ink
 }
 
 // screen is the frame on a screen of its own size, ready for Paint or Bytes.

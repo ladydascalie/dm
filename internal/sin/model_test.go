@@ -241,6 +241,68 @@ func TestMeterLineReadsUsageRecords(t *testing.T) {
 	}
 }
 
+// TestMeterLineCarriesTheCacheRate pins the clause the bill gained: the hit
+// rate sits between the context figure and the cost, and a session that cached
+// nothing reads exactly as it did before the clause existed.
+func TestMeterLineCarriesTheCacheRate(t *testing.T) {
+	plain := []Record{
+		{Kind: "msg", Msg: &Message{Role: "user", Content: "hello"}},
+		{Kind: "usage", Usage: &Usage{PromptTokens: 12000, CompletionTokens: 200, Cost: 0.003}},
+	}
+	if got, want := MeterLine(plain, 32768), "12k ctx · $0.00300 · 36% of 32k"; got != want {
+		t.Fatalf("meter = %q, want %q", got, want)
+	}
+	if cached, prompt := SessionCached(plain); cached != 0 || prompt != 12000 {
+		t.Fatalf("SessionCached = %d %d, want 0 12000", cached, prompt)
+	}
+
+	// The nested shape is the one OpenRouter sends.
+	cached := []Record{
+		{Kind: "msg", Msg: &Message{Role: "user", Content: "hello"}},
+		{Kind: "usage", Usage: &Usage{PromptTokens: 12000, CompletionTokens: 200, Cost: 0.003,
+			PromptTokensDetails: &PromptTokenDetail{CachedTokens: 8520}}},
+	}
+	if got, want := MeterLine(cached, 32768), "12k ctx (71% cached) · $0.00300 · 36% of 32k"; got != want {
+		t.Fatalf("meter = %q, want %q", got, want)
+	}
+	if got, prompt := SessionCached(cached); got != 8520 || prompt != 12000 {
+		t.Fatalf("SessionCached = %d %d, want 8520 12000", got, prompt)
+	}
+
+	// The rate is the last call's, so an earlier call's shape never decides it.
+	mixed := []Record{
+		{Kind: "usage", Usage: &Usage{PromptTokens: 4000, Cost: 0.001, CachedTokens: 4000}},
+		{Kind: "usage", Usage: &Usage{PromptTokens: 12000, Cost: 0.002}},
+	}
+	if got, want := MeterLine(mixed, 32768), "12k ctx · $0.00300 · 36% of 32k"; got != want {
+		t.Fatalf("meter = %q, want %q", got, want)
+	}
+
+	// A cached count with no measured prompt is not a rate.
+	if pct, ok := cacheRate([]Record{{Kind: "usage", Usage: &Usage{CachedTokens: 400}}}); ok {
+		t.Fatalf("a rate without a prompt = %d%%, want none", pct)
+	}
+
+	// A cached count larger than the prompt it came from is the provider's bad
+	// arithmetic: the counts are untrusted wire values, so a rate over 100 is
+	// not a fact to print. The bill reads as it does with no cache at all.
+	impossible := []Record{
+		{Kind: "msg", Msg: &Message{Role: "user", Content: "hello"}},
+		{Kind: "usage", Usage: &Usage{PromptTokens: 1000, CompletionTokens: 5, Cost: 0.01, CachedTokens: 5000}},
+	}
+	if got, want := MeterLine(impossible, 1048576), "1.0k ctx · $0.01000 · 0% of 1M"; got != want {
+		t.Fatalf("meter = %q, want %q", got, want)
+	}
+	if pct, ok := cacheRate(impossible); ok {
+		t.Fatalf("a cached count over the prompt = %d%%, want none", pct)
+	}
+	// Exactly the whole prompt is measured, not impossible.
+	full := []Record{{Kind: "usage", Usage: &Usage{PromptTokens: 1000, CachedTokens: 1000}}}
+	if pct, ok := cacheRate(full); !ok || pct != 100 {
+		t.Fatalf("a fully cached prompt = %d%% ok=%v, want 100%%", pct, ok)
+	}
+}
+
 // toolRound is one assistant record that asked for a tool, which is the unit
 // the loop counts as a round.
 func toolRound(id string) Record {
@@ -251,7 +313,9 @@ func toolRound(id string) Record {
 }
 
 // twoTurnLog is a transcript with two turns: the older one cost a cent across
-// three tool rounds, and the open one has spent 0.00410 across seven.
+// three tool rounds, and the open one has spent 0.00410 across seven. The open
+// turn's call took 9600 of its 13440 prompt tokens from the cache, so the bill
+// reads a 71 percent hit rate beside the context figure.
 func twoTurnLog() []Record {
 	recs := []Record{
 		{Kind: "msg", Msg: &Message{Role: "user", Content: "first"}},
@@ -268,7 +332,7 @@ func twoTurnLog() []Record {
 	// neither is a round.
 	recs = append(recs,
 		Record{Kind: "msg", Msg: &Message{Role: "assistant", Content: "the answer"}},
-		Record{Kind: "usage", Usage: &Usage{PromptTokens: 13440, CompletionTokens: 200, Cost: 0.00410}},
+		Record{Kind: "usage", Usage: &Usage{PromptTokens: 13440, CompletionTokens: 200, Cost: 0.00410, CachedTokens: 9600}},
 	)
 	return recs
 }
@@ -279,7 +343,7 @@ func twoTurnLog() []Record {
 func TestTurnMeterReadsTheOpenTurn(t *testing.T) {
 	recs := twoTurnLog()
 
-	full := "13k ctx · $0.01789 · turn $0.00410 · r7 · 41% of 32k"
+	full := "13k ctx (71% cached) · $0.01789 · turn $0.00410 · r7 · 41% of 32k"
 	got := TurnMeter(recs, 32768, 80)
 	if got != full {
 		t.Fatalf("meter = %q, want %q", got, full)
@@ -288,19 +352,20 @@ func TestTurnMeterReadsTheOpenTurn(t *testing.T) {
 		t.Fatalf("meter = %q, want only the open turn's cost", got)
 	}
 
-	// The row folds, it does not grow: 40 columns drops the turn segment before
+	// The row folds, it does not grow: 55 columns drops the turn segment before
 	// the cost or the share, and one column short of the full row drops the
-	// round count before the turn cost.
-	narrow := TurnMeter(recs, 32768, 40)
+	// round count before the turn cost. The cache rate rides the head, so it
+	// goes with the head only, never on its own.
+	narrow := TurnMeter(recs, 32768, 55)
 	if want := MeterLine(recs, 32768); narrow != want {
-		t.Fatalf("meter at 40 = %q, want the plain bill %q", narrow, want)
+		t.Fatalf("meter at 55 = %q, want the plain bill %q", narrow, want)
 	}
 	short := len(full) - len(" · r7")
 	noRounds := TurnMeter(recs, 32768, short)
-	if want := "13k ctx · $0.01789 · turn $0.00410 · 41% of 32k"; noRounds != want {
+	if want := "13k ctx (71% cached) · $0.01789 · turn $0.00410 · 41% of 32k"; noRounds != want {
 		t.Fatalf("meter at %d = %q, want %q", short, noRounds, want)
 	}
-	for _, w := range []int{40, 80} {
+	for _, w := range []int{55, 80} {
 		if row := TurnMeter(recs, 32768, w); len(row) > w {
 			t.Fatalf("meter at %d is %d cells: %q", w, len(row), row)
 		}

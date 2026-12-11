@@ -160,16 +160,19 @@ func TestHeaderCarriesTheIdentityAndTheBill(t *testing.T) {
 	if !strings.Contains(header, "12k ctx") {
 		t.Errorf("header is %q, want the bill", header)
 	}
+	// The bill is the header's alone: the footer says nothing about it. An idle
+	// frame teaches the two prefixes there instead.
 	footer := view[l.footer]
-	if got := strings.TrimSpace(footer); got != "" {
-		t.Errorf("footer = %q, want plain ground while nothing is said", got)
+	if strings.Contains(footer, "ctx") || strings.Contains(footer, "$") {
+		t.Errorf("footer = %q, want no bill", footer)
 	}
 }
 
-// TestFooterIsGroundWhileIdle pins the quiet frame: with no notice, no scroll
-// and no picker, the footer paints nothing but ground. The row keeps its place,
-// so the frame does not jump the first time the footer has a word.
-func TestFooterIsGroundWhileIdle(t *testing.T) {
+// TestFooterTeachesThePrefixesWhileIdle pins the quiet frame: an empty prompt
+// with no notice, no scroll and no picker names the two prefixes the field
+// understands. The row keeps its place, so the frame does not jump the first
+// time the footer has a word.
+func TestFooterTeachesThePrefixesWhileIdle(t *testing.T) {
 	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 100, 30)
 	m.window = 1048576
 	l := m.layoutOf()
@@ -177,11 +180,121 @@ func TestFooterIsGroundWhileIdle(t *testing.T) {
 		t.Fatal("the layout dropped the footer")
 	}
 	row := strings.Split(m.view(), "\n")[l.footer]
-	if got := strings.TrimSpace(row); got != "" {
-		t.Fatalf("the idle footer paints %q, want ground alone", got)
+	for _, want := range []string{"/", "commands", "!", "shell"} {
+		if !strings.Contains(row, want) {
+			t.Fatalf("the idle footer paints %q, missing %q", row, want)
+		}
 	}
 	if got := cells.Cells(row); got != m.cols {
 		t.Fatalf("the idle footer is %d cells, want the pane's %d", got, m.cols)
+	}
+	// The hint leads the content: past the margin, the first cell is the cap's
+	// own padding, so the row's ink starts at the left edge and the ground
+	// after it is the pane's.
+	if got := strings.TrimRight(row[l.margin:], " "); !strings.HasPrefix(got, " / ") {
+		t.Fatalf("the hint does not lead the content: %q", row)
+	}
+}
+
+// TestFooterIsGroundWithATypedPrompt pins the other half: the hint is only for
+// the empty state, so a line in the field leaves the footer ground.
+func TestFooterIsGroundWithATypedPrompt(t *testing.T) {
+	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 100, 30)
+	m.window = 1048576
+	typeLine(m, "hello")
+	l := m.layoutOf()
+	row := strings.Split(m.view(), "\n")[l.footer]
+	if got := strings.TrimSpace(row); got != "" {
+		t.Fatalf("a typed prompt paints the footer %q, want ground alone", got)
+	}
+	if got := cells.Cells(row); got != m.cols {
+		t.Fatalf("the footer is %d cells, want the pane's %d", got, m.cols)
+	}
+}
+
+// TestFooterHintYieldsToEveryOtherVoice pins the four conditions: a notice, a
+// scroll label, a busy mark and an open picker each take the row back.
+func TestFooterHintYieldsToEveryOtherVoice(t *testing.T) {
+	footer := func(m *model) string {
+		l := m.layoutOf()
+		return strings.Split(m.view(), "\n")[l.footer]
+	}
+	// A notice.
+	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 100, 30)
+	m.window = 1048576
+	m.notice = "saved"
+	if row := footer(m); strings.Contains(row, "commands") {
+		t.Fatalf("a notice keeps the hint: %q", row)
+	}
+	// Busy.
+	m = modelFor(t, billedLog(t, 12000, 10, 0.42), 100, 30)
+	m.window = 1048576
+	m.busy = true
+	if row := footer(m); strings.Contains(row, "commands") {
+		t.Fatalf("a busy frame keeps the hint: %q", row)
+	}
+	// The picker's own bar.
+	m = modelFor(t, billedLog(t, 12000, 10, 0.42), 100, 30)
+	m.window = 1048576
+	m.resumeOpen = true
+	row := footer(m)
+	if strings.Contains(row, "commands") {
+		t.Fatalf("the picker keeps the idle hint: %q", row)
+	}
+	if !strings.Contains(row, "enter") {
+		t.Fatalf("the picker's own hints are gone: %q", row)
+	}
+}
+
+// TestFooterHintWaitsUnderAPanel proves the hint is taught only where the field
+// is the frame's only surface. A panel owns the body and the keys: `/` dismisses
+// it and opens no picker, so the hint would teach a key the frame does not
+// honour. This is the review's finding 2, first repro.
+func TestFooterHintWaitsUnderAPanel(t *testing.T) {
+	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 100, 30)
+	m.window = 1048576
+	m.panel = []string{"timeline row"}
+	l := m.layoutOf()
+	if row := strings.Split(m.view(), "\n")[l.footer]; strings.Contains(row, "commands") {
+		t.Fatalf("a panel keeps the idle hint: %q", row)
+	}
+}
+
+// TestFooterHintWaitsUnderAList pins the lists: an empty field with the model
+// list open is not the operator's prompt, so the hint would teach prefixes the
+// list is not reading. The list owns the keys there.
+func TestFooterHintWaitsUnderAList(t *testing.T) {
+	m, _ := modelPicker(t)
+	openModelList(t, m)
+	l := m.layoutOf()
+	if m.promptIdle() {
+		t.Fatalf("the model list leaves the prompt idle")
+	}
+	if row := strings.Split(m.view(), "\n")[l.footer]; strings.Contains(row, "commands") {
+		t.Fatalf("a list keeps the idle hint: %q", row)
+	}
+
+	// The session list too: it owns its own hint row, so the idle hint must not
+	// share it.
+	s, _ := modelPicker(t)
+	s.resumeOpen = true
+	if s.promptIdle() {
+		t.Fatalf("the session list leaves the prompt idle")
+	}
+}
+
+// TestFooterHintWaitsWhileScrolled pins the scroll branch the review found
+// unpinned: an offset suppresses the hint as it suppresses ground.
+func TestFooterHintWaitsWhileScrolled(t *testing.T) {
+	m := wheelModel(t)
+	m.mouse(tui.Mouse{Wheel: 1})
+	l := m.layoutOf()
+	row := strings.Split(m.view(), "\n")[l.footer]
+	if strings.Contains(row, "commands") {
+		t.Fatalf("a scrolled footer keeps the idle hint: %q", row)
+	}
+	if !strings.Contains(row, "↑") {
+		t.Fatalf("the scrolled footer names no position: %q", row)
 	}
 }
 

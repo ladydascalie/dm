@@ -11,6 +11,7 @@ import (
 	"dm/internal/cells"
 	"dm/internal/segment"
 	"dm/internal/tui"
+	"dm/internal/vt"
 )
 
 // pickRows types the slash and settles the selection the way the next key
@@ -785,5 +786,175 @@ func TestPickerNoMatchRowKeepsTheBlock(t *testing.T) {
 	}
 	if got, want := strings.TrimRight(contentOf(m, body[top-1]), " "), transcriptTail(t, m); got != want {
 		t.Errorf("the row above the block is %q, want the transcript's tail %q", got, want)
+	}
+}
+
+// TestPickerSlashPaintsTheAccent pins the picker's own mark in the field: with
+// the picker open and the caret on the slash, the slash is the caret cell, so it
+// reads through the reverse video in the accent rather than the line's ink.
+func TestPickerSlashPaintsTheAccent(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 60, 16
+	for _, r := range "/he" {
+		m.key(tui.Key{Name: string(r)})
+	}
+	if !m.pickerOpen() {
+		t.Fatal("the slash did not open the picker")
+	}
+	// Three lefts put the caret back on the slash.
+	for range 3 {
+		m.key(tui.Key{Name: "left"})
+	}
+	if m.caret != 0 {
+		t.Fatalf("the caret is at %d, want 0", m.caret)
+	}
+
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+	slash := grid.Cell(l.margin+2, l.prompt)
+	if slash.Content != "/" {
+		t.Fatalf("the caret cell holds %q, want the slash", slash.Content)
+	}
+	if slash.Style.Attrs&vt.Reverse == 0 {
+		t.Errorf("the slash lost the caret's reverse video")
+	}
+	if !sameRGB(slash.Style.Fg, th.Palette.BarAccent) {
+		t.Fatalf("the slash paints %v, want the accent %v", slash.Style.Fg, th.Palette.BarAccent)
+	}
+
+	// The query after it keeps the line's ink.
+	query := grid.Cell(l.margin+3, l.prompt)
+	if !sameRGB(query.Style.Fg, th.Palette.RailText) {
+		t.Errorf("the query paints %v, want the line's ink", query.Style.Fg)
+	}
+	if query.Style.Attrs&vt.Reverse != 0 {
+		t.Errorf("the query borrowed the caret's reverse video")
+	}
+}
+
+// TestPickerSlashOnAWrappedRow pins the accent on a row that is not the line's
+// first: a wrapped query's second row opens on ordinary text, so it takes the
+// line's ink. Only the row that really opens on the slash wears the accent.
+func TestPickerSlashOnAWrappedRow(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 24, 16
+	for _, r := range "/abcdefghijklmnopqrstuvwxyz" {
+		m.key(tui.Key{Name: string(r)})
+	}
+	if !m.pickerOpen() {
+		t.Fatal("the query did not open the picker")
+	}
+	l := m.layoutOf()
+	if l.promptRows < 2 {
+		t.Fatalf("the block is %d rows, want the line wrapped", l.promptRows)
+	}
+	grid := testutilGrid(t, m)
+
+	// Row 0 opens on the slash and wears the accent.
+	head := grid.Cell(l.margin+2, l.prompt)
+	if head.Content != "/" {
+		t.Fatalf("row 0 opens on %q, want the slash", head.Content)
+	}
+	if !sameRGB(head.Style.Fg, th.Palette.BarAccent) {
+		t.Errorf("row 0's slash paints %v, want the accent", head.Style.Fg)
+	}
+	// Row 1 opens mid-line, so it is the line's ink.
+	next := grid.Cell(l.margin+2, l.prompt+1)
+	if next.Content == "/" {
+		t.Fatalf("row 1 opens on the slash, want the wrapped text")
+	}
+	if !sameRGB(next.Style.Fg, th.Palette.RailText) {
+		t.Errorf("row 1 paints %v, want the line's ink", next.Style.Fg)
+	}
+}
+
+// TestPickerAccentNeedsTheLinesOwnSlash pins the guard: a wrapped row that
+// happens to break just before a "/" begins with one, but it is not the line's
+// opening slash and must not wear the accent.
+func TestPickerAccentNeedsTheLinesOwnSlash(t *testing.T) {
+	const line = "/abcdefghijklmnopqrs/tuvwxyz"
+	m := newModel("main")
+	m.cols, m.rows = 24, 16
+	m.setInput(line, len([]rune(line)))
+	if !m.pickerOpen() {
+		t.Fatal("the line did not open the picker")
+	}
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+
+	// Row 1 starts with the query's own "/" at index 20, not the line's.
+	second := grid.Cell(l.margin+2, l.prompt+1)
+	if second.Content != "/" {
+		t.Fatalf("row 1 opens on %q, want the wrapped slash", second.Content)
+	}
+	if sameRGB(second.Style.Fg, th.Palette.BarAccent) {
+		t.Fatalf("an inner slash borrowed the accent, want the line's ink")
+	}
+	// Row 0's slash is the line's own and keeps the accent.
+	first := grid.Cell(l.margin+2, l.prompt)
+	if !sameRGB(first.Style.Fg, th.Palette.BarAccent) {
+		t.Errorf("the opening slash paints %v, want the accent", first.Style.Fg)
+	}
+}
+
+// TestSlashAccentBelongsToTheCommandPicker pins the review's finding 1: the
+// accent marks the command picker, and a list's filter may begin with a slash
+// too. The model list owns the keys there, so the slash is the filter's text and
+// takes the line's ink. v7 paints the accent only on the command picker's line.
+func TestSlashAccentBelongsToTheCommandPicker(t *testing.T) {
+	m, _ := modelPicker(t)
+	openModelList(t, m)
+	typeLine(m, "/")
+	if !m.modelOpen {
+		t.Fatal("the slash closed the model list")
+	}
+	if !m.pickerOpen() {
+		t.Fatal("the slash line does not satisfy pickerOpen")
+	}
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+	slash := grid.Cell(l.margin+2, l.prompt)
+	if slash.Content != "/" {
+		t.Fatalf("the field holds %q, want the slash", slash.Content)
+	}
+	if sameRGB(slash.Style.Fg, th.Palette.BarAccent) {
+		t.Fatalf("a list's filter slash borrowed the command picker's accent")
+	}
+	if !sameRGB(slash.Style.Fg, th.Palette.RailText) {
+		t.Errorf("the filter slash paints %v, want the line's ink", slash.Style.Fg)
+	}
+}
+
+// TestPromptPaintsOneInkWithoutThePicker pins the other half: a closed picker
+// leaves the field in one ink, including a caret that sits on the slash. v7
+// paints the slash in the accent whenever the picker stands, so the accent is
+// the picker's mark and not the caret's.
+func TestPromptPaintsOneInkWithoutThePicker(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 60, 16
+	for _, r := range "/he" {
+		m.key(tui.Key{Name: string(r)})
+	}
+	l := m.layoutOf()
+
+	// With the picker open the slash is the accent wherever the caret sits.
+	grid := testutilGrid(t, m)
+	if got := grid.Cell(l.margin+2, l.prompt); !sameRGB(got.Style.Fg, th.Palette.BarAccent) {
+		t.Fatalf("with the picker open the slash paints %v, want the accent", got.Style.Fg)
+	}
+
+	// A slash with a space is an argument line, so the picker is closed and the
+	// whole field, slash included, is the line's ink.
+	m.setInput("/he x", 0)
+	if m.pickerOpen() {
+		t.Fatal("a line with a space is still a picker")
+	}
+	grid = testutilGrid(t, m)
+	got := grid.Cell(l.margin+2, l.prompt)
+	if !sameRGB(got.Style.Fg, th.Palette.RailText) {
+		t.Fatalf("a closed picker paints the slash %v, want the line's ink", got.Style.Fg)
+	}
+	if got.Style.Attrs&vt.Reverse == 0 {
+		t.Errorf("the caret lost its reverse video on a closed picker")
 	}
 }

@@ -56,10 +56,34 @@ type FunctionCall struct {
 
 // Usage is what the provider measured for one call.
 type Usage struct {
-	PromptTokens     int     `json:"prompt_tokens"`
-	CompletionTokens int     `json:"completion_tokens"`
-	TotalTokens      int     `json:"total_tokens"`
-	Cost             float64 `json:"cost"`
+	PromptTokens        int                `json:"prompt_tokens"`
+	CompletionTokens    int                `json:"completion_tokens"`
+	TotalTokens         int                `json:"total_tokens"`
+	Cost                float64            `json:"cost"`
+	CachedTokens        int                `json:"cached_tokens,omitempty"`
+	PromptTokensDetails *PromptTokenDetail `json:"prompt_tokens_details,omitempty"`
+}
+
+// PromptTokenDetail is the part of a prompt the provider served from its cache.
+// OpenRouter sends the count here, and a flattened cached_tokens beside it, so
+// a caller reads CachedOf and does not care which shape arrived.
+type PromptTokenDetail struct {
+	CachedTokens int `json:"cached_tokens"`
+}
+
+// CachedOf is how many prompt tokens came from the cache, whichever wire shape
+// carried the number. A provider that reports neither says zero.
+func (u *Usage) CachedOf() int {
+	if u == nil {
+		return 0
+	}
+	if u.CachedTokens > 0 {
+		return u.CachedTokens
+	}
+	if u.PromptTokensDetails != nil {
+		return u.PromptTokensDetails.CachedTokens
+	}
+	return 0
 }
 
 // ToolDecl is one tool as the provider reads it.
