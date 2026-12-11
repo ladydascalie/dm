@@ -1349,20 +1349,78 @@ func (m *model) meter() string {
 	return m.bill
 }
 
+// ruleLead is the rule glyphs before the busy caption: enough that the row
+// reads as a rule that has started, short enough to leave the caption its
+// label. It gives way first when the pane is narrow.
+const ruleLead = 6
+
 // ruleRow is the horizontal rule above the prompt. It is the dim grey for a
 // message to the model, because the rule is chrome. It is the warn amber for a
 // command, because the mode is the widest mark the frame has and the bar that
 // separates the input from the content should say so too.
+//
+// While a turn runs the row sets the spinner and its label into the rule. The
+// spinner belongs on the row the frame always paints, so the busy mark is
+// steady there instead of arriving and leaving with a status line. An idle rule
+// is one unbroken run of glyphs, as it has always been.
 func (m *model) ruleRow(l layout) []segment.Seg {
 	fg := th.Palette.RailDim
 	if isLocalLine(m.prompt) {
 		fg = warnInk()
 	}
-	return m.row(l, []segment.Seg{{
-		Text: strings.Repeat(th.Glyphs.BorderHorizontal, l.width),
-		FG:   fg,
-		BG:   th.Palette.RailBG,
-	}})
+	rule := func(n int) string {
+		return strings.Repeat(th.Glyphs.BorderHorizontal, max(n, 0))
+	}
+	caption, head := m.ruleCaption(l.width)
+	if caption == "" {
+		return m.row(l, []segment.Seg{{Text: rule(l.width), FG: fg, BG: th.Palette.RailBG}})
+	}
+	return m.row(l, []segment.Seg{
+		{Text: rule(head), FG: fg, BG: th.Palette.RailBG},
+		{Text: caption, FG: th.States["working"].Colour, BG: th.Palette.RailBG},
+		{Text: rule(l.width - head - cells.Cells(caption)), FG: fg, BG: th.Palette.RailBG},
+	})
+}
+
+// ruleCaption is the busy mark as the rule paints it, and the rule glyphs that
+// lead it. The mark is a space, the spinner frame, the label, then a space. It
+// is empty when no turn is running, and empty when the row cannot hold the
+// spinner with one glyph of rule on either side, because a rule that reads as
+// no rule at all is worse than no busy mark.
+//
+// The lead is ruleLead while the row has room, and shrinks before the label
+// does. A label wider than what is left is clipped, then dropped whole, so the
+// row never paints past the pane and never loses the rule it is.
+func (m *model) ruleCaption(width int) (caption string, head int) {
+	if !m.busy {
+		return "", 0
+	}
+	label := m.label
+	if label == "" {
+		label = "thinking"
+	}
+	bare := " " + spinnerFrames[m.spin%len(spinnerFrames)] + " "
+	// The two spaces around the spinner's row, and the one after it. Two more
+	// cells are the rule's own, one each side.
+	if cells.Cells(bare)+3 > width {
+		return "", 0
+	}
+	// fit clips the label to what the row holds once the lead, the trailing
+	// space and the cells of rule are paid for. A clipped label may end on the
+	// space the cut landed in, so the cut is trimmed.
+	fit := func(room int) string {
+		return strings.TrimRight(cells.Clip(label, room), " ")
+	}
+	room := width - ruleLead - cells.Cells(bare) - 2
+	if room >= 1 {
+		return bare + fit(room) + " ", ruleLead
+	}
+	// No room for a lead: keep one glyph each side and clip the label to fit.
+	room = width - cells.Cells(bare) - 3
+	if room < 1 {
+		return bare, min(ruleLead, width-cells.Cells(bare)-1)
+	}
+	return bare + fit(room) + " ", 1
 }
 
 // promptMaxRows caps the prompt block. A line with more rows than this keeps
@@ -1644,8 +1702,11 @@ func (m *model) stripRow(l layout) []segment.Seg {
 	return m.row(l, segs)
 }
 
-// footerRow is the status pinned right: a notice, the busy spinner, or the
-// bill. No key hint is here: /keybindings lists the keys on demand.
+// footerRow is the row that speaks only when it has something to say: a notice,
+// the scroll position, or the picker's keys. The bill lives on the header and
+// the busy mark lives in the rule, so an idle frame paints plain ground here and
+// the chrome stays off the operator's eye. The layout keeps the row either way,
+// so nothing jumps when the footer has a word to add.
 func (m *model) footerRow(l layout) []segment.Seg {
 	// Only the picker wears a bar: its keys are the only ones live behind it,
 	// and it has no command line to reach /keybindings from.
@@ -1656,6 +1717,9 @@ func (m *model) footerRow(l layout) []segment.Seg {
 			{Keys: []string{"ctrl+d"}, Label: "delete"},
 			{Keys: []string{"esc"}, Label: "quit"},
 		}
+	}
+	if len(hints) == 0 && m.notice == "" && m.scrollLabel() == "" {
+		return m.row(l, m.ground(l.width))
 	}
 	bar := hintbar.Bar{
 		Hints: hints,
@@ -1672,29 +1736,18 @@ func (m *model) footerRow(l layout) []segment.Seg {
 	return m.row(l, segs)
 }
 
-// statusSegs is the footer's right side: what the last action said, the turn in
-// flight, or the measured bill, then the scroll position while the operator is
-// away from the tail.
+// statusSegs is the footer's right side: what the last action said, then the
+// scroll position while the operator is away from the tail. Neither the bill
+// nor the busy mark is here any more: the bill is the header's, and the spinner
+// is painted into the rule above the prompt.
 func (m *model) statusSegs() []segment.Seg {
 	var segs []segment.Seg
-	switch {
-	case m.notice != "":
+	if m.notice != "" {
 		fg := th.Palette.RailDim
 		if m.noticeErr {
 			fg = th.States["error"].Colour
 		}
 		segs = []segment.Seg{{Text: sanitize(m.notice, 0), FG: fg, BG: th.Palette.RailBG}}
-	case m.busy:
-		label := m.label
-		if label == "" {
-			label = "thinking"
-		}
-		text := spinnerFrames[m.spin%len(spinnerFrames)] + " " + label
-		segs = []segment.Seg{{Text: text, FG: th.States["working"].Colour, BG: th.Palette.RailBG}}
-	default:
-		if meter := m.meter(); meter != "" {
-			segs = []segment.Seg{{Text: meter, FG: m.meterFG(), BG: th.Palette.RailBG}}
-		}
 	}
 	if label := m.scrollLabel(); label != "" {
 		if len(segs) > 0 {

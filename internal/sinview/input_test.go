@@ -89,15 +89,15 @@ func TestWheelScrollsThreeRowsAndClamps(t *testing.T) {
 }
 
 // TestFooterReportsTheScrollPosition pins the ownership the operator needs: the
-// footer says how far up the transcript they are, and says nothing at the tail.
+// footer says how far up the transcript they are, and is ground at the tail.
 func TestFooterReportsTheScrollPosition(t *testing.T) {
 	m := wheelModel(t)
 	footer := func() string {
 		l := m.layoutOf()
 		return strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")[l.footer]
 	}
-	if got := footer(); strings.Contains(got, "↑") {
-		t.Fatalf("the tail paints a scroll position: %q", got)
+	if got := footer(); strings.TrimSpace(got) != "" {
+		t.Fatalf("the tail paints a footer: %q, want ground", got)
 	}
 
 	m.mouse(tui.Mouse{Wheel: 1})
@@ -122,8 +122,8 @@ func TestFooterReportsTheScrollPosition(t *testing.T) {
 	}
 
 	m.key(tui.Key{Name: "end"})
-	if got := footer(); strings.Contains(got, "↑") {
-		t.Fatalf("end left the position on the footer: %q", got)
+	if got := footer(); strings.TrimSpace(got) != "" {
+		t.Fatalf("end left the footer speaking: %q, want ground", got)
 	}
 }
 

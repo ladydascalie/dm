@@ -1088,11 +1088,12 @@ func TestLoopPaintsResizesAndQuits(t *testing.T) {
 	}
 }
 
-// TestFooterColoursTheBillByWindowShare pins the warning: the bill stays dim
+// TestHeaderColoursTheBillByWindowShare pins the warning: the bill stays dim
 // with room, turns amber at 70 percent of the window and red at 90. A session
 // that cannot measure its prompt keeps the dim colour, because a warning with
-// no number behind it is noise.
-func TestFooterColoursTheBillByWindowShare(t *testing.T) {
+// no number behind it is noise. The bill is the header's, so the bands are read
+// off the painted header row.
+func TestHeaderColoursTheBillByWindowShare(t *testing.T) {
 	tests := []struct {
 		name   string
 		prompt int
@@ -1118,13 +1119,31 @@ func TestFooterColoursTheBillByWindowShare(t *testing.T) {
 		)
 		m := modelFor(t, log, 100, 30)
 		m.window = tc.window
-		m.meter()
-		segs := m.statusSegs()
-		if len(segs) == 0 || segs[0].FG != tc.want {
-			t.Fatalf("%s: the footer's bill is %v, want %v", tc.name, segs, tc.want)
+		m.workspace = "/home/b/Code/Personal/dm"
+		// The bill is read first: measuring it is what fills the share meterFG
+		// colours. A header paint does the same, in the same order.
+		bill := m.meter()
+		if bill == "" {
+			t.Fatalf("%s: the fixture measures no bill", tc.name)
 		}
 		if got := m.meterFG(); got != tc.want {
-			t.Fatalf("%s: the bill is %v, want %v", tc.name, got, tc.want)
+			t.Fatalf("%s: the meter's colour is %v, want %v", tc.name, got, tc.want)
+		}
+		// The warning rides on the header now, so the band has to reach the
+		// painted row and not only the helper.
+		segs := m.headerRow(m.layoutOf())
+		found := false
+		for _, seg := range segs {
+			if seg.Text != bill {
+				continue
+			}
+			found = true
+			if seg.FG != tc.want {
+				t.Fatalf("%s: the header's bill is %v, want %v", tc.name, seg.FG, tc.want)
+			}
+		}
+		if !found {
+			t.Fatalf("%s: the header paints no bill: %v", tc.name, segs)
 		}
 	}
 }
