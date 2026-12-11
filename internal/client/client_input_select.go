@@ -126,7 +126,7 @@ func (t *tui) finishPress(x, y int, ev mouseEvent) {
 		keys = append(keys, paneMouseIn(t.paneRect(p), e)...)
 	}
 	if len(keys) > 0 {
-		_ = t.conn.Send(wire.Msg{Type: "keys", Keys: keys})
+		_ = t.conn.Send(wire.Msg{Type: "keys", Target: pr.pane, Keys: keys})
 	}
 }
 

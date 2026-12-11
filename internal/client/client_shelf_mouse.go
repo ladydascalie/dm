@@ -130,7 +130,7 @@ func (t *tui) shelfPressOutside(ev mouseEvent, x, y int, motion, wheel bool) boo
 // scrollback view to turn otherwise.
 func (t *tui) wheelShelf(ev mouseEvent) {
 	if p := t.paneByID(t.shelf.active); p != nil && p.Mouse && t.conn != nil {
-		_ = t.conn.Send(wire.Msg{Type: "keys", Keys: paneMouseIn(t.shelfBody(), ev)})
+		_ = t.conn.Send(wire.Msg{Type: "keys", Target: t.shelf.active, Keys: paneMouseIn(t.shelfBody(), ev)})
 	}
 }
 
@@ -192,7 +192,7 @@ func (t *tui) shelfScreenPress(ev mouseEvent, x, y int, motion, wheel bool) {
 		return
 	}
 	if p.Mouse && t.conn != nil {
-		_ = t.conn.Send(wire.Msg{Type: "keys", Keys: paneMouseIn(body, ev)})
+		_ = t.conn.Send(wire.Msg{Type: "keys", Target: p.ID, Keys: paneMouseIn(body, ev)})
 	}
 }
 

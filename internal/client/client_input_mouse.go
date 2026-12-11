@@ -349,7 +349,7 @@ func (t *tui) paneLeftPress(p *wire.PaneInfo, ev mouseEvent, x, y int) {
 	}
 	// A press on the frame is not a selection: the app gets it as before.
 	if p.Mouse && t.conn != nil {
-		_ = t.conn.Send(wire.Msg{Type: "keys", Keys: paneMouseIn(p.Rect, ev)})
+		_ = t.conn.Send(wire.Msg{Type: "keys", Target: p.ID, Keys: paneMouseIn(p.Rect, ev)})
 	}
 }
 
@@ -365,7 +365,7 @@ func (t *tui) paneRest(p *wire.PaneInfo, ev mouseEvent) {
 		// The pane daemon owns the mode; the client's VT may have missed the
 		// enable sequence if it scrolled out of the replay ring.
 		if t.conn != nil {
-			_ = t.conn.Send(wire.Msg{Type: "keys", Keys: paneMouseIn(p.Rect, ev)})
+			_ = t.conn.Send(wire.Msg{Type: "keys", Target: p.ID, Keys: paneMouseIn(p.Rect, ev)})
 		}
 		return
 	}
