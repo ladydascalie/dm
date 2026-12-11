@@ -1199,12 +1199,8 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	inner := max(width-blockOverhead, 1)
 	out := [][]segment.Seg{m.blockTitle(width, c, edge)}
 	summaryText := toolSummary(c.args)
-	summaryCap := toolSummaryLines
-	if strings.Contains(summaryText, "\n") {
-		summaryCap = toolScriptLines
-	}
 	summary := blockInks{body: th.Palette.RailDim, edge: edge}
-	for _, line := range summaryBody(summaryText, inner, summaryCap) {
+	for _, line := range summaryBody(summaryText, inner, m.toolSummaryRows(summaryText)) {
 		out = append(out, m.blockDimLine(width, line, summary))
 	}
 	var body []string
@@ -1375,6 +1371,21 @@ func (m *model) clock() time.Time {
 		return time.Now()
 	}
 	return m.now
+}
+
+// toolSummaryRows is how much of a tool's summary the block shows: everything
+// when the operator expands it, the script cap for a command written as a
+// script, and the three rows a one line command is worth otherwise. ctrl+o lifts
+// this cap as it lifts the body's, so a script that runs past the cap is behind
+// the same key and not cut off with no way to read it.
+func (m *model) toolSummaryRows(summary string) int {
+	if m.expandTools {
+		return 1 << 20
+	}
+	if strings.Contains(summary, "\n") {
+		return toolScriptLines
+	}
+	return toolSummaryLines
 }
 
 // toolLines is how much of a tool result the block shows: the cap by default,

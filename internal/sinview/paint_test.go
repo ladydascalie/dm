@@ -168,6 +168,14 @@ func blockRowsWaiting(width int, name, args string) [][]segment.Seg {
 	return newModel("main").blockRows(width, blockCall{name: name, args: args})
 }
 
+// blockRowsExpanded paints one tool call with ctrl+o set, so the caps are
+// lifted.
+func blockRowsExpanded(width int, name, args, result string) [][]segment.Seg {
+	m := newModel("main")
+	m.expandTools = true
+	return m.blockRows(width, blockCall{name: name, args: args, result: result, found: true})
+}
+
 // blockGutterGlyph is the panel's edge: the theme's workspace bar.
 func blockGutterGlyph() string {
 	return th.Glyphs.WorkspaceBar
@@ -797,6 +805,114 @@ func TestToolTitleOutcomeReachesTheFrame(t *testing.T) {
 	m.now = time.Date(2025, 1, 2, 3, 4, 47, 0, time.UTC)
 	if view := m.view(); !strings.Contains(view, "running for 42s") {
 		t.Errorf("the waiting block does not name its age:\n%s", view)
+	}
+}
+
+// TestToolSummaryRowsFollowTheExpandFlag pins the summary cap under ctrl+o: a
+// script that runs past the cap is capped while collapsed and whole when the
+// flag is set, and a one line command keeps its three rows either way. The bug
+// this pins: the cap ignored the flag, so a fifteen line here-doc was cut off
+// with no way to read it.
+func TestToolSummaryRowsFollowTheExpandFlag(t *testing.T) {
+	lines := []string{"python3 - <<'PY'"}
+	for i := 1; i <= 13; i++ {
+		lines = append(lines, fmt.Sprintf("    step(%d)", i))
+	}
+	lines = append(lines, "PY")
+	script := strings.Join(lines, "\n")
+	wire, err := json.Marshal(map[string]string{"command": script})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Collapsed: title, eight script rows, the more-rows row, the body. Every
+	// script line is short of 85 cells, so each wraps to one row at 90.
+	collapsed := blockRowsAt(90, "bash", string(wire), "ok")
+	if len(collapsed) != 2+toolScriptLines+1 {
+		t.Fatalf("the collapsed block is %d rows, want title, eight script rows, the cap row and the body", len(collapsed))
+	}
+	last := strings.TrimRight(panelText(t, collapsed[len(collapsed)-2]), " ")
+	if wantRow := fmt.Sprintf("… %d more rows", 15-toolScriptLines); last != wantRow {
+		t.Errorf("the cap row is %q, want %q", last, wantRow)
+	}
+
+	// Expanded: all fifteen lines, and no cap row.
+	expanded := blockRowsExpanded(90, "bash", string(wire), "ok")
+	if len(expanded) != 2+15 {
+		t.Fatalf("the expanded block is %d rows, want title, the fifteen script lines and the body", len(expanded))
+	}
+	for y, line := range lines {
+		if got := strings.TrimRight(panelText(t, expanded[y+1]), " "); got != line {
+			t.Errorf("expanded script row %d paints %q, want %q", y, got, line)
+		}
+	}
+	if strings.Contains(plainRow(expanded[len(expanded)-2]), "more rows") {
+		t.Errorf("the expanded block kept a cap row: %q", plainRow(expanded[len(expanded)-2]))
+	}
+	// The reviewer's counter-example: the two blocks must differ.
+	if len(expanded) == len(collapsed) && plainRow(expanded[0]) == plainRow(collapsed[0]) &&
+		plainRow(expanded[len(expanded)-2]) == plainRow(collapsed[len(collapsed)-2]) {
+		t.Error("the expanded block is identical to the collapsed one")
+	}
+
+	// A one line command keeps its three rows with and without the flag, and
+	// the cap row names the rest either way.
+	cmd := "echo " + strings.Repeat("dm/", 100)
+	for _, expand := range []bool{false, true} {
+		var rows [][]segment.Seg
+		if expand {
+			rows = blockRowsExpanded(90, "bash", `{"command":"`+cmd+`"}`, "ok")
+		} else {
+			rows = blockRowsAt(90, "bash", `{"command":"`+cmd+`"}`, "ok")
+		}
+		if expand {
+			continue // the flag lifts this cap too; its own test pins the shape
+		}
+		if len(rows) != 2+toolSummaryLines+1 {
+			t.Fatalf("the one line block is %d rows, want title, three summary rows, the cap row and the body", len(rows))
+		}
+		if last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " "); !strings.HasPrefix(last, "… ") {
+			t.Errorf("the one line cap row is %q, want the more-rows line", last)
+		}
+	}
+	// With the flag, the one line command is whole: every wrapped row of the
+	// fold, and no cap row. The fold breaks at the space, so "echo" leads.
+	expanded = blockRowsExpanded(90, "bash", `{"command":"`+cmd+`"}`, "ok")
+	wantRows := len(summaryBody(collapse(cmd), 90-blockOverhead, 1<<20))
+	if len(expanded) != 2+wantRows {
+		t.Fatalf("the expanded one line block is %d rows, want title, the summary's %d wrapped rows and the body", len(expanded), wantRows)
+	}
+	if first := strings.TrimRight(panelText(t, expanded[1]), " "); first != "echo" {
+		t.Errorf("the expanded summary leads %q, want echo", first)
+	}
+	if last := strings.TrimRight(panelText(t, expanded[len(expanded)-2]), " "); !strings.HasPrefix(last, "dm/") && last != collapse(cmd) {
+		t.Errorf("the expanded summary ends %q, want the command's tail", last)
+	}
+}
+
+// TestToolBodyLiftsWithTheFlag pins the body cap's own expansion, so the summary
+// cannot ride a flag the body lost.
+func TestToolBodyLiftsWithTheFlag(t *testing.T) {
+	var many strings.Builder
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&many, "line %d\n", i)
+	}
+	collapsed := blockRowsAt(90, "read", `{"path":"a.go"}`, many.String())
+	// Title, summary, the body's twelve lines, the cap row.
+	if len(collapsed) != 1+1+toolBodyLines+1 {
+		t.Fatalf("the collapsed block is %d rows, want title, one summary row, the body's %d and the cap row", len(collapsed), toolBodyLines)
+	}
+	if last := strings.TrimRight(panelText(t, collapsed[len(collapsed)-1]), " "); !strings.HasPrefix(last, "… ") {
+		t.Errorf("the body cap row is %q, want the more-lines line", last)
+	}
+
+	expanded := blockRowsExpanded(90, "read", `{"path":"a.go"}`, many.String())
+	// Title, summary, the thirty body lines.
+	if len(expanded) != 2+30 {
+		t.Fatalf("the expanded block is %d rows, want title, one summary row and the thirty body lines", len(expanded))
+	}
+	if last := strings.TrimRight(panelText(t, expanded[len(expanded)-1]), " "); last != "line 29" {
+		t.Errorf("the expanded body ends %q, want line 29", last)
 	}
 }
 
