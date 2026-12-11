@@ -1325,3 +1325,82 @@ func TestHeaderColoursTheBillByWindowShare(t *testing.T) {
 		}
 	}
 }
+
+// TestCommandModeRuleCarriesTheMode pins the rule above the field as the mode's
+// widest signal: a "!" line paints it in the warn amber, a plain line leaves it
+// dim chrome. It drives the model's keys and reads the painted frame, so the
+// claim is what the operator sees, not what a helper computes.
+//
+// The field's own ink is pinned in the same test, because the rule and the text
+// are one mode signalled twice: a change that recolours one and not the other
+// would pass a test that read only one of them.
+func TestCommandModeRuleCarriesTheMode(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 60, 16
+	l := m.layoutOf()
+	if l.rule < 0 {
+		t.Fatalf("%dx%d: the frame has no rule to read", m.cols, m.rows)
+	}
+
+	// The rule's leading segment, and the field's first text cell, in one read.
+	leading := func() (vt.Cell, vt.Cell) {
+		grid := testutilGrid(t, m)
+		return grid.Cell(l.margin, l.rule), grid.Cell(l.margin+2, l.prompt)
+	}
+	// Both inks, in one place, so a failure names what each surface painted.
+	check := func(mode string, wantRule, wantField theme.RGB) {
+		t.Helper()
+		ruleCell, fieldCell := leading()
+		if !sameRGB(ruleCell.Style.Fg, wantRule) {
+			t.Fatalf("%s: the rule paints %v, want %v", mode, ruleCell.Style.Fg, wantRule)
+		}
+		if !sameRGB(fieldCell.Style.Fg, wantField) {
+			t.Fatalf("%s: the field paints %v, want %v", mode, fieldCell.Style.Fg, wantField)
+		}
+		// The mode is the ink, not a new surface: the ground never moves.
+		if !sameRGB(ruleCell.Style.Bg, th.Palette.RailBG) {
+			t.Fatalf("%s: the rule's ground is %v, want the rail ground", mode, ruleCell.Style.Bg)
+		}
+	}
+
+	// A plain message, typed through the key path: dim rule, body ink in the
+	// field.
+	typeLine(m, "hello")
+	check("a message", th.Palette.RailDim, th.Palette.RailText)
+
+	// Cleared by keys, so the mode is the line and the next case starts empty.
+	for range len(m.prompt) {
+		m.key(tui.Key{Name: "backspace"})
+	}
+	if got := string(m.prompt); got != "" {
+		t.Fatalf("backspace left %q, want an empty line", got)
+	}
+
+	// A command, typed the same way: the rule and the field both carry the warn
+	// amber.
+	typeLine(m, "!ls")
+	check("a command", th.Palette.RailWorking, th.Palette.RailWorking)
+
+	// The two inks agree: one mode signalled twice, never one without the other.
+	// Read through promptInk, which is the rule's own source of the mode.
+	ruleCell, _ := leading()
+	if !sameRGB(ruleCell.Style.Fg, m.promptInk()) {
+		t.Fatalf("the rule paints %v, want the field's ink %v", ruleCell.Style.Fg, m.promptInk())
+	}
+
+	// And deleting the "!" returns the rule to the dim chrome, so the mode is
+	// the line and not a latch.
+	for range 2 {
+		m.key(tui.Key{Name: "backspace"})
+	}
+	if got := string(m.prompt); got != "!" {
+		t.Fatalf("backspace left %q, want the mark alone", got)
+	}
+	check("the mark alone", th.Palette.RailWorking, th.Palette.RailWorking)
+
+	m.key(tui.Key{Name: "backspace"})
+	if got := string(m.prompt); got != "" {
+		t.Fatalf("backspace left %q, want an empty line", got)
+	}
+	check("a cleared line", th.Palette.RailDim, th.Palette.RailText)
+}
