@@ -2316,15 +2316,26 @@ func wrapLine(text string, width int) []string {
 // lands at a space, so a tab past it has already become spaces.
 func wrapLineAt(text string, width, col int) []string {
 	text = sanitize(text, col)
-	if width < 1 || cells.Cells(text) <= width {
+	total := cells.Cells(text)
+	if width < 1 || total <= width {
 		return []string{text}
 	}
 	var rows []string
-	for cells.Cells(text) > width {
-		cut := len(cells.Clip(text, width))
+	// drop takes n bytes off the head and their cells off the total, so a row
+	// costs one measurement and not one walk over the rest of the text. A log
+	// that echoed a pane's repaints holds a line of tens of megabytes, and
+	// re-measuring it for every row never returns: the pane reads as crashed.
+	drop := func(n int) {
+		total -= cells.Cells(text[:n])
+		text = text[n:]
+	}
+	for total > width {
+		cut := len(cells.Clip(rowWindow(text, width), width))
 		if j := strings.LastIndex(text[:cut], " "); j > 0 {
 			rows = append(rows, text[:j])
-			text = strings.TrimLeft(text[j:], " ")
+			drop(j)
+			rest := strings.TrimLeft(text, " ")
+			drop(len(text) - len(rest))
 			continue
 		}
 		if cut == 0 { // one cluster wider than the whole row
@@ -2332,7 +2343,7 @@ func wrapLineAt(text string, width, col int) []string {
 			cut = len(first)
 		}
 		rows = append(rows, text[:cut])
-		text = text[cut:]
+		drop(cut)
 	}
 	if text != "" {
 		rows = append(rows, text)
@@ -2344,6 +2355,22 @@ func wrapLineAt(text string, width, col int) []string {
 	return rows
 }
 
+// rowWindow is the head of text a row is cut from: enough bytes to hold width
+// cells and one cluster past them. It grows until its own measure says so,
+// because one cluster may be many bytes, and it never asks for more than the
+// text holds.
+//
+// A clip scans every byte after the cut for a trailing escape sequence, so a
+// clip of the whole remainder costs the line's length for every row of it: one
+// line of tens of megabytes took hours to wrap, and the pane that opened that
+// log read as crashed. The window bounds that scan to one row.
+func rowWindow(text string, width int) string {
+	n := min(len(text), width+16)
+	for n < len(text) && cells.Cells(text[:n]) <= width {
+		n = min(len(text), n*2)
+	}
+	return text[:n]
+}
 
 // padTo clips text to width cells and pads it with spaces to exactly width.
 func padTo(text string, width int) string {

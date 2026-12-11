@@ -251,6 +251,35 @@ func TestToolBlockSummaryWrapsTheCommand(t *testing.T) {
 	}
 }
 
+// TestWrapLineCostsOnePassOverTheLine proves a long line wraps in one pass.
+// A log that echoed a pane's repaints holds a single line of tens of megabytes,
+// and a wrap that re-measures the remainder for every row never returns: the
+// pane that opens that log reads as crashed. The deadline is the assertion, so
+// the fix cannot slide back into a slow loop unnoticed.
+func TestWrapLineCostsOnePassOverTheLine(t *testing.T) {
+	const width = 74
+	line := strings.Repeat("dm/", 1<<20) // 3 MB on one line
+	done := make(chan []string, 1)
+	go func() { done <- wrapLine(line, width) }()
+	var rows []string
+	select {
+	case rows = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("wrapping a 3 MB line took over ten seconds")
+	}
+	if len(rows) < 2 {
+		t.Fatalf("the line wrapped to %d rows", len(rows))
+	}
+	for i, row := range rows {
+		if got := cells.Cells(row); got > width {
+			t.Fatalf("row %d is %d cells, past the %d a row holds", i, got, width)
+		}
+	}
+	if got := strings.Join(rows, ""); got != line {
+		t.Fatalf("the rows join to %d bytes, want the line's %d", len(got), len(line))
+	}
+}
+
 // TestToolBlockWithoutArgsKeepsItsShape pins the empty summary: no rows, so the
 // block is the top border, the body and the bottom border, as before.
 func TestToolBlockWithoutArgsKeepsItsShape(t *testing.T) {
