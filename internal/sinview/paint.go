@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"dm/internal/cells"
@@ -1342,6 +1343,42 @@ func promptFitOf(prompt []rune, caret, room int) promptFit {
 	return promptFit{rows: rows, caretRow: row, caretCol: min(col, room-1)}
 }
 
+// promptInk is the ink the prompt block uses. A line that starts with "!" is a
+// shell command, not a message for the model: it paints in the accent the
+// transcript gives a cmd record, so the mode is visible before enter is pressed.
+// The accent clears WCAG AA on both rail grounds, so the switch costs no
+// legibility.
+func (m *model) promptInk() theme.RGB {
+	if isLocalLine(m.prompt) {
+		return th.Palette.BarAccent
+	}
+	return th.Palette.RailText
+}
+
+// promptGlyph opens the line: the accent bar for a message to the model, the
+// shell mark for a command. The glyph is the mode's second signal, so a reader
+// who misses the colour still reads it, and it carries the accent so the two
+// signals agree.
+func (m *model) promptGlyph() segment.Seg {
+	if isLocalLine(m.prompt) {
+		return segment.Seg{Text: th.States["shell"].Glyph + " ", FG: th.Palette.BarAccent, BG: th.Palette.RailBG}
+	}
+	return segment.Seg{Text: th.Glyphs.WorkspaceBar + " ", FG: th.Palette.BarAccent, BG: th.Palette.RailBG}
+}
+
+// isLocalLine reports whether the line is a shell command: the "!" prefix the
+// enter door splits on. It reads the trimmed line, so a stray leading space
+// does not hide the mode the operator is in.
+func isLocalLine(prompt []rune) bool {
+	for _, r := range prompt {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		return r == '!'
+	}
+	return false
+}
+
 // promptHeight is the block's height at width: the line's rows, capped at
 // promptMaxRows.
 func (m *model) promptHeight(width int) int {
@@ -1376,7 +1413,7 @@ func (m *model) promptRowsOf(l layout) []rowRun {
 // caret cell where the caret lands, and the ground to the content width. It is
 // handed the line's row at index at, which the window chose.
 func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
-	fg, bg := th.Palette.RailText, th.Palette.RailBG
+	fg, bg := m.promptInk(), th.Palette.RailBG
 	run := func(text string) segment.Seg {
 		return segment.Seg{Text: text, FG: fg, BG: bg}
 	}
@@ -1389,7 +1426,7 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 	// to be.
 	glyph := segment.Seg{Text: strings.Repeat(" ", 2), FG: bg, BG: bg}
 	if at == 0 {
-		glyph = segment.Seg{Text: th.Glyphs.WorkspaceBar + " ", FG: th.Palette.BarAccent, BG: bg}
+		glyph = m.promptGlyph()
 	}
 	runs = append(runs, glyph)
 
@@ -1751,8 +1788,10 @@ func (m *model) fill(s *tui.Screen) {
 		}
 		before, caretCh, after := splitAt(r.segs, r.caret)
 		s.Row(0, y, before)
+		// The caret is reverse video in the line's own ink, so a command line's
+		// block reads as the same mode the text does.
 		caretStyle := theme.Style{
-			Fg:    rgb(th.Palette.RailText),
+			Fg:    rgb(m.promptInk()),
 			Bg:    rgb(th.Palette.RailBG),
 			Attrs: theme.AttrReverse,
 		}

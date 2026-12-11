@@ -82,6 +82,13 @@ type taker interface {
 	Take() []sin.QueuedLine
 }
 
+// localer is a loop that runs a line in the shell instead of sending it to the
+// model. A line typed with "!" is the operator's own: its output goes to the
+// transcript and the log, and the model never reads it, so it costs no turn.
+type localer interface {
+	Local(ctx context.Context, cmdline string) (string, error)
+}
+
 // reportToolNotes writes the tool surface's complaints once, where a startup
 // line belongs. A note nobody prints is a failure nobody sees.
 func reportToolNotes(w io.Writer, c chat) {
@@ -618,13 +625,14 @@ func (m *model) maxOffset() int {
 // the content the model receives.
 //
 // While a turn runs, plain enter steers instead of refusing: the line joins the
-// turn after its current tool batch. A slash command still refuses, because it
-// acts on the session the turn owns.
+// turn after its current tool batch. A slash command and a "!" command still
+// refuse, because each acts on the session the turn owns.
 func (m *model) enter() []tui.Cmd {
 	if m.busy {
 		text := strings.TrimSpace(string(m.prompt))
-		// A command is the session's, not the turn's, so it waits.
-		if strings.HasPrefix(text, "/") {
+		// A command is the session's, not the turn's, so it waits. A local
+		// command runs in the same shell the turn's tools use, so it waits too.
+		if strings.HasPrefix(text, "/") || strings.HasPrefix(text, "!") {
 			m.notice, m.noticeErr = "busy: finish or esc first", true
 			return nil
 		}
@@ -634,6 +642,12 @@ func (m *model) enter() []tui.Cmd {
 	if text == "" && len(m.images) == 0 {
 		return nil
 	}
+	// A bare "!" is not a command: there is nothing to run, so the line stays
+	// where it is rather than vanishing into an empty shell.
+	if text == "!" {
+		m.notice, m.noticeErr = "! wants a command after it", true
+		return nil
+	}
 	m.prompt, m.caret = nil, 0
 	if text != "" {
 		m.remember(text)
@@ -641,8 +655,50 @@ func (m *model) enter() []tui.Cmd {
 	if strings.HasPrefix(text, "/") {
 		return m.command(text)
 	}
+	if strings.HasPrefix(text, "!") {
+		return m.local(text[1:])
+	}
 	return m.send(text)
 }
+
+// local runs the line in the shell the session's tools use, with the same
+// runner and the same workspace. The output goes to the transcript through the
+// log's cmd record, so it replays and the meter counts no turn for it. The
+// model never reads the line, which is the whole point of the "!" prefix: a
+// listing the operator wants is not a question for the model.
+func (m *model) local(cmdline string) []tui.Cmd {
+	cmdline = strings.TrimSpace(cmdline)
+	if cmdline == "" {
+		m.notice, m.noticeErr = "! wants a command after it", true
+		return nil
+	}
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return nil
+	}
+	loop, ok := m.agent.(localer)
+	if !ok {
+		m.notice, m.noticeErr = "this session cannot run commands", true
+		return nil
+	}
+	m.busy = true
+	m.label = "running"
+	m.notice, m.noticeErr = "", false
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	m.turns.Add(1)
+	return []tui.Cmd{{Read: func() any {
+		defer m.turns.Done()
+		defer cancel()
+		_, err := loop.Local(ctx, cmdline)
+		return localDone{err: err}
+	}}}
+}
+
+// localDone is what a finished local command hands back. The output is already
+// in the log, so the view only needs the outcome: the transcript paints the
+// rows from the record.
+type localDone struct{ err error }
 
 // queueLine hands the line to the turn in flight and clears the field. An
 // attached image is not part of the queue: a steer carries text alone, so an
@@ -761,6 +817,8 @@ func (m *model) apply(msg any) {
 	switch v := msg.(type) {
 	case turnDone:
 		m.applyTurn(v)
+	case localDone:
+		m.applyLocal(v)
 	case tui.Notice:
 		m.applyNotice(v)
 	case clipboardRead:
@@ -793,6 +851,25 @@ func (m *model) applyTurn(done turnDone) {
 	// them visible and restorable again.
 	m.syncQueued()
 	// A turn writes to the tail; the operator sees what they just did.
+	m.offset = 0
+}
+
+// applyLocal takes the loop's answer to a local command. The transcript draws
+// the rows from the cmd record the loop already wrote, so this only settles the
+// frame: a failure is the footer's, and the tail stays where the operator left
+// it. A local command never touches the queue, because it never started a turn.
+func (m *model) applyLocal(done localDone) {
+	m.busy = false
+	m.cancel = nil
+	m.label = ""
+	aborted := m.aborted
+	m.aborted = false
+	switch {
+	case done.err != nil && aborted && errors.Is(done.err, context.Canceled):
+		m.notice, m.noticeErr = "command aborted", false
+	case done.err != nil:
+		m.notice, m.noticeErr = "! "+done.err.Error(), true
+	}
 	m.offset = 0
 }
 
@@ -1137,6 +1214,7 @@ var keySections = []struct {
 }{
 	{"the frame", []keyEntry{
 		{"enter", "send the line, or run the command it names"},
+		{"!", "the shell runs the rest of the line, and the model never reads it"},
 		{"esc", "cancel: drop the line, or abort the turn in flight"},
 		{"ctrl+c", "quit, or abort the turn in flight"},
 		{"shift+enter", "break the line"},

@@ -328,6 +328,7 @@ var (
 	_ followUpper = (*reloadingChat)(nil)
 	_ taker       = (*reloadingChat)(nil)
 	_ queuer      = (*reloadingChat)(nil)
+	_ localer     = (*reloadingChat)(nil)
 	_ folder      = (*reloadingChat)(nil)
 	_ promptter   = (*reloadingChat)(nil)
 	_ closer      = (*reloadingChat)(nil)
