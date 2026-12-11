@@ -419,3 +419,139 @@ func TestGateBlockReadsTheBlockFromTheQuestion(t *testing.T) {
 		}
 	}
 }
+
+// failRecord is one failed turn: the source that raised it and the full error
+// text the log keeps for --stats.
+func failRecord(source, text string) sin.Record {
+	return sin.Record{Kind: "fail", Note: source, Body: text}
+}
+
+// TestTranscriptPaintsAFailedTurn pins the abort line: a fail record after a
+// user band paints one row in the error ink, naming the source that stopped the
+// turn, and the provider's own error text stays out of the transcript.
+func TestTranscriptPaintsAFailedTurn(t *testing.T) {
+	log := fakeLog(t, "main",
+		userRecord("run the long job"),
+		failRecord("provider", "context canceled: the operator pressed esc"),
+	)
+	m := modelFor(t, log, 72, 30)
+
+	view := m.view()
+	if !strings.Contains(view, "✕ provider") {
+		t.Fatalf("the transcript is missing the failed-turn line:\n%s", view)
+	}
+	// The Body is the log's, not the row's.
+	if strings.Contains(view, "context canceled") {
+		t.Fatalf("the transcript paints the raw error text:\n%s", view)
+	}
+
+	grid := testutilGrid(t, m)
+	mark := cellOfText(t, grid, "✕")
+	if !sameRGB(mark.Style.Fg, th.States["error"].Colour) {
+		t.Fatalf("the fail mark paints %v, want the error ink %v", mark.Style.Fg, th.States["error"].Colour)
+	}
+	if !sameRGB(mark.Style.Bg, th.Palette.RailBG) {
+		t.Errorf("the fail line's ground is %v, want the rail ground", mark.Style.Bg)
+	}
+	// The source reads in the same ink: one line, one meaning.
+	src := cellOfText(t, grid, "provider")
+	if !sameRGB(src.Style.Fg, th.States["error"].Colour) {
+		t.Errorf("the source paints %v, want the error ink", src.Style.Fg)
+	}
+	// The mark starts at the content margin, so the row is a turn row and not a
+	// stray at the pane's edge.
+	l := m.layoutOf()
+	y := rowFor(t, grid, "✕ provider")
+	if col := len([]rune(grid.Text(y)[:strings.Index(grid.Text(y), "✕")])); col != l.margin {
+		t.Fatalf("the mark starts at %d, want the margin %d", col, l.margin)
+	}
+}
+
+// TestTranscriptFailedTurnWithNoSource pins the empty Note: the record still
+// paints its mark, so a failure never renders as nothing, and the row invents no
+// words of its own. The check is exact, because a bare "contains the mark" would
+// pass on a row carrying anything after it.
+func TestTranscriptFailedTurnWithNoSource(t *testing.T) {
+	m := modelFor(t, fakeLog(t, "main",
+		userRecord("go"),
+		failRecord("", "some provider text"),
+	), 72, 30)
+
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+	y := rowFor(t, grid, "✕")
+	// From the content margin, so the check is the row's text and not the
+	// pane's margin cell.
+	row := strings.TrimRight(grid.Text(y)[l.margin:], " ")
+	if want := "✕"; row != want {
+		t.Fatalf("the failed row reads %q, want exactly %q", row, want)
+	}
+	if strings.Contains(m.view(), "some provider text") {
+		t.Fatalf("the transcript paints the raw error text:\n%s", m.view())
+	}
+}
+
+// TestFailedTurnRowFillsTheContentWidth pins the fail row to the same width rule
+// every other body row follows: the renderer never leaves a hole beside it, and
+// a long source wraps rather than running past the content columns.
+func TestFailedTurnRowFillsTheContentWidth(t *testing.T) {
+	long := strings.Repeat("source-", 20)
+	for _, size := range [][2]int{{72, 30}, {40, 12}, {20, 8}, {8, 6}} {
+		m := modelFor(t, fakeLog(t, "main",
+			userRecord("go"),
+			failRecord(long, "text"),
+		), size[0], size[1])
+		l := m.layoutOf()
+		for y, row := range m.frame() {
+			if got := segment.SegCells(row.segs); got != size[0] {
+				t.Errorf("%dx%d row %d: %d cells, want %d", size[0], size[1], y, got, size[0])
+			}
+		}
+		rows := m.body(l)
+		if len(rows) != l.bodyRows {
+			t.Errorf("%dx%d: body is %d rows, want %d", size[0], size[1], len(rows), l.bodyRows)
+		}
+		// A wrapped source keeps the error ink on every row, not only the one
+		// the mark lands on: the line is one statement even where it wraps.
+		grid := testutilGrid(t, m)
+		_, gridRows := grid.Size()
+		for y := 0; y < gridRows; y++ {
+			if !strings.Contains(grid.Text(y), "source") {
+				continue
+			}
+			if got := grid.Cell(l.margin, y).Style.Fg; !sameRGB(got, th.States["error"].Colour) {
+				t.Errorf("%dx%d row %d: a wrapped source paints %v, want the error ink", size[0], size[1], y, got)
+			}
+		}
+	}
+}
+
+// TestAbortedTurnKeepsTheFooterNotice pins the two surfaces apart: the abort
+// paints its line in the transcript and the footer still says "turn aborted",
+// because the footer is the freshness channel and the line is the record.
+func TestAbortedTurnKeepsTheFooterNotice(t *testing.T) {
+	m := newModel("main")
+	fake := &fakeChat{block: true, started: make(chan struct{})}
+	m.agent = fake
+	typeLine(m, "long job")
+	cmds := m.key(tui.Key{Name: "enter"})
+	done := make(chan any, 1)
+	go func() { done <- cmds[0].Read() }()
+	<-fake.started
+	m.key(tui.Key{Name: "esc"})
+	select {
+	case msg := <-done:
+		m.apply(msg)
+	case <-time.After(time.Second):
+		t.Fatal("esc did not cancel the turn")
+	}
+
+	l := m.layoutOf()
+	if l.footer < 0 {
+		t.Fatalf("%dx%d: the frame has no footer", m.cols, m.rows)
+	}
+	footer := strings.Split(m.view(), "\n")[l.footer]
+	if !strings.Contains(footer, "turn aborted") {
+		t.Fatalf("footer = %q, want the abort notice", footer)
+	}
+}

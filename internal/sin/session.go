@@ -277,9 +277,14 @@ func (s *Session) Note(kind, detail string) error {
 }
 
 // noteUsage keeps the numbers structured, because the timetable reads them. The
-// note stays for a human grepping the log.
+// note stays for a human grepping the log. The cached clause appears only when
+// the provider served part of the prompt from its cache, so a bill can show the
+// hit rate without every line carrying a zero.
 func (s *Session) noteUsage(u *Usage, model string, chars ReqChars) error {
 	note := fmt.Sprintf("%d in / %d out / %d total, $%.5f", u.PromptTokens, u.CompletionTokens, u.TotalTokens, u.Cost)
+	if cached := u.CachedOf(); cached > 0 {
+		note = fmt.Sprintf("%s (%d cached)", note, cached)
+	}
 	return s.write(Record{Kind: "usage", Note: note, Usage: u, Model: model, Chars: &chars})
 }
 

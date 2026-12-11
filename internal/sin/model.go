@@ -196,6 +196,37 @@ func SessionUsage(recs []Record) (lastPrompt int, cost float64, calls int) {
 	return lastPrompt, cost, calls
 }
 
+// SessionCached is how many prompt tokens the session's last call took from the
+// provider's cache, and how many its prompt held. Both come from the same
+// record, so the two numbers are one measurement and the rate they make is the
+// last call's hit rate, not a sum over calls that asked different questions.
+// The first call usually writes the cache, so an early rate reads low; that is
+// what the provider measured.
+func SessionCached(recs []Record) (cached, prompt int) {
+	for i := len(recs) - 1; i >= 0; i-- {
+		r := recs[i]
+		if r.Kind != "usage" || r.Usage == nil {
+			continue
+		}
+		return r.Usage.CachedOf(), r.Usage.PromptTokens
+	}
+	return 0, 0
+}
+
+// cacheRate is the session's cache hit rate: cached tokens as a percentage of
+// the last prompt. It is a rate only when both halves are measured and they
+// agree: a session with no cached tokens, no measured prompt, or a cached count
+// larger than the prompt it came from states none rather than a number. The
+// counts arrive from the wire and are untrusted, so a rate over 100 is a
+// provider's bad arithmetic and not a fact to print.
+func cacheRate(recs []Record) (pct int, ok bool) {
+	cached, prompt := SessionCached(recs)
+	if cached <= 0 || prompt <= 0 || cached > prompt {
+		return 0, false
+	}
+	return cached * 100 / prompt, true
+}
+
 // MeterLine is the line printed after a turn: the last prompt, the session's
 // bill so far, and the share of the model's window that prompt used.
 func MeterLine(recs []Record, window int) string {
@@ -221,7 +252,9 @@ func PromptShare(recs []Record, window int) (pct int, ok bool) {
 
 // meterParts is the bill's two halves: the last prompt with the session cost,
 // and the share of the window that prompt used. A log with no usage has
-// neither.
+// neither. The cache hit rate rides the prompt it measured: it is the same
+// call's numbers, so it belongs beside the context figure and not beside the
+// cost, which sums every call the session made.
 func meterParts(recs []Record, window int) (head, share string, ok bool) {
 	last, cost, calls := SessionUsage(recs)
 	if calls == 0 {
@@ -232,7 +265,11 @@ func meterParts(recs []Record, window int) (head, share string, ok bool) {
 		// Short enough not to wrap in a narrow pane: the meter is a glance.
 		share = fmt.Sprintf("%d%% of %s", pct, ContextSize(window))
 	}
-	return fmt.Sprintf("%s ctx · $%.5f", compact(last), cost), share, true
+	ctx := fmt.Sprintf("%s ctx", compact(last))
+	if pct, known := cacheRate(recs); known {
+		ctx += fmt.Sprintf(" (%d%% cached)", pct)
+	}
+	return fmt.Sprintf("%s · $%.5f", ctx, cost), share, true
 }
 
 // TurnMeter is the bill with the open turn folded in: the turn's own cost, the

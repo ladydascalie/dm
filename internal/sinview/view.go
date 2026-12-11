@@ -525,7 +525,7 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 	// backspace that closes it and the esc that clears the line all behave as
 	// they do without it. One list at a time: the model picker's line is its
 	// filter, so a slash typed there narrows the catalog and opens no commands.
-	if !m.resumeOpen && !m.modelOpen && m.pickerOpen() {
+	if m.commandPickerOpen() {
 		rows := m.settlePick()
 		switch k.Name {
 		case "up":
@@ -1359,6 +1359,15 @@ func (m *model) fold() []tui.Cmd {
 func (m *model) pickerOpen() bool {
 	line := string(m.prompt)
 	return len(line) > 0 && strings.HasPrefix(line, "/") && !strings.ContainsFunc(line, unicode.IsSpace)
+}
+
+// commandPickerOpen says the command picker owns the frame: the line is a
+// command being typed, and no other list stands behind it. A list's filter may
+// itself start with a slash, so the line alone is not enough. The key router
+// reads this to decide who owns the keys, and the painter reads it to decide
+// whether the slash wears the picker's accent, so the two cannot drift.
+func (m *model) commandPickerOpen() bool {
+	return !m.resumeOpen && !m.modelOpen && m.pickerOpen()
 }
 
 // pickerQuery is the line after the slash, which is what the filter ranks.
