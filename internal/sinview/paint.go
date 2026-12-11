@@ -1526,13 +1526,21 @@ func (m *model) blockTitle(width int, c blockCall, edge theme.RGB) []segment.Seg
 	name := sanitize(c.name, max(room, 1))
 	left := cells.Cells(name)
 
-	// A name that fills the room leaves the meta nowhere to go.
-	var meta string
-	if meta = m.blockMeta(c); left < room && meta != "" {
-		meta = segment.Elide(meta, max(room/2, 1), th.Glyphs.ElideMark())
+	// The half-width ceiling is the first bound, so the meta can never squeeze
+	// the name. What the meta can take beyond it is the cells the name leaves
+	// of the inner width, less the gap: a meta the ceiling allowed but the row
+	// cannot hold is elided from its tail, never cut bare, so a byte count is
+	// never read as a wrong one. A room that cannot hold the mark and one cell
+	// of meta drops the meta whole.
+	metaRoom := max(room/2, 1)
+	if have := room - left - blockTitleGap; have < metaRoom {
+		metaRoom = have
 	}
-	meta = cells.Clip(meta, room-left-blockTitleGap)
-	if meta == "" {
+	meta := m.blockMeta(c)
+	if meta != "" && left < room {
+		meta = segment.Elide(meta, metaRoom, th.Glyphs.ElideMark())
+	}
+	if meta == "" || cells.Cells(meta) > room-left-blockTitleGap {
 		return m.blockRow(width, cells.Clip(name, room), blockInks{body: edge, edge: edge})
 	}
 	// The name run opens with the pad and the meta run closes with the other

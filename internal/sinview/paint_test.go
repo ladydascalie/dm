@@ -814,6 +814,38 @@ func TestToolTitleRunningKeepsTheWorkingInk(t *testing.T) {
 	}
 }
 
+// TestToolTitleNeverCutsTheMetaBare pins the meta's clip: a meta the row cannot
+// hold whole is elided from its tail or dropped whole, never cut bare, so a
+// byte count or a duration is never read as a wrong one. The widths are the
+// reviewer's: a 46 byte result on a long MCP name at 25 to 35 columns.
+func TestToolTitleNeverCutsTheMetaBare(t *testing.T) {
+	start := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, width := range []int{25, 27, 29, 31, 33, 35} {
+		rows := blockRowsDated(width, "mcp__svc__lookup", `{"query":"x"}`, strings.Repeat("x", 46), start, 1500*time.Millisecond)
+		title := rows[0]
+		if got := segment.SegCells(title); got != width {
+			t.Errorf("%d: the title is %d cells, want %d", width, got, width)
+		}
+		if len(title) < 3 {
+			t.Errorf("%d: the title has no meta run: %q", width, plainRow(title))
+			continue
+		}
+		meta := strings.TrimRight(title[2].Text, " ")
+		mark := th.Glyphs.ElideMark()
+		whole := meta == "✓ 1.5s 46 B"
+		if !whole && !strings.Contains(meta, mark) {
+			t.Errorf("%d: the meta %q is cut bare, want it elided or whole", width, meta)
+		}
+		if whole && meta != "✓ 1.5s 46 B" {
+			t.Errorf("%d: the meta %q is neither whole nor elided", width, meta)
+		}
+		// The half-width ceiling still bounds the meta, mark included.
+		if cells.Cells(meta) > max(width/2, 1) {
+			t.Errorf("%d: the meta %q runs past its %d-cell ceiling", width, meta, max(width/2, 1))
+		}
+	}
+}
+
 // TestToolTitleElidesTheMeta pins the narrow pane: the outcome gives way before
 // the name does, so the name is the last thing to leave the row.
 func TestToolTitleElidesTheMeta(t *testing.T) {
@@ -841,7 +873,8 @@ func TestToolTitleElidesTheMeta(t *testing.T) {
 		}
 	}
 
-	// A pane too narrow for a name and any meta drops the meta whole.
+	// A pane too narrow for a name and any meta drops the meta whole: no run,
+	// no cut, the edge and the name alone.
 	rows := blockRowsAt(10, "bash", "", "ok")
 	if got := segment.SegCells(rows[0]); got != 10 {
 		t.Errorf("the narrow title is %d cells, want 10", got)
