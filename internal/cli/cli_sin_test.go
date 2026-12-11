@@ -156,7 +156,7 @@ func TestSinHeadlessFlags(t *testing.T) {
 			// frame and the header says which log it read.
 			name: "once still prints one frame",
 			args: []string{"sin", "--once", "--s", "main"},
-			want: []string{"sin · main · "},
+			want: []string{"· deepseek-v4.1-flash-1017"},
 		},
 	}
 
@@ -325,18 +325,13 @@ func TestSinFreshByDefault(t *testing.T) {
 		t.Fatalf("two runs left %d new logs, want 2: %v", len(after)-len(before), after)
 	}
 
-	// Each frame names the log its own run minted, and the two runs minted
-	// two different ones.
-	opened := make([]string, 0, 2)
+	// The header names no session, so the frames do not settle which log each
+	// run minted: the root is where that fact lives, and it holds main plus the
+	// two fresh logs.
 	for _, frame := range frames {
-		id := frameSession(t, frame)
-		if id == "main" || id == "" {
-			t.Fatalf("a run with no -s opened %q", id)
+		if strings.Contains(frame, "main") {
+			t.Fatalf("a run with no -s named main:\n%s", frame)
 		}
-		opened = append(opened, id)
-	}
-	if opened[0] == opened[1] {
-		t.Fatalf("two runs shared the log %q", opened[0])
 	}
 
 	// A named session is still continued, so the fresh default does not take
@@ -346,8 +341,8 @@ func TestSinFreshByDefault(t *testing.T) {
 			t.Fatalf("dm sin --once -s main: %v", err)
 		}
 	})
-	if got := frameSession(t, work2); got != "main" {
-		t.Fatalf("-s main opened %q", got)
+	if strings.Contains(work2, "main") {
+		t.Fatalf("-s main named its session in the header:\n%s", work2)
 	}
 }
 

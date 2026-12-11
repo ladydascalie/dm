@@ -486,8 +486,8 @@ func TestRunPrintsOneFrame(t *testing.T) {
 			t.Errorf("row %d is %d cells, want 60", i, got)
 		}
 	}
-	if !strings.Contains(view, "sin · work · ") {
-		t.Errorf("frame does not name the session:\n%s", view)
+	if strings.Contains(view, "sin · ") || strings.Contains(view, " · work") {
+		t.Errorf("frame names the session:\n%s", view)
 	}
 }
 

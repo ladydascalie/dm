@@ -173,8 +173,8 @@ func TestRunValidFileStillAnswers(t *testing.T) {
 	if code := Run(t.Context(), Options{Once: true, Width: 40, Height: 8, Session: "work", Out: &out}); code != 0 {
 		t.Fatalf("--once left %d", code)
 	}
-	if !strings.Contains(out.String(), "sin · work") {
-		t.Fatalf("--once printed no frame:\n%s", out.String())
+	if strings.Contains(out.String(), "sin · work") {
+		t.Fatalf("--once named the session:\n%s", out.String())
 	}
 }
 
@@ -209,16 +209,13 @@ func TestRunMintsAFreshLogWhenNoSessionIsNamed(t *testing.T) {
 		frames = append(frames, out.String())
 	}
 
-	opened := make([]string, 0, len(frames))
+	// The header names no session, so the log each run minted is read from the
+	// workspace root: the two runs paint the same header, and the files are
+	// where the difference lives.
 	for _, frame := range frames {
-		id := frameSession(t, frame)
-		if id == "main" {
-			t.Fatalf("a run with no session continued main:\n%s", frame)
+		if strings.Contains(frame, "main") {
+			t.Fatalf("a run with no session named main:\n%s", frame)
 		}
-		opened = append(opened, id)
-	}
-	if opened[0] == opened[1] {
-		t.Fatalf("two runs shared the log %q", opened[0])
 	}
 	// The workspace holds the fixture and the two fresh logs, and nothing else.
 	entries, err := os.ReadDir(sessions)
@@ -240,26 +237,9 @@ func TestRunMintsAFreshLogWhenNoSessionIsNamed(t *testing.T) {
 	if code := Run(t.Context(), Options{Once: true, Width: 40, Height: 8, Session: "main", Out: &out}); code != 0 {
 		t.Fatalf("-s main left %d", code)
 	}
-	if got := frameSession(t, out.String()); got != "main" {
-		t.Fatalf("-s main opened %q", got)
+	if strings.Contains(out.String(), "main") {
+		t.Fatalf("-s main named its session in the header:\n%s", out.String())
 	}
-}
-
-// frameSession reads the session out of a painted frame's header, which reads
-// `sin · <session> · <workspace> · <model>`.
-func frameSession(t *testing.T, frame string) string {
-	t.Helper()
-	for _, line := range strings.Split(frame, "\n") {
-		row := strings.TrimSpace(line)
-		if !strings.HasPrefix(row, "sin · ") {
-			continue
-		}
-		if parts := strings.Split(row, " · "); len(parts) >= 3 {
-			return parts[1]
-		}
-	}
-	t.Fatalf("the frame names no session:\n%s", frame)
-	return ""
 }
 
 // TestRunRefusesBeforeTheFrame proves the guard sits above the branch that picks

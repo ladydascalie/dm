@@ -322,43 +322,139 @@ func TestSkillReadIsOneLine(t *testing.T) {
 	}
 }
 
-// TestWorkspaceLabelWritesHomeAsTilde pins the header's spelling of the
-// workspace: home is ~, and a path outside home is itself.
-func TestWorkspaceLabelWritesHomeAsTilde(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		t.Skip("no home directory")
+// TestHeaderPaintsTheWorkspaceBaseThenTheModel pins the left half: the
+// workspace's last path element, then the model's short name, in that order.
+// The full path is not painted: the tail is what names a checkout, and the head
+// spends cells the bill needs.
+func TestHeaderPaintsTheWorkspaceBaseThenTheModel(t *testing.T) {
+	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 120, 20)
+	m.window = 1048576
+	m.workspace = "/home/b/Code/Personal/dm"
+	l := m.layoutOf()
+	header := plainRow(m.headerRow(l))
+	if !strings.Contains(header, "dm · model") {
+		t.Fatalf("header = %q, want the base name then the model", header)
 	}
-	for _, tc := range []struct{ path, want string }{
-		{"", ""},
-		{home, "~"},
-		{home + "/Code/Personal/dm", "~/Code/Personal/dm"},
-		{"/tmp/elsewhere", "/tmp/elsewhere"},
-	} {
-		if got := workspaceLabel(tc.path); got != tc.want {
-			t.Errorf("workspaceLabel(%q) = %q, want %q", tc.path, got, tc.want)
+	if strings.Contains(header, "/home/b/Code/Personal/dm") {
+		t.Errorf("header = %q, want the base name and not the whole path", header)
+	}
+	if strings.Contains(header, "~/") {
+		t.Errorf("header = %q, want no home-abbreviated path", header)
+	}
+	// A trailing separator still names the directory it ends on.
+	m.workspace = "/home/b/Code/Personal/dm/"
+	if got := plainRow(m.headerRow(l)); !strings.Contains(got, "dm · model") {
+		t.Errorf("header = %q, want dm for a path written with a trailing slash", got)
+	}
+}
+
+// TestHeaderPaintsTheBillFlushRightInTheMeterColour pins the right half: the
+// footer's bill, set against the pane's right edge, in the colour the measured
+// share earns. A bill that changes width must not move the left half.
+func TestHeaderPaintsTheBillFlushRightInTheMeterColour(t *testing.T) {
+	log := billedLog(t, 12000, 10, 0.42)
+	m := modelFor(t, log, 120, 20)
+	m.window = 1048576
+	m.workspace = "/home/b/Code/Personal/dm"
+	l := m.layoutOf()
+
+	bill := m.meter()
+	if bill == "" {
+		t.Fatal("the fixture log measures no bill")
+	}
+	segs := m.headerRow(l)
+	row := plainRow(segs)
+	if got := strings.TrimRight(row, " "); !strings.HasSuffix(got, bill) {
+		t.Fatalf("header = %q, want it to end with the bill %q", got, bill)
+	}
+	want := m.meterFG()
+	painted := false
+	for _, seg := range segs {
+		if seg.Text != bill {
+			continue
+		}
+		painted = true
+		if seg.FG != want {
+			t.Errorf("the bill's ink is %+v, want the meter's %+v", seg.FG, want)
+		}
+	}
+	if !painted {
+		t.Fatalf("header %q paints no bill segment", row)
+	}
+
+	// The warning bands survive on the header: a conversation at the alert
+	// share turns the bill red.
+	hot := modelFor(t, billedLog(t, 90000, 10, 0.42), 120, 20)
+	hot.window = 100000
+	hot.workspace = "/home/b/Code/Personal/dm"
+	hot.meter()
+	if got := hot.meterFG(); got != th.Palette.RailDiffDel {
+		t.Fatalf("the meter at 90 percent is %+v, want the alert colour", got)
+	}
+	for _, seg := range hot.headerRow(hot.layoutOf()) {
+		if seg.Text == hot.meter() && seg.FG != th.Palette.RailDiffDel {
+			t.Errorf("the header bill at the alert share is %+v, want %+v", seg.FG, th.Palette.RailDiffDel)
 		}
 	}
 }
 
-// TestHeaderNamesTheWorkspace proves the frame says where it runs: a view in
-// the wrong directory is otherwise indistinguishable from the right one.
-func TestHeaderNamesTheWorkspace(t *testing.T) {
-	m := newModel("main")
-	m.cols, m.rows = 120, 20
-	m.workspace = "/tmp/elsewhere"
+// TestHeaderNamesNoSessionAndNoSin pins what left the header: the program's own
+// name and the session id. The frame is one conversation, so neither fact earns
+// a cell, and the picker before a session exists names nothing either.
+func TestHeaderNamesNoSessionAndNoSin(t *testing.T) {
+	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 120, 20)
+	m.window = 1048576
+	m.workspace = "/home/b/Code/Personal/dm"
 	l := m.layoutOf()
-	if got := plainRow(m.headerRow(l)); !strings.Contains(got, "/tmp/elsewhere") {
-		t.Fatalf("header = %q, want the workspace", got)
+	for _, state := range []struct {
+		name string
+		set  func()
+	}{
+		{"open session", func() {}},
+		{"no session yet", func() { m.session = "" }},
+		{"picker before the choice", func() { m.session = ""; m.resumeOpen = true }},
+	} {
+		state.set()
+		header := plainRow(m.headerRow(l))
+		if strings.Contains(header, "sin") {
+			t.Errorf("%s: header = %q, want no program name", state.name, header)
+		}
+		if strings.Contains(header, "main") {
+			t.Errorf("%s: header = %q, want no session id", state.name, header)
+		}
+		if strings.Contains(header, "resume") {
+			t.Errorf("%s: header = %q, want no resume mark", state.name, header)
+		}
 	}
+}
+
+// TestHeaderLeavesNoGapForAnEmptyWorkspace pins the empty case: the model alone
+// on the left, with no separator standing where the workspace name would go.
+func TestHeaderLeavesNoGapForAnEmptyWorkspace(t *testing.T) {
+	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 120, 20)
+	m.window = 1048576
 	m.workspace = ""
-	if got := plainRow(m.headerRow(l)); strings.Contains(got, "/tmp/elsewhere") {
-		t.Fatalf("header = %q, an empty workspace must not paint one", got)
+	l := m.layoutOf()
+	row := plainRow(m.headerRow(l))
+	if got := strings.TrimRight(row, " "); !strings.HasSuffix(got, m.meter()) {
+		t.Fatalf("header = %q, want the bill flush right", got)
 	}
-	m.session = ""
-	m.resumeOpen = true
-	if got := plainRow(m.headerRow(l)); !strings.Contains(got, "· resume") {
-		t.Fatalf("header = %q, a picker before the choice must say resume", got)
+	// The left half is the model and nothing else: no separator before it, and
+	// no separator between it and the ground that follows.
+	content := strings.TrimSpace(strings.TrimSuffix(strings.TrimRight(row, " "), m.meter()))
+	if content != "model" {
+		t.Fatalf("the left half is %q, want the model alone", content)
+	}
+	if strings.HasPrefix(row, " ·") {
+		t.Errorf("header = %q, want no separator before an empty workspace's model", row)
+	}
+	if m.modelID != "" && strings.Contains(content, "·") {
+		t.Errorf("the left half is %q, want no separator at all", content)
+	}
+	// And the row still fills the pane, so the ground between the halves is one
+	// run rather than a hole.
+	if got := segment.SegCells(m.headerRow(l)); got != m.cols {
+		t.Errorf("header is %d cells, want the pane's %d", got, m.cols)
 	}
 }
 
@@ -939,15 +1035,20 @@ func TestLoopPaintsResizesAndQuits(t *testing.T) {
 	ptmx, tty := openPTY(t)
 	log := fakeLog(t, "main", userRecord("draw the view"))
 	m := modelFor(t, log, 80, 24)
+	// The header names the workspace's base name, so the paint has one to show.
+	m.workspace = "/tmp/dm"
 	out := &sink{}
 	done := make(chan int, 1)
 	go func() {
 		done <- tui.Run(context.Background(), tty, out, io.Discard, 20*time.Millisecond, &live{m: m, mu: &sync.Mutex{}})
 	}()
 
-	out.waitFor(t, " · main · model")
+	// The header paints the base name and the model as two runs, because the
+	// name carries the header ink and the model the dim one. The pty sees the
+	// escape between them, so the run that is contiguous is the model's own.
+	out.waitFor(t, "· model")
 	first := out.String()
-	for _, want := range []string{"\x1b[?1049h", "\x1b[?25l", " · main · model", "draw the view"} {
+	for _, want := range []string{"\x1b[?1049h", "\x1b[?25l", "· model", "draw the view"} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("the first frame is missing %q:\n%q", want, first)
 		}

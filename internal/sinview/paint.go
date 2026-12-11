@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -1287,26 +1286,33 @@ func (m *model) blockRow(width int, text string, fg theme.RGB) []segment.Seg {
 	}}
 }
 
-// headerRow names the session, the workspace and the model. The bill stays in
-// the footer, the row that holds what changes every turn. The workspace is
-// named because a view started in the wrong directory looks exactly like the
-// right one otherwise, and its tools are rooted in it.
+// headerRow is the frame's identity and its bill: the workspace's base name,
+// then the model, on the left; the measured bill flush right. The base name is
+// the working directory's last path element, because the tail is what tells two
+// checkouts apart on the same host. The session is not named: the screen is one
+// conversation, so its name is the one fact the header can do without, and the
+// bill is the fact that moves every turn.
 func (m *model) headerRow(l layout) []segment.Seg {
-	where := " · " + m.session
-	if m.session == "" {
-		// The startup picker has no session yet; naming it "resume" says what
-		// the screen is waiting for.
-		where = " · resume"
+	model := shortModel(m.modelID)
+	var left []segment.Seg
+	if m.workspace != "" {
+		// filepath.Base drops a trailing separator, so a path written with one
+		// still paints the directory's own name.
+		name := filepath.Base(m.workspace)
+		left = append(left,
+			segment.Seg{Text: name, FG: th.Palette.RailHeader, BG: th.Palette.RailBG, Bold: true},
+			segment.Seg{Text: " · " + model, FG: th.Palette.RailDim, BG: th.Palette.RailBG},
+		)
+	} else {
+		// No workspace: the model alone, with no separator implying a half the
+		// frame did not paint.
+		left = append(left, segment.Seg{Text: model, FG: th.Palette.RailDim, BG: th.Palette.RailBG})
 	}
-	if ws := workspaceLabel(m.workspace); ws != "" {
-		where += " · " + ws
+	var right []segment.Seg
+	if bill := m.meter(); bill != "" {
+		right = append(right, segment.Seg{Text: bill, FG: m.meterFG(), BG: th.Palette.RailBG})
 	}
-	where += " · " + shortModel(m.modelID)
-	left := []segment.Seg{
-		{Text: "sin", FG: th.Palette.RailHeader, BG: th.Palette.RailBG, Bold: true},
-		{Text: where, FG: th.Palette.RailDim, BG: th.Palette.RailBG},
-	}
-	return m.row(l, spread(left, nil, l.width))
+	return m.row(l, spread(left, right, l.width))
 }
 
 // The meter's two warnings, as a share of the model's window. Amber says the
@@ -1331,25 +1337,6 @@ func (m *model) meterFG() theme.RGB {
 		return th.Palette.RailWorking
 	}
 	return th.Palette.RailDim
-}
-
-// workspaceLabel is the working directory as the operator reads it: home
-// written as ~. The header's spread elides the tail when it does not fit.
-func workspaceLabel(path string) string {
-	if path == "" {
-		return ""
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return path
-	}
-	if rest, ok := strings.CutPrefix(path, home+string(filepath.Separator)); ok {
-		return "~" + string(filepath.Separator) + rest
-	}
-	if path == home {
-		return "~"
-	}
-	return path
 }
 
 // meter is the measured bill, read from the same snapshot the rows are built

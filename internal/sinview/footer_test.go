@@ -26,20 +26,22 @@ func billedLog(t *testing.T, prompt, completion int, cost float64) *sin.Session 
 	)
 }
 
-// TestHeaderNamesTheSessionAndFooterCarriesTheBill pins the split: the header
-// names who and where, the footer names what the turn cost. A bill in both
-// places is the same fact printed twice on one screen.
-func TestHeaderNamesTheSessionAndFooterCarriesTheBill(t *testing.T) {
+// TestHeaderCarriesTheIdentityAndTheBill pins the split: the header names where
+// and what, and carries the bill. The footer still paints the bill until the
+// next unit rewrites it, so this test reads the header and leaves the footer's
+// own content where it is.
+func TestHeaderCarriesTheIdentityAndTheBill(t *testing.T) {
 	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 100, 30)
 	m.window = 1048576
+	m.workspace = "/home/b/Code/Personal/dm"
 	l := m.layoutOf()
 	view := strings.Split(m.view(), "\n")
 	header := view[l.header]
-	if !strings.Contains(header, "sin · main · model") {
-		t.Errorf("header is %q", header)
+	if !strings.Contains(header, "dm · model") {
+		t.Errorf("header is %q, want the base name then the model", header)
 	}
-	if strings.Contains(header, "ctx") {
-		t.Errorf("header carries the bill too: %q", header)
+	if !strings.Contains(header, "12k ctx") {
+		t.Errorf("header is %q, want the bill", header)
 	}
 	footer := view[l.footer]
 	for _, want := range []string{"12k ctx", "$0.42", "1% of 1M"} {

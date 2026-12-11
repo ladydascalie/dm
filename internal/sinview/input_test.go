@@ -408,7 +408,7 @@ func TestEditorThroughTheLoop(t *testing.T) {
 		done <- tui.Run(context.Background(), tty, out, io.Discard, time.Hour, &live{m: m, mu: &sync.Mutex{}})
 	}()
 
-	out.waitFor(t, " · main · model")
+	out.waitFor(t, "model")
 	if _, err := ptmx.Write([]byte{0x07}); err != nil {
 		t.Fatal(err)
 	}
