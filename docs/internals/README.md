@@ -17,7 +17,8 @@ file, and nothing else. That split decides where a change belongs.
 
 The pages follow the code in the order the code runs: entry, state, protocol,
 server, pane, client, layout, surfaces and secrets, the CLI and config, the
-layer test, shipping and harnesses, the dev registry, and the plan.
+layer test, shipping and harnesses, the dev registry, the plan, and
+[performance](perf.md).
 
 Four nouns sit under that split. A session is one state file. A workspace is a
 record in it, a window is a record in a workspace, and a window holds a split
@@ -116,13 +117,17 @@ before any change that crosses a process.
 15. [The plan](15-plan.md). The plan model, its KDL decoder, the YAML
     converter, the path resolver and the span editor. Read it before you add a
     plan field or change how a plan file is read.
+16. [Performance](perf.md). The three measurement tiers, the load paths and
+    the pass table, and the procedure that times a keystroke to the painted
+    frame. Read it before you claim a change is fast.
 
 Where a change lands follows the same split. 05 owns the bytes a pane produces
 and the screen model over them. 06 owns what the client paints, and the handler
 a bound key runs. 08 owns what leaves the pane toward the message log, the
 desktop or the sidebar. A key binding splits the same way: a row in the keymap,
 which maps each action to its keys, and a handler in 06. A new binding lands in
-10, and new behaviour in 06.
+10, and new behaviour in 06. A change that claims to make the client faster
+names its tier-3 number, and [Performance](perf.md) says how to take one.
 
 ## Every page
 
@@ -143,6 +148,7 @@ which maps each action to its keys, and a handler in 06. A new binding lands in
 | [13 Harnesses](13-harnesses.md) | What must an agent harness provide, what does a second one cost, and how does sin pick a host? |
 | [14 Dev registry](14-dev.md) | Where does a dev run keep its record, and how does the lock decide it is live? |
 | [15 The plan](15-plan.md) | How does a plan file become a model, and where does a plan change land? |
+| [16 Performance](perf.md) | How is dm measured, what number would make it fail, and how is a keystroke timed to a frame? |
 | [Generated package graph](generated/package-graph.md) | What is the package graph? Generated, not written by hand. |
 
 ## Page map
@@ -194,6 +200,7 @@ change over.
 | `go test ./...` | The tree builds and every unit and integration test passes. |
 | `go test ./internal/arch/...` | Every package sits in one layer and no import points upward. A failure names the importer, the import and the rule. |
 | `go test ./internal/archdoc/...` | The generated graph is current, the table in 11 matches the model, and every citation in this tree resolves to a declaration. |
+| `bash -n scripts/perf-tier3.sh` | The tier-3 harness parses. Its numbers are recorded, never gated. |
 | `go test ./internal/cli -run MatchesSnapshot` | The three committed CLI documents under `docs/` match the CLI table. |
 
 The integration tests in `blackbox/` run the built binary against a temporary

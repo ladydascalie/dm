@@ -131,6 +131,7 @@ nav:
       - Harnesses: docs/internals/13-harnesses.md
       - Dev registry: docs/internals/14-dev.md
       - The plan: docs/internals/15-plan.md
+      - Performance: docs/internals/perf.md
       - Package graph: docs/internals/generated/package-graph.md
   - Releases:
       - v0.10.0: docs/releases/v0.10.0.md
