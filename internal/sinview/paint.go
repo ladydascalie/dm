@@ -604,7 +604,7 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 			line("⊕ loaded "+r.Note, th.Palette.RailDim)
 		case "cmd":
 			gap()
-			line("!"+r.Note, th.Palette.BarAccent)
+			line("!"+r.Note, warnInk())
 			for _, out := range strings.Split(strings.TrimRight(r.Body, "\n"), "\n") {
 				line("  "+out, th.Palette.RailDim)
 			}
@@ -1245,11 +1245,18 @@ func (m *model) meter() string {
 	return m.bill
 }
 
-// ruleRow is the dim horizontal rule above the prompt.
+// ruleRow is the horizontal rule above the prompt. It is the dim grey for a
+// message to the model, because the rule is chrome. It is the warn amber for a
+// command, because the mode is the widest mark the frame has and the bar that
+// separates the input from the content should say so too.
 func (m *model) ruleRow(l layout) []segment.Seg {
+	fg := th.Palette.RailDim
+	if isLocalLine(m.prompt) {
+		fg = warnInk()
+	}
 	return m.row(l, []segment.Seg{{
 		Text: strings.Repeat(th.Glyphs.BorderHorizontal, l.width),
-		FG:   th.Palette.RailDim,
+		FG:   fg,
 		BG:   th.Palette.RailBG,
 	}})
 }
@@ -1343,25 +1350,30 @@ func promptFitOf(prompt []rune, caret, room int) promptFit {
 	return promptFit{rows: rows, caretRow: row, caretCol: min(col, room-1)}
 }
 
+// warnInk is the amber a warning paints in: the rail's working state, the
+// meter's warn band, and the command mode. One colour, so an operator learns it
+// once and reads it everywhere.
+func warnInk() theme.RGB { return th.Palette.RailWorking }
+
 // promptInk is the ink the prompt block uses. A line that starts with "!" is a
-// shell command, not a message for the model: it paints in the accent the
-// transcript gives a cmd record, so the mode is visible before enter is pressed.
-// The accent clears WCAG AA on both rail grounds, so the switch costs no
-// legibility.
+// shell command, not a message for the model: it paints in the warn amber, so
+// the mode is visible before enter is pressed. The amber contrasts 10.9:1
+// against the rail ground, far past the 4.5:1 the body ink clears, so the mode
+// costs no legibility.
 func (m *model) promptInk() theme.RGB {
 	if isLocalLine(m.prompt) {
-		return th.Palette.BarAccent
+		return warnInk()
 	}
 	return th.Palette.RailText
 }
 
 // promptGlyph opens the line: the accent bar for a message to the model, the
 // shell mark for a command. The glyph is the mode's second signal, so a reader
-// who misses the colour still reads it, and it carries the accent so the two
+// who misses the colour still reads it, and it carries the amber so the two
 // signals agree.
 func (m *model) promptGlyph() segment.Seg {
 	if isLocalLine(m.prompt) {
-		return segment.Seg{Text: th.States["shell"].Glyph + " ", FG: th.Palette.BarAccent, BG: th.Palette.RailBG}
+		return segment.Seg{Text: th.States["shell"].Glyph + " ", FG: warnInk(), BG: th.Palette.RailBG}
 	}
 	return segment.Seg{Text: th.Glyphs.WorkspaceBar + " ", FG: th.Palette.BarAccent, BG: th.Palette.RailBG}
 }
