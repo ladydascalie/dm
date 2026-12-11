@@ -8,9 +8,11 @@ package sinview
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -97,6 +99,16 @@ func firstLine(text string) string {
 	return ""
 }
 
+// selectedID is the log the preview reads: the row the filter and the
+// selection settle on, or empty when the list holds nothing to preview.
+func (m *model) selectedID() string {
+	rows := m.resumeMatches()
+	if len(rows) == 0 {
+		return ""
+	}
+	return m.resume[rows[selIn(rows, m.resumeSel)]].id
+}
+
 // openResume fills the picker and shows it. At the startup door nothing is open
 // yet, so esc leaves sin; under /session it only closes the list. A panel owns
 // the frame until the next key, so the list refuses rather than opening under
@@ -110,8 +122,20 @@ func (m *model) openResume(quitOnEsc bool) {
 	m.resumeOpen = true
 	m.resumeSel = 0
 	m.resumeQuit = quitOnEsc
+	m.dropPreview()
 	m.setInput("", 0)
 	m.notice = ""
+}
+
+// dropPreview forgets the preview rows. Every door that changes what the list
+// holds calls it, because the rows name one log and a list that changed has
+// another one selected. A stale preview is worse than a missing one: it names a
+// conversation the operator is not about to open.
+func (m *model) dropPreview() {
+	m.resumePreview = nil
+	m.resumePreviewRuns = nil
+	m.resumePreviewKey = ""
+	m.resumePreviewWide = 0
 }
 
 // closeResume puts the frame back.
@@ -120,6 +144,7 @@ func (m *model) closeResume() {
 	m.resume = nil
 	m.resumeSel = 0
 	m.resumeQuit = false
+	m.dropPreview()
 	m.setInput("", 0)
 }
 
@@ -132,25 +157,106 @@ func (m *model) resumeOptions() []palette.Command {
 		if name == "" {
 			name = "(no turn yet)"
 		}
-		out = append(out, palette.Command{Name: name, Hint: resumeHint(p)})
+		out = append(out, palette.Command{Name: name, Hint: m.resumeHint(p)})
 	}
 	return out
 }
 
-// resumeHint is the facts beside an opening line: the id, the age, the size and
-// whether this is the session already open.
-func resumeHint(p sessionPick) string {
-	meta := p.id + "  " + p.mod.Format("01-02 15:04") + "  " + sizeBytes(int(p.size))
-	if p.current {
-		meta += "  current"
+// resumeHint is the facts beside an opening line: how long ago the log was
+// written, its size, and a name when the log has one. A log's id is the clock
+// second it was created in, and the age already says when, so the timestamp is
+// never printed twice. The open session needs no word either: the row carries
+// the mark. The order is time first, because two rows that read alike are told
+// apart by which one the operator touched most recently.
+func (m *model) resumeHint(p sessionPick) string {
+	meta := humanAge(m.clock().Sub(p.mod)) + "  " + sizeBytes(int(p.size))
+	if name := sessionName(p.id); name != "" {
+		meta += "  " + name
 	}
 	return meta
 }
 
+// humanAge is a duration as a reader says it. Under a minute is "just now";
+// then the biggest unit that still has a count, so the label never grows past
+// three words and never says "0m". A time in the future, which a clock skew
+// can produce, is "just now" rather than a negative age.
+func humanAge(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	case d < 7*24*time.Hour:
+		return fmt.Sprintf("%dd ago", int(d.Hours())/24)
+	default:
+		return fmt.Sprintf("%dw ago", int(d.Hours())/24/7)
+	}
+}
+
+// sessionName is the part of a log id that is a name rather than a clock. A
+// minted id is a timestamp, alone or with a collision suffix; everything else
+// was chosen by the operator or a lane's brief, and names the work.
+func sessionName(id string) string {
+	if _, _, ok := mintedAt(id); ok {
+		return ""
+	}
+	return id
+}
+
+// mintedAt splits a minted id into the instant it was named for and its
+// collision suffix. A run that opened no named session mints one from
+// FreshSessionID, and the id's whole meaning is the clock second.
+func mintedAt(id string) (time.Time, string, bool) {
+	// The stamp is the id's head, and the collision suffix follows a dash:
+	// 20060102-150405, then "" or "-2". Reading the head is what keeps a name
+	// that happens to start with digits from reading as a minted one.
+	if len(id) < 15 || id[8] != '-' {
+		return time.Time{}, "", false
+	}
+	t, err := time.Parse("20060102-150405", id[:15])
+	if err != nil {
+		return time.Time{}, "", false
+	}
+	suffix := strings.TrimPrefix(id[15:], "-")
+	if suffix != "" {
+		if _, err := strconv.Atoi(suffix); err != nil {
+			return time.Time{}, "", false
+		}
+	}
+	return t, suffix, true
+}
+
 // resumeMatches is the rows the fuzzy filter keeps, as indexes into m.resume,
-// best match first.
+// best match first. The opening line is what a row is named, so the palette
+// scores it, and the id is scored here as well: a session named by its brief
+// is still found by the id a lane carries, and a minted id is hidden from the
+// row but not from the search.
 func (m *model) resumeMatches() []int {
-	return palette.Filter(m.resumeOptions(), string(m.prompt))
+	query := string(m.prompt)
+	kept := palette.Filter(m.resumeOptions(), query)
+	if query == "" {
+		return kept
+	}
+	// A row the name filter dropped may still be the one the operator typed
+	// the id of, so it joins the kept ones at the end. It is not ranked with
+	// them: the name match is the better guess, and pushing a weak id match
+	// above it would move the row under the selection.
+	seen := make(map[int]bool, len(kept))
+	for _, at := range kept {
+		seen[at] = true
+	}
+	names := make([]palette.Command, len(m.resume))
+	for i, p := range m.resume {
+		names[i] = palette.Command{Name: p.id}
+	}
+	for _, at := range palette.Filter(names, query) {
+		if !seen[at] {
+			kept = append(kept, at)
+		}
+	}
+	return kept
 }
 
 // openPicked opens the highlighted session, through the same switch a
@@ -187,6 +293,7 @@ func (m *model) deletePicked() {
 	}
 	m.notice, m.noticeErr = "deleted "+p.id, false
 	m.resume = sessionPicks(m.state, m.session)
+	m.dropPreview()
 	if m.resumeSel >= len(m.resume) {
 		m.resumeSel = max(len(m.resume)-1, 0)
 	}

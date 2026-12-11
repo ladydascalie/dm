@@ -184,6 +184,15 @@ type model struct {
 	resumeSel  int
 	// resumeQuit says esc leaves sin, because the picker is the startup door.
 	resumeQuit bool
+	// resumePreview is the selected log's tail, painted beside the list so the
+	// operator picks by reading the turns and not by guessing from a first
+	// line. resumePreviewKey names the log it was read from, so a repaint that
+	// selects the same row reuses it, and it is emptied whenever the list
+	// opens, because a preview is a snapshot and not a live view.
+	resumePreview     []sin.Record
+	resumePreviewKey  string
+	resumePreviewRuns [][]segment.Seg
+	resumePreviewWide int
 
 	// models is the catalog this session read, and modelOpen is the model
 	// picker while it is open with modelSel the row it has selected. The rows

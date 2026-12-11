@@ -288,7 +288,7 @@ func (m *model) pickerBody(l layout) [][]segment.Seg {
 	case m.resumeOpen:
 		rows := m.resumeMatches()
 		sel = selIn(rows, m.resumeSel)
-		list = m.resumeRows(l.width, rows)
+		list = m.resumeRows(m.resumeListWidth(l.width), rows)
 	case m.modelOpen:
 		rows := m.modelMatches()
 		sel = selIn(rows, m.modelSel)
@@ -299,6 +299,9 @@ func (m *model) pickerBody(l layout) [][]segment.Seg {
 		list = m.pickerListRows(l.width, matches, sel)
 	}
 	block := m.pickerBlock(l.width, l.bodyRows, list, sel)
+	if m.resumeOpen && m.resumeSplitWide(l.width) {
+		block = m.splitRows(l.width, l.bodyRows, list, sel)
+	}
 	if above := l.bodyRows - len(block); above > 0 {
 		conv := append([][]segment.Seg{}, m.transcript(l.width)...)
 		conv = append(conv, m.liveRows(l.width)...)
@@ -362,8 +365,15 @@ func (m *model) resumeRows(width int, rows []int) [][]segment.Seg {
 	return out
 }
 
-// resumeRow is one session: the line that opened it, then the age and size that
-// settle two similar openings, on the focus ground when selected.
+// resumeRow is one session: a mark for the log being written, the line that
+// opened it, then the age and size that settle two similar openings, on the
+// focus ground when selected.
+//
+// The meta never takes more than half the row, because the opening line is what
+// the operator is choosing between and a meta that grew with the facts would
+// squeeze it to an ellipsis. What it drops first is its own tail: the size, then
+// the name, and the age last, because the age is the fact that reads at a
+// glance.
 func (m *model) resumeRow(width int, p sessionPick, selected bool) []segment.Seg {
 	bg := th.Palette.RailBG
 	fg := th.Palette.RailText
@@ -375,12 +385,25 @@ func (m *model) resumeRow(width int, p sessionPick, selected bool) []segment.Seg
 	if line == "" {
 		line = "(no turn yet)"
 	}
-	meta := resumeHint(p)
-	room := max(width-pickerInset-cells.Cells(meta)-2, 4)
+	mark := " "
+	if p.current {
+		mark = th.Glyphs.ActiveMark
+	}
+	meta := m.resumeHint(p)
+	// The row's fixed cells: the inset, the mark, the space after it, and the
+	// gap before the meta. The rest is the opening line and the meta.
+	const fixed, gap = pickerInset + 2, 2
+	metaRoom := max(width/2, 8)
+	if cells.Cells(meta) > metaRoom {
+		meta = segment.Elide(meta, metaRoom, th.Glyphs.Ellipsis)
+	}
+	room := max(width-fixed-gap-cells.Cells(meta), 4)
 	segs := []segment.Seg{
 		{Text: strings.Repeat(" ", pickerInset), BG: bg},
-		{Text: padTo(cells.Clip(line, room), room), FG: fg, BG: bg},
-		{Text: "  " + meta, FG: th.Palette.RailDim, BG: bg},
+		{Text: mark, FG: th.Palette.BarAccent, BG: bg},
+		{Text: " ", BG: bg},
+		{Text: padTo(line, room), FG: fg, BG: bg},
+		{Text: strings.Repeat(" ", gap) + meta, FG: th.Palette.RailDim, BG: bg},
 	}
 	if pad := width - segment.SegCells(segs); pad > 0 {
 		segs = append(segs, segment.Seg{Text: strings.Repeat(" ", pad), BG: bg})
@@ -441,6 +464,127 @@ func (m *model) pickerBlock(width, budget int, list [][]segment.Seg, sel int) []
 	}
 	return out
 }
+
+// The split's shape: the list takes a share of the content width and the
+// preview takes the rest, less one gutter cell between them. The list is the
+// narrower column because a row is an opening line and a short meta, and the
+// preview is what the operator actually reads to choose. Below the two floors
+// the split does not happen and the picker keeps its whole width.
+const (
+	splitListShare   = 40 // percent of the content width the list takes
+	splitListMin     = 32 // content cells the list keeps, narrowest useful
+	splitPreviewMin  = 40 // content cells the preview keeps, narrowest readable
+	splitGutter      = 1  // cells between the two columns
+	splitPreviewRows = 12 // preview rows the block never drops below
+)
+
+// resumeSplitWide says the frame is wide enough to paint the sessions and one
+// log's turns side by side. A narrow pane keeps the list alone: a preview
+// squeezed under its own minimum is a column of cut words.
+func (m *model) resumeSplitWide(width int) bool {
+	return width >= splitListMin+splitPreviewMin+splitGutter
+}
+
+// resumeListWidth is the width the session list paints at: its share of the
+// content width when the split runs, the whole of it when it does not. The
+// share is capped so the preview keeps its minimum and floored at the list's
+// own, so neither column is squeezed to answer the other.
+func (m *model) resumeListWidth(width int) int {
+	if !m.resumeSplitWide(width) {
+		return width
+	}
+	share := width * splitListShare / 100
+	return min(max(share, splitListMin), width-splitPreviewMin-splitGutter)
+}
+
+// splitRows paints the session picker as two columns: the list on the left and
+// the selected log's tail on the right. The block is as tall as the taller of
+// the two columns needs, so the conversation above it keeps the rows the picker
+// does not spend. The preview has a floor, because a preview shorter than a few
+// turns answers nothing the opening line did not.
+//
+// The preview is the log's recent turns, laid out bottom up: the newest turn is
+// the one against the rule, so the operator sees the conversation's tail and
+// not its top. One dim line says so when the log holds no turn.
+func (m *model) splitRows(width, budget int, list [][]segment.Seg, sel int) [][]segment.Seg {
+	listWidth := m.resumeListWidth(width)
+	previewWidth := width - listWidth - splitGutter
+	left := m.pickerBlock(listWidth, budget, list, sel)
+	height := min(max(len(left), splitPreviewRows), budget)
+	right := m.previewRows(previewWidth, height)
+	out := make([][]segment.Seg, 0, height)
+	for i := 0; i < height; i++ {
+		row := fitColumn(rowAt(left, i), listWidth)
+		row = append(row, segment.Seg{Text: strings.Repeat(" ", splitGutter), FG: th.Palette.RailBG, BG: th.Palette.RailBG})
+		row = append(row, fitColumn(rowAt(right, i), previewWidth)...)
+		out = append(out, row)
+	}
+	return out
+}
+
+// rowAt is one row of a column, or nil past its end. A column shorter than the
+// block is the block's own ground below, which fitColumn pads.
+func rowAt(rows [][]segment.Seg, i int) []segment.Seg {
+	if i < 0 || i >= len(rows) {
+		return nil
+	}
+	return rows[i]
+}
+
+// fitColumn clips a row to its column and pads it to the same width, so a row
+// wider than its pane narrows the pane's neighbour by nothing. A narrow list
+// clips its hint column off the end, which is the part a narrow pane can lose.
+func fitColumn(row []segment.Seg, width int) []segment.Seg {
+	segs := segment.ClipSegs(row, max(width, 0))
+	if pad := width - segment.SegCells(segs); pad > 0 {
+		segs = append(segs, ground(pad))
+	}
+	return segs
+}
+
+// previewRows is the selected log as preview rows, padded to width and fitted
+// to the block's budget. The rows are cached the way transcript caches its own:
+// a repaint on a tick must not re-read a log or re-wrap its turns, and the cache
+// is derived state, not a decision, so paint may fill it.
+func (m *model) previewRows(width, budget int) [][]segment.Seg {
+	if width <= 0 || budget <= 0 {
+		return nil
+	}
+	key := m.selectedID()
+	if key != m.resumePreviewKey || width != m.resumePreviewWide {
+		m.resumePreview = nil
+		if key != "" {
+			m.resumePreview = sin.ReadSessionTail(filepath.Join(m.state, key+".jsonl"), previewBytes)
+		}
+		m.resumePreviewKey = key
+		// The preview goes through the conversation's own painter, so the
+		// operator cannot see one thing in the column and another after
+		// choosing the log.
+		m.resumePreviewRuns = m.buildRows(width, m.resumePreview)
+		m.resumePreviewWide = width
+	}
+	rows := m.resumePreviewRuns
+	if len(rows) == 0 {
+		// A row the filter kept but the log has not written yet, and a list the
+		// filter kept nothing in, both paint one dim line: an empty column with
+		// no words reads as a broken panel.
+		text := "no turn yet"
+		if key == "" {
+			text = "no session"
+		}
+		rows = [][]segment.Seg{{{
+			Text: padTo(text, width),
+			FG:   th.Palette.RailDim,
+			BG:   th.Palette.RailBG,
+		}}}
+	}
+	return window(rows, budget, width, new(int))
+}
+
+// previewBytes bounds the tail a preview reads. A long session is tens of
+// megabytes, and a preview shows the last turns alone, so reading the whole log
+// on a keypress is work the operator cannot see.
+const previewBytes = 256 << 10
 
 // pickerRow paints one command row: a two-cell inset, the name in a column, the
 // hint where that column puts it, and the row's own ground to the content
@@ -618,6 +762,11 @@ func gateBlock(question string) (string, bool) {
 
 // buildRows renders one conversation at width. The caller hands in the snapshot
 // it read from the log, so the rows and the bill come from one read.
+//
+// It takes records and not the log alone, because the session picker previews
+// a log this view has not opened. The preview and the resumed conversation then
+// read the same records the same way, so the operator cannot see one thing in
+// the column and another after choosing the log.
 func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 	var rows [][]segment.Seg
 	blank := false
@@ -653,9 +802,6 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 		if len(rows) > 0 {
 			pad()
 		}
-	}
-	if m.log == nil {
-		return nil
 	}
 
 	// stamped reads a record's start as the panel measures it. A stamp the
@@ -2532,15 +2678,26 @@ func wrapLine(text string, width int) []string {
 // lands at a space, so a tab past it has already become spaces.
 func wrapLineAt(text string, width, col int) []string {
 	text = sanitize(text, col)
-	if width < 1 || cells.Cells(text) <= width {
+	total := cells.Cells(text)
+	if width < 1 || total <= width {
 		return []string{text}
 	}
 	var rows []string
-	for cells.Cells(text) > width {
-		cut := len(cells.Clip(text, width))
+	// drop takes n bytes off the head and their cells off the total, so a row
+	// costs one measurement and not one walk over the rest of the text. A log
+	// that echoed a pane's repaints holds a line of tens of megabytes, and
+	// re-measuring it for every row never returns: the pane reads as crashed.
+	drop := func(n int) {
+		total -= cells.Cells(text[:n])
+		text = text[n:]
+	}
+	for total > width {
+		cut := len(cells.Clip(rowWindow(text, width), width))
 		if j := strings.LastIndex(text[:cut], " "); j > 0 {
 			rows = append(rows, text[:j])
-			text = strings.TrimLeft(text[j:], " ")
+			drop(j)
+			rest := strings.TrimLeft(text, " ")
+			drop(len(text) - len(rest))
 			continue
 		}
 		if cut == 0 { // one cluster wider than the whole row
@@ -2548,7 +2705,7 @@ func wrapLineAt(text string, width, col int) []string {
 			cut = len(first)
 		}
 		rows = append(rows, text[:cut])
-		text = text[cut:]
+		drop(cut)
 	}
 	if text != "" {
 		rows = append(rows, text)
@@ -2558,6 +2715,23 @@ func wrapLineAt(text string, width, col int) []string {
 		rows[i] = strings.TrimRight(rows[i], " ")
 	}
 	return rows
+}
+
+// rowWindow is the head of text a row is cut from: enough bytes to hold width
+// cells and one cluster past them. It grows until its own measure says so,
+// because one cluster may be many bytes, and it never asks for more than the
+// text holds.
+//
+// A clip scans every byte after the cut for a trailing escape sequence, so a
+// clip of the whole remainder costs the line's length for every row of it: one
+// line of tens of megabytes took hours to wrap, and the pane that opened that
+// log read as crashed. The window bounds that scan to one row.
+func rowWindow(text string, width int) string {
+	n := min(len(text), width+16)
+	for n < len(text) && cells.Cells(text[:n]) <= width {
+		n = min(len(text), n*2)
+	}
+	return text[:n]
 }
 
 // padTo clips text to width cells and pads it with spaces to exactly width.
