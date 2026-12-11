@@ -212,7 +212,7 @@ func TestFooterPaintsTheNotice(t *testing.T) {
 			want = th.States["error"].Colour
 		}
 		painted := false
-		for _, seg := range m.statusSegs() {
+		for _, seg := range m.statusSegs(l) {
 			if seg.Text != "turn aborted" {
 				continue
 			}
@@ -242,25 +242,134 @@ func TestFooterPaintsThePickerHints(t *testing.T) {
 	}
 }
 
-// TestFooterCarriesNoBillAndNoSpinner pins what left the row: the bill is the
-// header's, and the spinner is painted into the rule. A footer that repeated
-// either would print one fact twice on one screen.
-func TestFooterCarriesNoBillAndNoSpinner(t *testing.T) {
-	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 100, 30)
-	m.window = 1048576
-	l := m.layoutOf()
-	// The busy turn is the case that used to paint the spinner here.
-	m.busy, m.spin, m.label = true, 0, "thinking"
-	footer := strings.Split(m.view(), "\n")[l.footer]
-	if got := strings.TrimSpace(footer); got != "" {
-		t.Fatalf("the busy footer paints %q, want ground", got)
-	}
-	for _, seg := range m.statusSegs() {
-		if strings.Contains(seg.Text, "thinking") || strings.Contains(seg.Text, spinnerFrames[0]) {
-			t.Fatalf("the footer still carries the spinner: %q", seg.Text)
+// TestFooterCarriesNoBill pins what left the row for good: the bill is the
+// header's, and a footer that repeated it would print one fact twice on one
+// screen. The spinner is not in this test because it does come back, in the one
+// case the rule cannot paint it; TestBusyMarkFallsBackToTheFooter covers that.
+func TestFooterCarriesNoBill(t *testing.T) {
+	for _, rows := range []int{30, 3} {
+		m := modelFor(t, billedLog(t, 12000, 10, 0.42), 100, rows)
+		m.window = 1048576
+		m.busy, m.spin, m.label = true, 0, "thinking"
+		l := m.layoutOf()
+		footer := strings.Split(m.view(), "\n")[l.footer]
+		if strings.Contains(footer, "ctx") {
+			t.Fatalf("%d rows: the footer carries the bill: %q", rows, footer)
 		}
-		if strings.Contains(seg.Text, "ctx") {
-			t.Fatalf("the footer still carries the bill: %q", seg.Text)
+		for _, seg := range m.statusSegs(l) {
+			if strings.Contains(seg.Text, "ctx") {
+				t.Fatalf("%d rows: statusSegs carries the bill: %q", rows, seg.Text)
+			}
+		}
+	}
+}
+
+// TestBusyMarkFallsBackToTheFooter pins the busy mark's one fallback: the rule
+// is its home, but a frame too short for a rule row, or a row too narrow for a
+// caption, would otherwise paint no mark at all and a long turn would read as a
+// hung program. The footer takes the mark in exactly those two cases, in the
+// working colour, and gives it back the moment the rule can carry it.
+func TestBusyMarkFallsBackToTheFooter(t *testing.T) {
+	frame := spinnerFrames[0]
+	tests := []struct {
+		name       string
+		cols, rows int
+		prompt     string
+		wantRule   bool
+		// word is how much of the label the row must hold. A row too narrow for
+		// the whole word keeps its start, which is the mark's identity.
+		word string
+	}{
+		// A three-row frame has no rule: header, body, footer.
+		{"no rule row", 40, 3, "", false, "running"},
+		// A prompt tall enough to take the rule's row on a short frame.
+		{"a tall prompt on a short frame", 40, 8, "1\n2\n3\n4\n5\n6", false, "running"},
+		// Too narrow for a caption, with a rule present: the mark moves down
+		// rather than the row growing past the pane.
+		{"no room for a caption", 6, 12, "", false, "r"},
+		// A rule with room keeps the mark, and the footer stays quiet.
+		{"a rule that fits", 80, 24, "", true, "running"},
+	}
+	for _, tc := range tests {
+		m := modelFor(t, billedLog(t, 12000, 10, 0.42), tc.cols, tc.rows)
+		m.window = 1048576
+		m.busy, m.spin, m.label = true, 0, "running"
+		if tc.prompt != "" {
+			m.prompt = []rune(tc.prompt)
+		}
+		l := m.layoutOf()
+		rows := strings.Split(m.view(), "\n")
+		rule := ""
+		if l.rule >= 0 {
+			rule = rows[l.rule]
+		}
+		footer := ""
+		if l.footer >= 0 {
+			footer = rows[l.footer]
+		}
+		if tc.wantRule {
+			if l.rule < 0 {
+				t.Fatalf("%s: the frame dropped the rule", tc.name)
+			}
+			if !strings.Contains(rule, frame) || !strings.Contains(rule, tc.word) {
+				t.Fatalf("%s: the rule = %q, want the busy mark", tc.name, rule)
+			}
+			if strings.TrimSpace(footer) != "" {
+				t.Fatalf("%s: the footer also speaks: %q", tc.name, footer)
+			}
+			continue
+		}
+		if strings.Contains(rule, frame) {
+			t.Fatalf("%s: the rule still carries the mark: %q", tc.name, rule)
+		}
+		// The label clips to what the row holds, the way the old footer's mark
+		// did: the spinner and the start of the word are the mark's identity.
+		if !strings.Contains(footer, frame) || !strings.Contains(footer, tc.word) {
+			t.Fatalf("%s: footer = %q, want the busy mark", tc.name, footer)
+		}
+		// The mark keeps the working ink wherever it lands.
+		painted := false
+		for _, seg := range m.statusSegs(l) {
+			if !strings.Contains(seg.Text, frame) {
+				continue
+			}
+			painted = true
+			if seg.FG != th.States["working"].Colour {
+				t.Fatalf("%s: the mark's ink is %v, want the working colour", tc.name, seg.FG)
+			}
+		}
+		if !painted {
+			t.Fatalf("%s: statusSegs paints no mark", tc.name)
+		}
+		// The row still fits the pane with the mark on it.
+		if got := cells.Cells(footer); got != m.cols {
+			t.Fatalf("%s: the footer is %d cells, want the pane's %d", tc.name, got, m.cols)
+		}
+	}
+
+	// The empty label still reads as the fallback word, in the footer as in the
+	// rule.
+	m := modelFor(t, fakeLog(t, "main", userRecord("go")), 40, 3)
+	m.busy, m.spin, m.label = true, 0, ""
+	l := m.layoutOf()
+	if footer := strings.Split(m.view(), "\n")[l.footer]; !strings.Contains(footer, frame+" thinking") {
+		t.Fatalf("the fallback footer = %q, want the default label", footer)
+	}
+}
+
+// TestBusyMarkIsNeverPaintedTwice pins the boundary: whichever row carries the
+// mark, it carries it alone. Two marks on one frame would be one turn counted
+// twice.
+func TestBusyMarkIsNeverPaintedTwice(t *testing.T) {
+	frame := spinnerFrames[0]
+	for _, cols := range []int{4, 6, 8, 12, 20, 40, 80} {
+		for _, rows := range []int{3, 6, 10, 24} {
+			m := modelFor(t, fakeLog(t, "main", userRecord("go")), cols, rows)
+			m.busy, m.spin, m.label = true, 0, "running"
+			view := m.view()
+			if got := strings.Count(view, frame); got > 1 {
+				t.Fatalf("%dx%d: the frame paints the mark %d times:\n%s", cols, rows, got, view)
+			}
 		}
 	}
 }

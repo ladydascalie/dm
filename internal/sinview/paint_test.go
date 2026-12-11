@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -398,33 +399,113 @@ func TestHeaderPaintsTheBillFlushRightInTheMeterColour(t *testing.T) {
 	}
 }
 
-// TestHeaderNamesNoSessionAndNoSin pins what left the header: the program's own
-// name and the session id. The frame is one conversation, so neither fact earns
-// a cell, and the picker before a session exists names nothing either.
-func TestHeaderNamesNoSessionAndNoSin(t *testing.T) {
-	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 120, 20)
-	m.window = 1048576
-	m.workspace = "/home/b/Code/Personal/dm"
-	l := m.layoutOf()
-	for _, state := range []struct {
-		name string
-		set  func()
-	}{
-		{"open session", func() {}},
-		{"no session yet", func() { m.session = "" }},
-		{"picker before the choice", func() { m.session = ""; m.resumeOpen = true }},
+// TestHeaderNamesNoSession pins what left the header: the session id. The frame
+// is one conversation, so its name earns no cell, and the picker before a
+// session exists names nothing either.
+//
+// The assertion looks for the session between the separators, which is where the
+// header would paint it, not for a substring of the whole row. A substring
+// search would fail for a checkout named sin-* or a model whose vendor is main,
+// and neither has anything to do with a session.
+func TestHeaderNamesNoSession(t *testing.T) {
+	for _, tc := range []struct{ workspace, model string }{
+		{"/home/b/Code/Personal/dm", "test/model"},
+		{"/w/sin-chrome-w1", "test/model"},
+		{"/home/b/Code/myp/main", "test/model"},
+		{"/home/b/Code/Personal/dm", "acme/main"},
 	} {
-		state.set()
-		header := plainRow(m.headerRow(l))
-		if strings.Contains(header, "sin") {
-			t.Errorf("%s: header = %q, want no program name", state.name, header)
+		m := modelFor(t, fakeLog(t, "fixture-session", userRecord("go")), 120, 20)
+		m.workspace, m.modelID = tc.workspace, tc.model
+		l := m.layoutOf()
+		for _, state := range []struct {
+			name string
+			set  func()
+		}{
+			{"open session", func() {}},
+			{"no session yet", func() { m.session = "" }},
+			{"picker before the choice", func() { m.session = ""; m.resumeOpen = true }},
+		} {
+			state.set()
+			// A session id is painted as its own run between two separators, so
+			// that is the shape to look for. The legal name and model stay, so
+			// the test cannot pass by the header painting nothing.
+			var runs []string
+			for _, seg := range m.headerRow(l) {
+				runs = append(runs, seg.Text)
+			}
+			for i, text := range runs {
+				if i == 0 || i == len(runs)-1 {
+					continue
+				}
+				if text == " · "+m.session && m.session != "" {
+					t.Errorf("%s (%s, %s): the header paints the session id: %v", state.name, tc.workspace, tc.model, runs)
+				}
+				if strings.Contains(text, "fixture-session") {
+					t.Errorf("%s (%s, %s): the session id is on the header: %v", state.name, tc.workspace, tc.model, runs)
+				}
+				if strings.Contains(text, "· resume") {
+					t.Errorf("%s (%s, %s): the header names the picker: %v", state.name, tc.workspace, tc.model, runs)
+				}
+			}
+			row := plainRow(m.headerRow(l))
+			if !strings.Contains(row, shortModel(tc.model)) {
+				t.Errorf("%s (%s, %s): the header lost the model: %q", state.name, tc.workspace, tc.model, row)
+			}
+			if base := filepath.Base(tc.workspace); !strings.Contains(row, base[min(len(base)-1, 3):]) {
+				t.Errorf("%s (%s, %s): the header lost the workspace: %q", state.name, tc.workspace, tc.model, row)
+			}
 		}
-		if strings.Contains(header, "main") {
-			t.Errorf("%s: header = %q, want no session id", state.name, header)
+	}
+}
+
+// TestHeaderKeepsTheNameOnANarrowPane pins the floor under the left half: at 20
+// and 12 columns the header still names where the view runs, and the bill gives
+// way instead. A header that painted only the bill would say nothing about the
+// directory, which is the one reason the name is on the row at all.
+func TestHeaderKeepsTheNameOnANarrowPane(t *testing.T) {
+	for _, cols := range []int{20, 12} {
+		m := modelFor(t, billedLog(t, 12000, 10, 0.42), cols, 20)
+		m.window = 1048576
+		m.workspace = "/home/b/Code/Personal/dm"
+		l := m.layoutOf()
+		segs := m.headerRow(l)
+		row := plainRow(segs)
+		if got := segment.SegCells(segs); got != m.cols {
+			t.Fatalf("%d cols: the header is %d cells, want the pane's %d", cols, got, m.cols)
 		}
-		if strings.Contains(header, "resume") {
-			t.Errorf("%s: header = %q, want no resume mark", state.name, header)
+		// The name leads the row and reaches the end of it.
+		if trimmed := strings.TrimSpace(row); !strings.HasPrefix(trimmed, "dm") && !strings.HasSuffix(trimmed, "dm") {
+			t.Errorf("%d cols: the header = %q, want the workspace's name", cols, row)
 		}
+		// The bill yielded: what it paints is shorter than the bill it folded.
+		if bill := m.meter(); bill != "" && strings.Contains(row, bill) {
+			t.Errorf("%d cols: the header = %q, want the bill folded, not the whole %q", cols, row, bill)
+		}
+	}
+}
+
+// TestHeaderElidesTheNameFromTheHead pins the direction of the cut: the end of
+// the name is what survives, so two checkouts that differ at the end still read
+// apart on a pane too narrow for either name whole.
+func TestHeaderElidesTheNameFromTheHead(t *testing.T) {
+	rows := map[string]string{}
+	for _, ws := range []string{"/w/sin-chrome-w1", "/w/sin-chrome-w2"} {
+		m := modelFor(t, billedLog(t, 12000, 10, 0.42), 30, 20)
+		m.window = 1048576
+		m.workspace = ws
+		rows[ws] = plainRow(m.headerRow(m.layoutOf()))
+	}
+	a, b := rows["/w/sin-chrome-w1"], rows["/w/sin-chrome-w2"]
+	if a == b {
+		t.Fatalf("two checkouts paint the same header at 30 columns: %q", a)
+	}
+	// Both keep the end of their name, which is where they differ.
+	if !strings.Contains(a, "w1") || !strings.Contains(b, "w2") {
+		t.Fatalf("the cut took the end of the name: %q and %q", a, b)
+	}
+	// And neither paints the head of the name, which is the part they share.
+	if strings.HasPrefix(strings.TrimSpace(a), "sin-chrome") {
+		t.Fatalf("the header kept the head of the name: %q", a)
 	}
 }
 
