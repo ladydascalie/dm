@@ -46,6 +46,7 @@ A command is the first word after `dm`. With no command, `dm` attaches to a sess
 | `dm sin` | `[--once] [--resume] [--rounds N] [-p text] [--prompt\|--stats\|--config\|--tools\|--skills\|--mcp\|--routes] [--mcp-call <server> <tool> <json>]` | open a live conversation over a fresh sin session log, or answer one headless switch | `dm sin -p 'what changed today?'` |
 | `dm status` | `[pane]` | show OSC 7501 agent status | `dm status w1p1` |
 | `dm list` | `-` | print panes as a table, or the raw tree with --json | `dm list` |
+| `dm census` | `[-s name] [--json]` | print the real load of every session: panes, ring budget and measured bytes per second | `dm census -s main` |
 | `dm dash` | `[-s name]` | print the palette rows | `dm dash` |
 | `dm peek` | `<id> [--lines N]` | print the screen a palette row lands on | `dm peek w1p1 --lines 10` |
 | `dm wait` | `<pane> [--timeout D]` | stream a pane's output until a command ends, the next one when nothing runs, then name the exit code | `dm wait w1p1 --timeout 10m` |

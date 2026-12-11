@@ -696,6 +696,8 @@ func Run(argv []string) error {
 		return runSinVerb(root, argv[1:])
 	case "mcp":
 		return runMCPVerb(root, argv[1:])
+	case "census":
+		return runCensusVerb(root, argv[0], argv[1:])
 	case "list":
 		return runListVerb(root, argv[0], argv[1:])
 	case "secret":

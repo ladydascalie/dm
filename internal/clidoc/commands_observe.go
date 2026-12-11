@@ -43,6 +43,17 @@ var observeCommands = []cliCommand{
 		group: groupObserve,
 	},
 	{
+		name:    "census",
+		args:    "[-s name] [--json]",
+		summary: "print the real load of every session: panes, ring budget and measured bytes per second",
+		flags: []cliFlag{
+			{"s", "name", "session name; without it every session on the machine"},
+			{"json", "", "print the rows as JSON"},
+		},
+		example: `dm census -s main`,
+		group:   groupObserve,
+	},
+	{
 		name:    "dash",
 		args:    "[-s name]",
 		summary: "print the palette rows",
