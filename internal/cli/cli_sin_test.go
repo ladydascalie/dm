@@ -413,3 +413,27 @@ func TestSinConfigNamesTheAllowance(t *testing.T) {
 		t.Errorf("--rounds 5 printed no such row, missing %q:\n%s", want, out)
 	}
 }
+
+// TestSinRoutesNeedsTheKey pins the one line --routes fails with when the run
+// has no key: the table carries throughput and only the key reads it.
+func TestSinRoutesNeedsTheKey(t *testing.T) {
+	sinWork(t)
+	var errOut string
+	testutil.CaptureStdout(t, func() {
+		errOut = captureStderr(t, func() {
+			err := Run([]string{"sin", "--routes"})
+			if err == nil {
+				t.Fatal("dm sin --routes with no key = nil, want an exit")
+			}
+			if !strings.Contains(err.Error(), "exited 1") {
+				t.Errorf("err = %v, want the exit code named", err)
+			}
+		})
+	})
+	if !strings.Contains(errOut, "--routes needs the key") {
+		t.Fatalf("stderr = %q, want the key named", errOut)
+	}
+	if !strings.Contains(errOut, "the host table carries throughput") {
+		t.Fatalf("stderr = %q, want the reason", errOut)
+	}
+}

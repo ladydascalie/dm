@@ -30,6 +30,8 @@ type Headless struct {
 	Skills bool
 	// MCP is --mcp: list sin's MCP servers and declared tools.
 	MCP bool
+	// Routes is --routes: print the host table for the current model.
+	Routes bool
 	// MCPCall is --mcp-call: one tool call through one server, no model.
 	MCPCall *MCPCall
 }
@@ -43,7 +45,7 @@ type MCPCall struct {
 
 // Active reports whether a headless switch was set.
 func (h Headless) Active() bool {
-	return h.OneShot != "" || h.Prompt || h.Stats || h.Config || h.Tools || h.Skills || h.MCP || h.MCPCall != nil
+	return h.OneShot != "" || h.Prompt || h.Stats || h.Config || h.Tools || h.Skills || h.MCP || h.Routes || h.MCPCall != nil
 }
 
 // runHeadless answers one headless request. Only -p needs a key: the reports
@@ -95,10 +97,45 @@ func runHeadless(ctx context.Context, o Options, id string) int {
 			fmt.Fprintf(o.ErrOut, "sin: %v\n", err)
 			return 1
 		}
+	case o.Headless.Routes:
+		return runRoutes(ctx, o, cfg, sessions, id)
 	case o.Headless.Stats:
 		return runStats(o, cfg, sessions, id)
 	default:
 		return runOneShot(ctx, o, cfg, sessions, cfgErr, id)
+	}
+	return 0
+}
+
+// routeReader is the router --routes reads with. It is a variable so a test can
+// point the fetch at its own server: the shipped one reaches OpenRouter, and a
+// test that did so would need the network and a bill.
+var routeReader = func(cfg sin.Config) *sin.Router {
+	return &sin.Router{Key: cfg.Key, Floor: cfg.RouteFloor}
+}
+
+// runRoutes prints the host table for the current model and exits. The table
+// carries throughput, so it needs the key: a keyless run fails with one line
+// instead of an empty table that reads as a model with no hosts.
+func runRoutes(ctx context.Context, o Options, cfg sin.Config, sessions, id string) int {
+	if cfg.Key == "" {
+		fmt.Fprintln(o.ErrOut, "sin: --routes needs the key: the host table carries throughput and only the key reads it")
+		return 1
+	}
+	// A one-shot or a named session may already hold a decision, so the report
+	// names the model it is about rather than guessing.
+	if id != "" {
+		if log, err := sin.OpenSession(sessions, id); err == nil {
+			if last, ok := log.LastRoute(); ok {
+				cfg.Model = last.Model
+			}
+			_ = log.Close()
+		}
+	}
+	table := routeReader(cfg).Route(ctx, cfg.Model)
+	table.Render(o.Out)
+	if table.Err != nil {
+		return 1
 	}
 	return 0
 }

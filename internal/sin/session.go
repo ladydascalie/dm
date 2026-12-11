@@ -283,6 +283,45 @@ func (s *Session) noteUsage(u *Usage, model string, chars ReqChars) error {
 	return s.write(Record{Kind: "usage", Note: note, Usage: u, Model: model, Chars: &chars})
 }
 
+// route records one routing decision: the host the request was pinned to, the
+// whole order beside it, and the host's own numbers. It is written when a host
+// is first decided for a model and floor, and again when that pick changes, so
+// the transcript carries one line per decision and never one per turn. A failed
+// lookup writes nothing: a failure is not a decision.
+func (s *Session) route(t RouteTable) error {
+	if t.Err != nil || !t.Pinned() {
+		return nil
+	}
+	body, err := json.Marshal(t)
+	if err != nil {
+		return err
+	}
+	// The note is what a reader keys on: the pick and the floor it was picked
+	// under. It is also what the transcript line is built from, so the record
+	// and the line cannot disagree.
+	note := fmt.Sprintf("%s %s", t.Rows[0].Name, RouteFloorLabel(t.Floor))
+	return s.write(Record{Kind: "route", Note: note, Body: string(body), Model: t.Model})
+}
+
+// LastRoute reads the last route decision a log holds, so a fresh frame and a
+// replayed one agree about the pick. ok is false when the log has none.
+func (s *Session) LastRoute() (RouteTable, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for i := len(s.recs) - 1; i >= 0; i-- {
+		r := s.recs[i]
+		if r.Kind != "route" || r.Body == "" {
+			continue
+		}
+		var t RouteTable
+		if err := json.Unmarshal([]byte(r.Body), &t); err != nil {
+			return RouteTable{}, false
+		}
+		return t, true
+	}
+	return RouteTable{}, false
+}
+
 // think records the model's reasoning for a turn. It is not a wire message: the
 // model does not read it back, and the transcript shows it only on request.
 func (s *Session) think(body string) error {

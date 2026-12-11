@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -44,6 +46,12 @@ type Config struct {
 	// Nothing else invents an allowance, because a number the operator never
 	// set is a question they never asked for.
 	Rounds int
+	// RouteFloor is the context window a routed host must hold: the guard's
+	// context floor. The file sets it with `route-context`, SIN_ROUTE_CONTEXT
+	// overrides the file for one run, and a session may move it. Zero is no
+	// floor, which is the setting's `off`; a config that names none runs at
+	// RouteFloorDefault.
+	RouteFloor int
 	// Runtime names the interpreter the run tool drives. "auto" probes the
 	// PATH at call time; any other value must resolve at call time.
 	Runtime string
@@ -139,10 +147,11 @@ func refuseLoad(c Config, err error) (Config, error) {
 // fileSettings is what Dir/config.kdl may set. Env wins over it, so a one-off
 // run never needs an edit.
 type fileSettings struct {
-	Model     string
-	TurnLimit *int
-	Rounds    *int
-	Runtime   string
+	Model      string
+	TurnLimit  *int
+	Rounds     *int
+	RouteFloor *int
+	Runtime    string
 	// MCPConfig moves the MCP file a run reads.
 	MCPConfig string
 	// SkillsHide are the skills sin keeps out of the advertisement.
@@ -154,10 +163,11 @@ type fileSettings struct {
 func LoadConfig() (Config, error) {
 	dir := filepath.Join(configHome(), "sin")
 	c := Config{
-		Model:   os.Getenv("SIN_MODEL"),
-		Dir:     dir,
-		State:   filepath.Join(stateHome(), "sin"),
-		Runtime: RuntimeAuto,
+		Model:      os.Getenv("SIN_MODEL"),
+		Dir:        dir,
+		State:      filepath.Join(stateHome(), "sin"),
+		Runtime:    RuntimeAuto,
+		RouteFloor: RouteFloorDefault,
 	}
 	fs, err := readSettings(dir)
 	if err != nil {
@@ -165,6 +175,9 @@ func LoadConfig() (Config, error) {
 	}
 	if fs.Model != "" {
 		c.Model = fs.Model
+	}
+	if fs.RouteFloor != nil {
+		c.RouteFloor = *fs.RouteFloor
 	}
 	c.SkillsHide = fs.SkillsHide
 
@@ -179,6 +192,16 @@ func LoadConfig() (Config, error) {
 		return refuseLoad(c, err)
 	}
 	c.Rounds, c.TurnLimit = caps.Rounds, caps.TurnLimit
+	// The context floor is a number or the word off, so a value that does not
+	// parse is refused where it is read rather than routing on a floor nobody
+	// meant. The environment wins for one run, like the other doors.
+	if v := os.Getenv("SIN_ROUTE_CONTEXT"); v != "" {
+		floor, ok := parseRouteFloor(v)
+		if !ok {
+			return refuseLoad(c, &ConfigError{Err: fmt.Errorf("SIN_ROUTE_CONTEXT wants 500k, 1m, 250000 or off, got %q", v)})
+		}
+		c.RouteFloor = floor
+	}
 	runtime, err := runtimeSetting(fs.Runtime, os.Getenv("SIN_RUNTIME"))
 	if err != nil {
 		return refuseLoad(c, err)
@@ -360,7 +383,7 @@ func parseSettings(src string) (fileSettings, error) {
 			return fs, refusal(t.Line, "budget is gone: sin warns on the model's window and folds only when you ask")
 		}
 		switch t.Value {
-		case "model", "turn-limit", "rounds", "runtime", "mcp-config", "skills-hide":
+		case "model", "turn-limit", "rounds", "route-context", "runtime", "mcp-config", "skills-hide":
 		default:
 			return fs, refusal(t.Line, "unknown node %q", t.Value)
 		}
@@ -440,6 +463,17 @@ func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 		fs.Runtime = v.Value
 		return nil
 	}
+	if name == "route-context" {
+		// The grammar is the guard's /context-floor: 500k, 1m, 250000, off.
+		// It is checked at its line, so a session never routes on a floor the
+		// operator did not mean.
+		floor, ok := parseRouteFloor(v.Value)
+		if !ok {
+			return refusal(v.Line, "%s wants 500k, 1m, 250000 or off, got %q", name, v.Value)
+		}
+		fs.RouteFloor = &floor
+		return nil
+	}
 	n, err := strconv.Atoi(v.Value)
 	if name == "rounds" {
 		// A round count has a floor as well as a type: a turn of no rounds
@@ -455,6 +489,60 @@ func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 	}
 	fs.TurnLimit = &n
 	return nil
+}
+
+// routeFloorMax bounds a context floor at a size no model has, so a typo is
+// refused here instead of becoming a floor nothing can clear. The guard has no
+// such bound; it is the one place this parse is stricter.
+const routeFloorMax = 2_000_000_000
+
+// routeFloorGrammar is the guard's /context-floor pattern: digits with an
+// optional fraction, then k or m. Underscores and commas are stripped before
+// the match, exactly as the guard strips them.
+var routeFloorGrammar = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)\s*([km])?$`)
+
+// parseRouteFloor reads the guard's /context-floor grammar: a count, k for
+// thousands or m for millions, underscores and commas ignored, or off for no
+// floor. Zero is the same as off.
+func parseRouteFloor(raw string) (int, bool) {
+	text := strings.NewReplacer("_", "", ",", "").Replace(strings.ToLower(strings.TrimSpace(raw)))
+	if text == "off" {
+		return 0, true
+	}
+	m := routeFloorGrammar.FindStringSubmatch(text)
+	if m == nil {
+		return 0, false
+	}
+	unit := 1.0
+	switch m[2] {
+	case "k":
+		unit = 1_000
+	case "m":
+		unit = 1_000_000
+	}
+	n, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0, false
+	}
+	tokens := math.Round(n * unit)
+	if tokens > routeFloorMax {
+		return 0, false
+	}
+	return int(tokens), true
+}
+
+// ParseRouteFloor is parseRouteFloor for a caller outside the package: the
+// session's /route-floor parses a typed value with the same grammar the file
+// and the environment use, so the three doors cannot drift apart.
+func ParseRouteFloor(raw string) (int, bool) { return parseRouteFloor(raw) }
+
+// RouteFloorLabel is the context floor as the guard spells it: 500k, 1m,
+// or off when nothing is floored.
+func RouteFloorLabel(floor int) string {
+	if floor <= 0 {
+		return "off"
+	}
+	return ContextSize(floor)
 }
 
 // apiKey resolves the OpenRouter key: env first, then sin's own config, then

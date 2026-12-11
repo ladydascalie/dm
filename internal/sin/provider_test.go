@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -151,6 +153,9 @@ func testAgent(t *testing.T, url string) *Agent {
 	cfg := Config{Key: "k", Model: "test/model", Workspace: root}
 	a := NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }})
 	a.client.URL = url
+	// The stub serves completions only, so the session pins nothing: no host
+	// list describes a stub.
+	a.client.Router = nil
 	return a
 }
 
@@ -379,5 +384,369 @@ func TestReadStreamKeepsTheReasoning(t *testing.T) {
 	}
 	if msg.Content != "answer" || text.String() != "answer" {
 		t.Fatalf("content = %q, sink = %q", msg.Content, text.String())
+	}
+}
+
+// fakeOrder is a HostOrder a test scripts and counts, so the client's asks are
+// visible without a second server.
+type fakeOrder struct {
+	mu     sync.Mutex
+	order  []string
+	err    error
+	calls  int
+	models []string
+}
+
+func (f *fakeOrder) Order(_ context.Context, model string) ([]string, []RouteHost, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.models = append(f.models, model)
+	return f.order, nil, f.err
+}
+
+func (f *fakeOrder) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// wireBody is one recorded request body, decoded.
+type wireBody struct {
+	Provider *struct {
+		Order          []string `json:"order"`
+		AllowFallbacks *bool    `json:"allow_fallbacks"`
+		MinContext     *int     `json:"min_context"`
+	} `json:"provider"`
+}
+
+// bodyServer answers completions and records every request body, so a test
+// reads what the client actually sent.
+type bodyServer struct {
+	*httptest.Server
+	mu     sync.Mutex
+	bodies []string
+}
+
+func newBodyServer(t *testing.T, answer func(w http.ResponseWriter)) *bodyServer {
+	t.Helper()
+	b := &bodyServer{}
+	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		b.mu.Lock()
+		b.bodies = append(b.bodies, string(raw))
+		b.mu.Unlock()
+		answer(w)
+	}))
+	t.Cleanup(b.Close)
+	return b
+}
+
+func (b *bodyServer) sent(t *testing.T, i int) (wireBody, string) {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if i < 0 || i >= len(b.bodies) {
+		t.Fatalf("request %d was never made: %d requests", i, len(b.bodies))
+	}
+	var w wireBody
+	if err := json.Unmarshal([]byte(b.bodies[i]), &w); err != nil {
+		t.Fatalf("body %d is not json: %v", i, err)
+	}
+	return w, b.bodies[i]
+}
+
+// stubTransport answers an OpenRouter URL without the network, so a test can
+// keep the client's real endpoint and still read the body it sent.
+type stubTransport struct {
+	mu     sync.Mutex
+	bodies []string
+	answer string
+}
+
+func (s *stubTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	raw, _ := io.ReadAll(r.Body)
+	s.mu.Lock()
+	s.bodies = append(s.bodies, string(raw))
+	answer := s.answer
+	s.mu.Unlock()
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(answer)),
+		Request:    r,
+	}, nil
+}
+
+// newStubTransport is a client that never leaves the process, recording the
+// bodies it carried.
+func newStubTransport(t *testing.T, answer string) *stubTransport {
+	t.Helper()
+	return &stubTransport{answer: answer}
+}
+
+func (s *stubTransport) client() *http.Client { return &http.Client{Transport: s} }
+
+func (s *stubTransport) sent(t *testing.T, i int) (wireBody, string) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i < 0 || i >= len(s.bodies) {
+		t.Fatalf("request %d was never made: %d requests", i, len(s.bodies))
+	}
+	var w wireBody
+	if err := json.Unmarshal([]byte(s.bodies[i]), &w); err != nil {
+		t.Fatalf("body %d is not json: %v", i, err)
+	}
+	return w, s.bodies[i]
+}
+
+func streamOK(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	fmt.Fprint(w, streamText("hi", 5, 2))
+}
+
+// TestChatPinsTheOrder proves the request carries the ranked hosts and no
+// context field of its own: OpenRouter refuses min_context as an unknown key.
+func TestChatPinsTheOrder(t *testing.T) {
+	srv := newBodyServer(t, streamOK)
+	c := NewClient(Config{Key: "k", Model: "test/model"})
+	c.URL = srv.URL
+	c.Router = &fakeOrder{order: []string{"deepinfra", "creek"}}
+
+	var got strings.Builder
+	msg, _, err := c.Chat(context.Background(),
+		[]Message{{Role: "user", Content: "ping"}}, nil,
+		StreamSink{Text: func(s string) { got.WriteString(s) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Content != "hi" || got.String() != "hi" {
+		t.Fatalf("content = %q, streamed = %q", msg.Content, got.String())
+	}
+
+	wire, raw := srv.sent(t, 0)
+	if wire.Provider == nil {
+		t.Fatalf("the request carried no provider key: %s", raw)
+	}
+	if strings.Join(wire.Provider.Order, ",") != "deepinfra,creek" {
+		t.Fatalf("order = %v, want the router's slugs", wire.Provider.Order)
+	}
+	if wire.Provider.AllowFallbacks == nil || *wire.Provider.AllowFallbacks {
+		t.Fatalf("allow_fallbacks = %v, want false", wire.Provider.AllowFallbacks)
+	}
+	if wire.Provider.MinContext != nil || strings.Contains(raw, "min_context") {
+		t.Fatalf("min_context reached the wire: %s", raw)
+	}
+}
+
+// TestChatAsksTheRoutePerAttempt proves the order is not resolved once at build
+// time: every attempt asks again, so a retry pins the same list a fresh lookup
+// names.
+func TestChatAsksTheRoutePerAttempt(t *testing.T) {
+	fastRetries(t)
+	var attempts atomic.Int32
+	srv := newBodyServer(t, func(w http.ResponseWriter) {
+		if attempts.Add(1) < 3 {
+			http.Error(w, `{"error":{"message":"upstream is busy"}}`, http.StatusServiceUnavailable)
+			return
+		}
+		streamOK(w)
+	})
+	c := NewClient(Config{Key: "k", Model: "test/model"})
+	c.URL = srv.URL
+	router := &fakeOrder{order: []string{"deepinfra"}}
+	c.Router = router
+
+	if _, _, err := c.Chat(context.Background(),
+		[]Message{{Role: "user", Content: "ping"}}, nil, StreamSink{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := router.count(); n != 3 {
+		t.Fatalf("the router was asked %d times, want once per attempt: 3", n)
+	}
+	for i := 0; i < 3; i++ {
+		wire, raw := srv.sent(t, i)
+		if wire.Provider == nil || strings.Join(wire.Provider.Order, ",") != "deepinfra" {
+			t.Fatalf("attempt %d carried no pin: %s", i, raw)
+		}
+	}
+	if models := router.models; len(models) != 3 || models[0] != "test/model" {
+		t.Fatalf("the router was asked for %v, want the client's model", models)
+	}
+}
+
+// TestChatFailsOpenNoOrder pins the three ways a request goes out unpinned: no
+// router, an empty order, and a lookup that failed. Each still streams.
+func TestChatFailsOpenNoOrder(t *testing.T) {
+	cases := []struct {
+		name   string
+		router HostOrder
+	}{
+		{"no router", nil},
+		{"an empty order", &fakeOrder{}},
+		{"a failed lookup", &fakeOrder{order: []string{"deepinfra"}, err: errors.New("the host list is unreachable")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newBodyServer(t, streamOK)
+			c := NewClient(Config{Key: "k", Model: "test/model"})
+			c.URL = srv.URL
+			c.Router = tc.router
+
+			var got strings.Builder
+			msg, _, err := c.Chat(context.Background(),
+				[]Message{{Role: "user", Content: "ping"}}, nil,
+				StreamSink{Text: func(s string) { got.WriteString(s) }})
+			if err != nil {
+				t.Fatalf("the turn did not survive: %v", err)
+			}
+			if msg.Content != "hi" || got.String() != "hi" {
+				t.Fatalf("content = %q, streamed = %q", msg.Content, got.String())
+			}
+			wire, raw := srv.sent(t, 0)
+			if wire.Provider != nil || strings.Contains(raw, "provider") {
+				t.Fatalf("a provider key reached the wire: %s", raw)
+			}
+			if strings.Contains(raw, "min_context") {
+				t.Fatalf("min_context reached the wire: %s", raw)
+			}
+		})
+	}
+}
+
+// TestChatPinsTheShippedRouterOrder proves the whole path: the shipped Router
+// reads an endpoint list, ranks it, and the order it ranks is the one the
+// request pins. The client keeps OpenRouter's URL, so the shipped router is the
+// one asked, and a transport answers instead of the network.
+func TestChatPinsTheShippedRouterOrder(t *testing.T) {
+	router, _, _ := newRouteServer(t, routeBody(hostCreek, hostDeepInfra))
+	slugs, _, err := router.Order(context.Background(), routeTestModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slugs) == 0 || slugs[0] != "deepinfra" {
+		t.Fatalf("order = %v, want the blend's DeepInfra first", slugs)
+	}
+
+	srv := newStubTransport(t, streamText("hi", 5, 2))
+	c := NewClient(Config{Key: "k", Model: routeTestModel})
+	c.HTTP = srv.client()
+	c.Router = router
+
+	if _, _, err := c.Chat(context.Background(),
+		[]Message{{Role: "user", Content: "ping"}}, nil, StreamSink{}); err != nil {
+		t.Fatal(err)
+	}
+	wire, raw := srv.sent(t, 0)
+	if wire.Provider == nil {
+		t.Fatalf("the request carried no provider key: %s", raw)
+	}
+	if got := strings.Join(wire.Provider.Order, ","); got != strings.Join(slugs, ",") {
+		t.Fatalf("pinned %q, want the ranked order %q", got, strings.Join(slugs, ","))
+	}
+	if wire.Provider.Order[0] != "deepinfra" {
+		t.Fatalf("first pinned slug = %q, want deepinfra", wire.Provider.Order[0])
+	}
+	if wire.Provider.AllowFallbacks == nil || *wire.Provider.AllowFallbacks {
+		t.Fatalf("allow_fallbacks = %v, want false", wire.Provider.AllowFallbacks)
+	}
+	if strings.Contains(raw, "min_context") {
+		t.Fatalf("min_context reached the wire: %s", raw)
+	}
+}
+
+// TestChatFailsOpenBelowEveryHost pins the reviewer's case: every host is short
+// of the floor, so the order is empty, the body carries no pin, and the turn
+// still streams. A floor nothing clears costs speed, never the turn.
+func TestChatFailsOpenBelowEveryHost(t *testing.T) {
+	router, _, _ := newRouteServer(t, routeBody(hostCreek, hostDeepInfra))
+	router.Floor = 2_000_000
+	slugs, rows, err := router.Order(context.Background(), routeTestModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(slugs) != 0 {
+		t.Fatalf("order = %v, want nothing over a floor no host holds", slugs)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want both hosts read and none eligible", len(rows))
+	}
+
+	srv := newStubTransport(t, streamText("hi", 5, 2))
+	c := NewClient(Config{Key: "k", Model: routeTestModel})
+	c.HTTP = srv.client()
+	c.Router = router
+
+	var got strings.Builder
+	msg, _, err := c.Chat(context.Background(),
+		[]Message{{Role: "user", Content: "ping"}}, nil,
+		StreamSink{Text: func(s string) { got.WriteString(s) }})
+	if err != nil {
+		t.Fatalf("the turn did not survive a floor nothing clears: %v", err)
+	}
+	if msg.Content != "hi" || got.String() != "hi" {
+		t.Fatalf("content = %q, streamed = %q", msg.Content, got.String())
+	}
+	if wire, raw := srv.sent(t, 0); wire.Provider != nil {
+		t.Fatalf("a pin reached the wire under an empty order: %s", raw)
+	}
+}
+
+// TestChatLeavesTheOrderToItsOwnEndpoint proves the shipped router is not asked
+// for a request sent to another base: its slugs name OpenRouter's hosts and mean
+// nothing at a stub or a gateway.
+func TestChatLeavesTheOrderToItsOwnEndpoint(t *testing.T) {
+	var asks atomic.Int32
+	hosts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asks.Add(1)
+		fmt.Fprint(w, `{"data":{"endpoints":[]}}`)
+	}))
+	defer hosts.Close()
+
+	srv := newBodyServer(t, streamOK)
+	c := NewClient(Config{Key: "k", Model: "test/model"})
+	c.URL = srv.URL
+	c.Router = &Router{Key: "k", URL: hosts.URL, Floor: RouteFloorDefault}
+
+	if _, _, err := c.Chat(context.Background(),
+		[]Message{{Role: "user", Content: "ping"}}, nil, StreamSink{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := asks.Load(); n != 0 {
+		t.Fatalf("the shipped router was asked %d times for a request to another base, want 0", n)
+	}
+	if wire, raw := srv.sent(t, 0); wire.Provider != nil {
+		t.Fatalf("a pin reached a request to another base: %s", raw)
+	}
+}
+
+// TestNewAgentBuildsOneRouterPerSession proves the loop owns the router and
+// shares it, and that a keyless session has none to ask with.
+func TestNewAgentBuildsOneRouterPerSession(t *testing.T) {
+	newAgent := func(t *testing.T, cfg Config) *Agent {
+		t.Helper()
+		log, err := OpenSession(t.TempDir(), "route")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = log.Close() })
+		cfg.Workspace = t.TempDir()
+		prompts := Prompts{System: "system", Fold: "fold"}
+		return NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }})
+	}
+
+	a := newAgent(t, Config{Key: "k", Model: "test/model", RouteFloor: 250_000})
+	r, ok := a.client.Router.(*Router)
+	if !ok {
+		t.Fatalf("Router = %T, want the shipped one", a.client.Router)
+	}
+	if r.Key != "k" || r.Floor != 250_000 {
+		t.Fatalf("router = %+v, want the session's key and floor", r)
+	}
+
+	keyless := newAgent(t, Config{Model: "test/model", RouteFloor: 250_000})
+	if keyless.client.Router != nil {
+		t.Fatalf("a keyless session built a router: %+v", keyless.client.Router)
 	}
 }
