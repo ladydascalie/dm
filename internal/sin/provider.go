@@ -74,6 +74,13 @@ type FuncDecl struct {
 	Parameters  map[string]any `json:"parameters"`
 }
 
+// HostOrder is what the client asks for the order to pin: the slugs, in order.
+// *Router is what sin ships. The seam exists so a test can count the asks; a
+// caller that ranks its own hosts supplies its own.
+type HostOrder interface {
+	Order(ctx context.Context, model string) (slugs []string, rows []RouteHost, err error)
+}
+
 // Client speaks one provider: OpenRouter chat completions over SSE.
 type Client struct {
 	Key   string
@@ -82,6 +89,10 @@ type Client struct {
 	HTTP *http.Client
 	// URL is the endpoint. Empty means OpenRouter's.
 	URL string
+	// Router pins each request to the hosts it ranks. Nil leaves the order to
+	// OpenRouter, which is also what a failed lookup does: routing costs money,
+	// never a turn.
+	Router HostOrder
 }
 
 // NewClient builds a client from the resolved config.
@@ -140,7 +151,7 @@ func (c *Client) Chat(ctx context.Context, msgs []Message, tools []ToolDecl, sin
 // typed error so Chat can decide whether the same request is worth sending
 // again without reading a message.
 func (c *Client) once(ctx context.Context, msgs []Message, tools []ToolDecl, sink StreamSink) (*Message, *Usage, error) {
-	body, err := json.Marshal(c.request(msgs, tools))
+	body, err := json.Marshal(c.request(ctx, msgs, tools))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -219,7 +230,7 @@ func overflow(err error) bool {
 	return strings.Contains(b, "context length") || strings.Contains(b, "maximum context")
 }
 
-func (c *Client) request(msgs []Message, tools []ToolDecl) map[string]any {
+func (c *Client) request(ctx context.Context, msgs []Message, tools []ToolDecl) map[string]any {
 	wire := make([]map[string]any, len(msgs))
 	for i, msg := range msgs {
 		wire[i] = wireMessage(msg)
@@ -233,7 +244,37 @@ func (c *Client) request(msgs []Message, tools []ToolDecl) map[string]any {
 	if len(tools) > 0 {
 		req["tools"] = tools
 	}
+	if provider := c.routeOrder(ctx); provider != nil {
+		req["provider"] = provider
+	}
 	return req
+}
+
+// routeOrder is the pin the request carries, or nil when nothing is pinned.
+//
+// A lookup that fails and an order that comes back empty both leave the body
+// alone: the guard fails open, so a routing failure costs money, not a turn.
+//
+// The shipped Router ranks OpenRouter's own endpoint list, so it is asked only
+// for a request that goes to OpenRouter. Its slugs name OpenRouter's hosts and
+// mean nothing at another base: a stub, a gateway, a test server. A caller that
+// supplies its own HostOrder decides that for itself, and is asked either way.
+//
+// min_context is never sent: OpenRouter refuses it as an unknown key under
+// provider with HTTP 400, which is why the guard filters endpoints and pins the
+// order instead.
+func (c *Client) routeOrder(ctx context.Context) map[string]any {
+	if c.Router == nil {
+		return nil
+	}
+	if _, shipped := c.Router.(*Router); shipped && c.URL != "" && c.URL != defaultEndpoint {
+		return nil
+	}
+	order, _, err := c.Router.Order(ctx, c.Model)
+	if err != nil || len(order) == 0 {
+		return nil
+	}
+	return map[string]any{"order": order, "allow_fallbacks": false}
 }
 
 // wireMessage is one message as the provider reads it. Images become content

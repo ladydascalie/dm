@@ -168,6 +168,38 @@ The node table is data: `configdoc.ConfigNodes`
 default and its effect. `dm man` and `dm html` print it. `dm html` opens every
 table here, with the keymaps and the theme keys, as one page in the browser.
 
+## sin's config file
+
+sin keeps its settings in a second file under its own directory, not in dm's:
+`$XDG_CONFIG_HOME/sin/config.kdl`, or `$HOME/.config/sin/config.kdl` when
+`XDG_CONFIG_HOME` is unset. `LoadConfig` (`internal/sin/config.go#LoadConfig`)
+reads it, and `readSettings` (`internal/sin/config.go#readSettings`) is the
+reader. It is the same KDL shape as dm's, one node per line, but it parses
+through sin's own scanner rather than dm's keymap parser.
+
+The nodes are `model`, `turn-limit`, `rounds`, `route-context`, `runtime`,
+`mcp-config` and `skills-hide` (`internal/sin/config.go#parseSettings`). A node
+sin does not know is refused at its line, and so is a node it knows a second
+time. A refused file answers nothing: even `dm sin --config` exits non-zero
+rather than print a half-built config dressed as a setting.
+
+Every node that can move for one run has an environment override that wins over
+the file: `SIN_MODEL`, `SIN_TURN_LIMIT`, `SIN_ROUNDS`, `SIN_ROUTE_CONTEXT` and
+`SIN_RUNTIME`. A bad environment value is refused with no file and no line,
+because the value came from neither.
+
+`SIN_BUDGET` is the exception, and it is dead. It named a fold threshold the
+harness no longer has, so sin prints one line saying it is not read and carries
+on (`internal/sin/config.go#LoadConfig`). Nothing in the tree folds on a budget:
+the header warns on the model's own window instead.
+
+`route-context` is the routing floor and the newest node
+(`internal/sin/config.go#Config.RouteFloor`). It takes `500k`, `1m`, `250000` or
+`off`, and `ParseRouteFloor` (`internal/sin/config.go#ParseRouteFloor`) is the
+one parser the file, `SIN_ROUTE_CONTEXT` and the session's `/route-floor` share,
+so the three doors cannot drift. The default is 500 thousand tokens. What the
+floor does is in [Harnesses](13-harnesses.md#host-routing).
+
 ## Load order and overrides
 
 ```mermaid

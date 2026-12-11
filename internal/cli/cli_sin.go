@@ -56,6 +56,7 @@ func runSinVerb(root string, args []string) error {
 			Tools:   c.toolsPrint,
 			Skills:  c.skillsPrint,
 			MCP:     c.mcpPrint,
+			Routes:  c.routesPrint,
 			MCPCall: call,
 		},
 	})

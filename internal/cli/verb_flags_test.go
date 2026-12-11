@@ -139,6 +139,7 @@ var flagDefaults = map[string]string{
 	"interval": "1s", "once": "false", "no-wait": "false", "task": "", "group": "",
 	"p": "", "prompt": "false", "stats": "false", "config": "false",
 	"tools": "false", "skills": "false", "mcp": "false", "mcp-call": "false", "rounds": "",
+	"routes": "false",
 	"resume": "false",
 }
 
@@ -187,6 +188,7 @@ var fieldFlag = map[string]string{
 	"interval": "interval", "once": "once", "noWait": "no-wait",
 	"oneShot": "p", "resume": "resume", "rounds": "rounds", "promptReport": "prompt", "statsPrint": "stats",
 	"configPrint": "config", "toolsPrint": "tools", "skillsPrint": "skills", "mcpPrint": "mcp", "mcpCall": "mcp-call",
+	"routesPrint": "routes",
 }
 
 // cmdFlagsMethods are the methods the walk recurses into. parse is missing on

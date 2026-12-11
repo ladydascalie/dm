@@ -17,6 +17,14 @@ import (
 // "present" never hides where the value came from.
 func ReportConfig(w io.Writer, cfg Config) {
 	fmt.Fprintf(w, "model    %s\n", cfg.Model)
+	// The routing floor sits beside the model because it is the other half of
+	// the same choice: which hosts may carry a call. The label is the guard's,
+	// so the file, the environment and this row read one way.
+	if cfg.RouteFloor > 0 {
+		fmt.Fprintf(w, "%-8s %s ctx\n", "route", RouteFloorLabel(cfg.RouteFloor))
+	} else {
+		fmt.Fprintf(w, "%-8s off\n", "route")
+	}
 	windowRow(w, cfg)
 	// The cap is off unless the file or the environment sets one, so the
 	// ordinary row says off.

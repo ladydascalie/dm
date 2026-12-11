@@ -11,14 +11,21 @@ plane should own this.
 
 ## Hard and soft inference
 
-Hard inference is the datacenter's contract: the weights, the serving, the
-routing. It arrives at the edge as tokens, a cost and an error. Nothing in this
-repository can change it and nothing in it tries to.
+Hard inference is the datacenter's contract: the weights and the serving. It
+arrives at the edge as tokens, a cost and an error, and nothing here changes
+them.
 
 Soft inference is everything near the machine and the user: which context goes
 in, which tools exist, when the conversation folds, when the harness asks, what
 it verifies. That is where most of the cost and most of the outcome is decided,
 and it is what `internal/sin/agent.go#Agent` runs.
+
+Routing sits between the two, and it is soft. Which host serves a call is a
+policy the client picks per request, and sin picks it. The `Router`
+(`internal/sin/route.go#Router`) reads the model's OpenRouter endpoint list,
+ranks the hosts on the blended cost this account pays, and pins the request to
+that order (`internal/sin/provider.go#Client.routeOrder`). No datacenter decides
+it, so this repository may. [Harnesses](13-harnesses.md) carries the behaviour.
 
 ## Three primitives
 
@@ -70,9 +77,11 @@ question. Say so before writing the code.
 ## Where inference policy lands
 
 `Config` (`internal/sin/config.go#Config`) holds the policy sin owns: the model,
-the fold budget, the round allowance, the runtime for a script, and the optional
-turn cap. They are sin's because a change in any of them changes how the agent
-spends and how it behaves, not how dm runs a program.
+the fold budget, the round allowance, the runtime for a script, the optional turn
+cap, and the routing floor (`Config.RouteFloor`). They are sin's because a change
+in any of them changes how the agent spends and how it behaves, not how dm runs a
+program. The routing floor is the clearest recent case: which hosts may carry a
+call changes the bill and nothing about how dm runs a pane.
 
 A turn gate is the clearest case. When the round allowance is spent, the agent
 asks through the `Asker` seam (`internal/sin/hooks.go#Asker`): that is policy.

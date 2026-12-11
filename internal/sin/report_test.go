@@ -2,12 +2,16 @@ package sin
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestReports pins each headless section. The reports read the config and the
@@ -73,6 +77,9 @@ func TestReports(t *testing.T) {
 			run:  func(w io.Writer) { ReportConfig(w, cfg) },
 			want: []string{
 				"model    test/model",
+				// The fixture sets no floor, so the row is off. The floor row
+				// sits between the model and the window.
+				"route    off",
 				"window   1048576 tok (1M)",
 				"turn cap 200000 tok",
 				"rounds   off",
@@ -252,6 +259,56 @@ func TestConfigScratchRowNamesTheDirectory(t *testing.T) {
 	}
 }
 
+// TestConfigRouteRowNamesTheFloor proves the --config report names the resolved
+// routing floor in the guard's spelling, and says off when a config floors
+// nothing.
+func TestConfigRouteRowNamesTheFloor(t *testing.T) {
+	cases := []struct {
+		floor int
+		want  string
+	}{
+		{RouteFloorDefault, "route    500k ctx"},
+		{250_000, "route    250k ctx"},
+		{1_000_000, "route    1M ctx"},
+		{0, "route    off"},
+	}
+	for _, c := range cases {
+		var b bytes.Buffer
+		ReportConfig(&b, Config{Model: "test/model", RouteFloor: c.floor})
+		if !strings.Contains(b.String(), c.want) {
+			t.Fatalf("floor %d, want the row %q:\n%s", c.floor, c.want, b.String())
+		}
+	}
+}
+
+// TestConfigRouteRowFollowsTheFile proves the row reads what the config
+// resolved, not a constant: the file moves it and the environment moves it
+// again.
+func TestConfigRouteRowFollowsTheFile(t *testing.T) {
+	t.Setenv("SIN_ROUTE_CONTEXT", "")
+	seamHome(t, "model \"test/model\"\nroute-context 1m\n")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	ReportConfig(&b, cfg)
+	if !strings.Contains(b.String(), "route    1M ctx") {
+		t.Fatalf("the file's 1m is not in the report:\n%s", b.String())
+	}
+
+	t.Setenv("SIN_ROUTE_CONTEXT", "off")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Reset()
+	ReportConfig(&b, cfg)
+	if !strings.Contains(b.String(), "route    off") {
+		t.Fatalf("the environment's off is not in the report:\n%s", b.String())
+	}
+}
+
 // reportConfig is the --config output for one runtime setting, with a PATH the
 // test owns.
 func reportConfig(t *testing.T, runtime string) string {
@@ -395,5 +452,267 @@ func TestRowAndToolNameOneRuntime(t *testing.T) {
 				t.Fatalf("both name %q, want %q", row, tc.want)
 			}
 		})
+	}
+}
+
+// routeFixture builds one host table by hand: two hosts, one clearing the
+// floors, so the renderer's mark and its numbers are both visible.
+func routeFixture() RouteTable {
+	tps := 156.0
+	lat := 1200.0
+	up := 99.5
+	slow := 40.0
+	return RouteTable{
+		Model: "deepseek/deepseek-v4.1-flash",
+		Floor: RouteFloorDefault,
+		Order: []string{"deepinfra"},
+		Rows: []RouteHost{
+			{
+				Slug: "deepinfra", Name: "DeepInfra", ContextLength: 1_000_000,
+				Prompt: 0.00000011, CacheRead: 0.00000002, Completion: 0.00000024,
+				Blended: 0.00000005, Quantization: "fp8",
+				Uptime: &up, Throughput: &tps, Latency: &lat,
+			},
+			{
+				Slug: "creek", Name: "Creek", ContextLength: 128_000,
+				Prompt: 0.0000001, CacheRead: 0.0000001, Completion: 0.0000002,
+				Blended: 0.0000001, Uptime: &up, Throughput: &slow, Latency: &lat,
+			},
+		},
+	}
+}
+
+// TestRouteTableRender pins the table an operator reads: the pick, the floor,
+// and one row per host with the eligible mark on the host that clears it.
+func TestRouteTableRender(t *testing.T) {
+	var b bytes.Buffer
+	routeFixture().Render(&b)
+	out := b.String()
+	for _, want := range []string{
+		"route deepseek/deepseek-v4.1-flash  floor 500k  pinned DeepInfra",
+		"host", "ctx", "in", "cache", "out", "blended", "tok/s", "lat",
+		"* DeepInfra", "1M", "156",
+		"Creek", "128k", "40",
+		"clears the 500k floor and 80 tok/s",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the table is missing %q:\n%s", want, out)
+		}
+	}
+	// Creek holds 128k, so it must not wear the mark.
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "Creek") && strings.HasPrefix(strings.TrimSpace(line), "*") {
+			t.Errorf("Creek is marked eligible under a 500k floor: %s", line)
+		}
+	}
+}
+
+// TestRouteTableRenderFailure proves a failed lookup writes its one line and no
+// table: an empty table would read as a model with no hosts.
+func TestRouteTableRenderFailure(t *testing.T) {
+	var b bytes.Buffer
+	RouteTable{Model: "m", Floor: RouteFloorDefault, Err: errors.New("the host list is unreachable")}.Render(&b)
+	out := b.String()
+	if !strings.Contains(out, "route m: the host list is unreachable") {
+		t.Fatalf("the failure is not named:\n%s", out)
+	}
+	if strings.Contains(out, "clears the") || strings.Contains(out, "tok/s") {
+		t.Fatalf("a failed lookup drew a table:\n%s", out)
+	}
+}
+
+// TestRouteTableLine pins the transcript line's exact numbers, in the shape the
+// gate line already takes.
+func TestRouteTableLine(t *testing.T) {
+	line := routeFixture().Line()
+	want := "route: DeepInfra, $0.110/M in, $0.020/M cache, $0.240/M out, $0.050/M blended, 1M ctx, 156 tok/s"
+	if line != want {
+		t.Fatalf("line = %q\nwant %q", line, want)
+	}
+}
+
+// TestRouteTableLineNeedsAPick proves an unpinned or failed table draws no
+// line: a failure is not a routing decision.
+func TestRouteTableLineNeedsAPick(t *testing.T) {
+	if line := (RouteTable{Model: "m"}).Line(); line != "" {
+		t.Fatalf("an unpinned table drew %q", line)
+	}
+	if line := (RouteTable{Model: "m", Err: errors.New("nope")}).Line(); line != "" {
+		t.Fatalf("a failed table drew %q", line)
+	}
+}
+
+// TestRouterSetFloorDropsTheCache proves a floor move re-reads rather than
+// ranking the old list under a new floor.
+func TestRouterSetFloorDropsTheCache(t *testing.T) {
+	r, api, _ := newRouteServer(t, routeBody(hostCreek, hostDeepInfra))
+	if _, err := r.Hosts(context.Background(), routeTestModel, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := api.count(); got != 1 {
+		t.Fatalf("requests = %d, want the first read", got)
+	}
+	r.SetFloor(1_000_000)
+	if r.Floor != 1_000_000 {
+		t.Fatalf("Floor = %d, want 1m", r.Floor)
+	}
+	if _, err := r.Hosts(context.Background(), routeTestModel, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := api.count(); got != 2 {
+		t.Fatalf("requests = %d, want a re-read after the floor moved", got)
+	}
+}
+
+// TestSessionRouteRecord pins the record's round trip: the pick and the floor
+// are written, and the last one reads back.
+func TestSessionRouteRecord(t *testing.T) {
+	log, err := OpenSession(t.TempDir(), "route")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+
+	if _, ok := log.LastRoute(); ok {
+		t.Fatal("an empty log holds a route decision")
+	}
+	if err := log.route(routeFixture()); err != nil {
+		t.Fatal(err)
+	}
+	// A failed table is not a decision, so it writes nothing.
+	if err := log.route(RouteTable{Model: "m", Err: errors.New("nope")}); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := log.LastRoute()
+	if !ok {
+		t.Fatal("the decision did not read back")
+	}
+	if got.Model != routeFixture().Model || got.Floor != RouteFloorDefault || !got.Pinned() {
+		t.Fatalf("read back %+v", got)
+	}
+	if got.Rows[0].Slug != "deepinfra" {
+		t.Fatalf("pick = %q, want deepinfra", got.Rows[0].Slug)
+	}
+	routes := 0
+	for _, r := range log.Transcript() {
+		if r.Kind == "route" {
+			routes++
+		}
+	}
+	if routes != 1 {
+		t.Fatalf("route records = %d, want one decision and no failure", routes)
+	}
+}
+
+// TestAgentRecordsOneRoutePerDecision pins the loop's side: the pick is written
+// once for a model and floor, a second turn inside the cache adds nothing, and a
+// model switch or a floor move each add one. A failed lookup adds none.
+func TestAgentRecordsOneRoutePerDecision(t *testing.T) {
+	router, api, _ := newRouteServer(t, routeBody(hostCreek, hostDeepInfra))
+	log, err := OpenSession(t.TempDir(), "route")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+
+	a := &Agent{client: &Client{Key: "k", Model: routeTestModel, Router: router}, log: log, floor: RouteFloorDefault}
+	routes := func() int {
+		n := 0
+		for _, r := range log.Transcript() {
+			if r.Kind == "route" {
+				n++
+			}
+		}
+		return n
+	}
+
+	a.noteRoute(context.Background())
+	a.noteRoute(context.Background())
+	if got := routes(); got != 1 {
+		t.Fatalf("route records = %d after two turns of one pick, want 1", got)
+	}
+	if got := api.count(); got != 1 {
+		t.Fatalf("fetches = %d, want the cache to serve the second turn", got)
+	}
+
+	a.client.Model = "other/model"
+	a.noteRoute(context.Background())
+	if got := routes(); got != 2 {
+		t.Fatalf("route records = %d after a model switch, want 2", got)
+	}
+
+	if err := a.SetRouteFloor(1_000_000); err != nil {
+		t.Fatal(err)
+	}
+	a.noteRoute(context.Background())
+	if got := routes(); got != 3 {
+		t.Fatalf("route records = %d after a floor move, want 3", got)
+	}
+	if got := a.RouteFloor(); got != 1_000_000 {
+		t.Fatalf("floor = %d, want the moved 1m", got)
+	}
+
+	// A failed lookup is not a decision.
+	api.set(http.StatusInternalServerError, "")
+	a.client.Model = "third/model"
+	a.noteRoute(context.Background())
+	if got := routes(); got != 3 {
+		t.Fatalf("route records = %d after a failed lookup, want it to write none", got)
+	}
+}
+
+// TestAgentSetRouteFloorNeedsARouter proves a keyless session refuses to move a
+// floor it does not have.
+func TestAgentSetRouteFloorNeedsARouter(t *testing.T) {
+	log, err := OpenSession(t.TempDir(), "route")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	a := &Agent{client: &Client{Model: "m"}, log: log, floor: RouteFloorDefault}
+	if err := a.SetRouteFloor(1_000_000); err == nil {
+		t.Fatal("a keyless session moved a floor")
+	}
+	if got := a.RouteFloor(); got != RouteFloorDefault {
+		t.Fatalf("floor = %d, want it unmoved", got)
+	}
+	if table := a.Route(context.Background()); table.Err == nil {
+		t.Fatalf("a keyless session answered a route table: %+v", table)
+	}
+}
+
+// TestRouterSetFloorDuringAFetch proves a floor move while a fetch is in flight
+// does not lose the fetch's result and does not panic on a nil map. The rows
+// are floor-independent, so the late write is a true reading.
+func TestRouterSetFloorDuringAFetch(t *testing.T) {
+	router, api, _ := newRouteServer(t, routeBody(hostCreek, hostDeepInfra))
+	gate := api.hold()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := router.Hosts(context.Background(), routeTestModel, false)
+		done <- err
+	}()
+	// Let the fetch register itself, then move the floor under it.
+	for api.count() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	router.SetFloor(1_000_000)
+	api.release()
+	_ = gate
+
+	if err := <-done; err != nil {
+		t.Fatalf("the fetch failed after a floor move: %v", err)
+	}
+	if got := router.Floor; got != 1_000_000 {
+		t.Fatalf("floor = %d, want 1m", got)
+	}
+	// The late write landed in a live map, so a later read must not refetch.
+	before := api.count()
+	if _, err := router.Hosts(context.Background(), routeTestModel, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := api.count(); got != before {
+		t.Fatalf("requests = %d after %d, want the late write to serve the read", got, before)
 	}
 }
