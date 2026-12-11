@@ -1222,14 +1222,14 @@ func TestToolSummaryRowsFollowTheExpandFlag(t *testing.T) {
 // TestToolBodyLiftsWithTheFlag pins the body cap's own expansion, so the summary
 // cannot ride a flag the body lost.
 func TestToolBodyLiftsWithTheFlag(t *testing.T) {
-	// The result carries a status, because the tool now always produces one:
-	// the body paints the output alone, and the status lives on the title.
+	// The result carries a status, because bash always produces one: the body
+	// paints the output alone, and the status lives on the title.
 	var many strings.Builder
 	for i := 0; i < 30; i++ {
 		fmt.Fprintf(&many, "line %d\n", i)
 	}
 	result := many.String() + "exit: 0\n"
-	collapsed := blockRowsAt(90, "read", `{"path":"a.go"}`, result)
+	collapsed := blockRowsAt(90, "bash", `{"command":"seq 30"}`, result)
 	// Title, summary, the body's twelve lines, the cap row, the foot.
 	if len(collapsed) != 1+1+toolBodyLines+2 {
 		t.Fatalf("the collapsed block is %d rows, want title, one summary row, the body's %d, the cap row and the foot", len(collapsed), toolBodyLines)
@@ -1238,7 +1238,7 @@ func TestToolBodyLiftsWithTheFlag(t *testing.T) {
 		t.Errorf("the body cap row is %q, want the more-lines line", last)
 	}
 
-	expanded := blockRowsExpanded(90, "read", `{"path":"a.go"}`, result)
+	expanded := blockRowsExpanded(90, "bash", `{"command":"seq 30"}`, result)
 	// Title, summary, the thirty body lines, the foot. The status line is the
 	// harness's, so it costs no row here either.
 	if len(expanded) != 2+30+1 {
@@ -1286,10 +1286,71 @@ func TestBodyPaintsTheOutputNotTheStatus(t *testing.T) {
 	}
 
 	// A result whose own last line begins with those bytes but is not an
-	// integer status keeps the line as output.
-	rows = blockRowsAt(90, "bash", `{"command":"x"}`, "down\neexit: not a number\n")
-	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); !strings.Contains(got, "eexit: not a number") {
+	// integer status keeps the line as output, for bash and for a tool that
+	// appends no status of its own.
+	rows = blockRowsAt(90, "bash", `{"command":"x"}`, "down\nexit: not a number\n")
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); !strings.Contains(got, "exit: not a number") {
 		t.Errorf("the body ends %q, want the command's own last line", got)
+	}
+	rows = blockRowsAt(90, "dm", `{"action":"pane-read"}`, "piped text\nexit: not a number\n")
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); !strings.Contains(got, "exit: not a number") {
+		t.Errorf("the body ends %q, want the tool's own last line", got)
+	}
+}
+
+// TestBodyStripFollowsTheTool pins the strip's scope: only the tools that
+// append a status line are stripped, so a status-shaped line in any other
+// tool's content is the content itself and the operator reads it.
+func TestBodyStripFollowsTheTool(t *testing.T) {
+	// A dm pane read whose pane text ends with the line: three lines in, three
+	// lines painted. The summary row paints the args, so the body is the rows
+	// after it.
+	rows := blockRowsAt(60, "dm", `{"action":"pane-read"}`, "one\nexit: 1\nmore\n")
+	var painted []string
+	for _, row := range rows[2 : len(rows)-1] {
+		painted = append(painted, strings.TrimRight(panelText(t, row), " "))
+	}
+	if strings.Join(painted, "|") != "one|exit: 1|more" {
+		t.Fatalf("the dm body paints %q, want every line of the pane's text", strings.Join(painted, "|"))
+	}
+
+	// A box_watch whose message ends with the line keeps it.
+	rows = blockRowsAt(60, "box_watch", `{"prefix":"lane/"}`, "wake\nexit: 2\n")
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); !strings.Contains(got, "exit: 2") {
+		t.Errorf("the box_watch body ends %q, want the message's last line", got)
+	}
+
+	// A read call whose content ends with a line beginning those bytes keeps
+	// it: read appends no status.
+	rows = blockRowsAt(60, "read", `{"path":"a.go"}`, "package sinview\nexit: 3\n")
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); !strings.Contains(got, "exit: 3") {
+		t.Errorf("the read body ends %q, want the content's last line", got)
+	}
+
+	// bash is still stripped, and its meta still names the status.
+	rows = blockRowsAt(60, "bash", `{"command":"x"}`, "down\nexit: 4\n")
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); strings.Contains(got, "exit: 4") {
+		t.Errorf("the bash body ends %q, want the status line gone", got)
+	}
+	if meta := blockTitleMeta(t, rows[0]); !strings.Contains(meta, "exit 4") {
+		t.Errorf("the bash meta reads %q, want the status", meta)
+	}
+
+	// A run call's trailing status is stripped while its error line stays.
+	rows = blockRowsAt(60, "run", `{"script":"print('x')"}`, "partial\nerror: the script died\nexit: 5")
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); !strings.Contains(got, "error: the script died") {
+		t.Errorf("the run body ends %q, want the error line and no status line", got)
+	}
+	// A code call strips the same way.
+	rows = blockRowsAt(60, "code", `{"script":"1"}`, "partial\nexit: 6\n")
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); strings.Contains(got, "exit: 6") {
+		t.Errorf("the code body ends %q, want the status line gone", got)
+	}
+
+	// A name the table has not met is never stripped.
+	rows = blockRowsAt(60, "unknown_tool_v9", `{"query":"x"}`, "a\nexit: 9\n")
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); !strings.Contains(got, "exit: 9") {
+		t.Errorf("the unknown tool's body ends %q, want its content whole", got)
 	}
 }
 

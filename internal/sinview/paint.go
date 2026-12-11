@@ -1211,7 +1211,7 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	case strings.TrimSpace(c.result) == "":
 		body = []string{"(no output)"}
 	default:
-		body = toolBody(bodyText(c.result), inner, m.toolLines())
+		body = toolBody(bodyText(c.name, c.result), inner, m.toolLines())
 	}
 	ink := blockInks{body: rank.body, edge: edge}
 	for _, line := range body {
@@ -1225,14 +1225,26 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	return out
 }
 
+// statusTools are the tools whose result carries a harness-written exit status
+// line, and the only ones the body's strip reads. bash appends one on every
+// run, clean and failed. run and code append one when the command returned
+// non-zero. Every other tool returns its content and no status: a line like
+// that in their result is the content itself, and the operator is there to read
+// it.
+var statusTools = map[string]bool{"bash": true, "run": true, "code": true}
+
 // bodyText is a result as the body paints it: the harness's exit status line is
-// taken off, so the status costs no row and skews no count. The line is read
+// taken off the tools that write one, so the status costs no row and skews no
+// count, and the content of every other tool passes whole. The line is read
 // with exitStatus, so the two can never disagree about the shape: a trailing
 // line beginning "exit: " whose remainder is an integer is the status, and
 // anything else is the command's own output and stays. The exec-failure branch
 // appends its error line before the status, so the error line is what the
 // operator is left to read. blockMeta is the only place the status appears.
-func bodyText(result string) string {
+func bodyText(name, result string) string {
+	if !statusTools[strings.ToLower(name)] {
+		return result
+	}
 	if _, ok := exitStatus(result); !ok {
 		return result
 	}
