@@ -1211,7 +1211,7 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	case strings.TrimSpace(c.result) == "":
 		body = []string{"(no output)"}
 	default:
-		body = toolBody(c.result, inner, m.toolLines())
+		body = toolBody(bodyText(c.result), inner, m.toolLines())
 	}
 	ink := blockInks{body: rank.body, edge: edge}
 	for _, line := range body {
@@ -1223,6 +1223,24 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	// hole.
 	out = append(out, m.blockFoot(width, edge))
 	return out
+}
+
+// bodyText is a result as the body paints it: the harness's exit status line is
+// taken off, so the status costs no row and skews no count. The line is read
+// with exitStatus, so the two can never disagree about the shape: a trailing
+// line beginning "exit: " whose remainder is an integer is the status, and
+// anything else is the command's own output and stays. The exec-failure branch
+// appends its error line before the status, so the error line is what the
+// operator is left to read. blockMeta is the only place the status appears.
+func bodyText(result string) string {
+	if _, ok := exitStatus(result); !ok {
+		return result
+	}
+	text := strings.TrimRight(result, "\n")
+	if i := strings.LastIndexByte(text, '\n'); i >= 0 {
+		return text[:i]
+	}
+	return ""
 }
 
 // blockFoot is the panel's last row: the tint across the content width, the

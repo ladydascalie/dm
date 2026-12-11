@@ -1222,11 +1222,14 @@ func TestToolSummaryRowsFollowTheExpandFlag(t *testing.T) {
 // TestToolBodyLiftsWithTheFlag pins the body cap's own expansion, so the summary
 // cannot ride a flag the body lost.
 func TestToolBodyLiftsWithTheFlag(t *testing.T) {
+	// The result carries a status, because the tool now always produces one:
+	// the body paints the output alone, and the status lives on the title.
 	var many strings.Builder
 	for i := 0; i < 30; i++ {
 		fmt.Fprintf(&many, "line %d\n", i)
 	}
-	collapsed := blockRowsAt(90, "read", `{"path":"a.go"}`, many.String())
+	result := many.String() + "exit: 0\n"
+	collapsed := blockRowsAt(90, "read", `{"path":"a.go"}`, result)
 	// Title, summary, the body's twelve lines, the cap row, the foot.
 	if len(collapsed) != 1+1+toolBodyLines+2 {
 		t.Fatalf("the collapsed block is %d rows, want title, one summary row, the body's %d, the cap row and the foot", len(collapsed), toolBodyLines)
@@ -1235,13 +1238,58 @@ func TestToolBodyLiftsWithTheFlag(t *testing.T) {
 		t.Errorf("the body cap row is %q, want the more-lines line", last)
 	}
 
-	expanded := blockRowsExpanded(90, "read", `{"path":"a.go"}`, many.String())
-	// Title, summary, the thirty body lines, the foot.
+	expanded := blockRowsExpanded(90, "read", `{"path":"a.go"}`, result)
+	// Title, summary, the thirty body lines, the foot. The status line is the
+	// harness's, so it costs no row here either.
 	if len(expanded) != 2+30+1 {
 		t.Fatalf("the expanded block is %d rows, want title, one summary row, the thirty body lines and the foot", len(expanded))
 	}
 	if last := strings.TrimRight(panelText(t, expanded[len(expanded)-2]), " "); last != "line 29" {
 		t.Errorf("the expanded body ends %q, want line 29", last)
+	}
+}
+
+// TestBodyPaintsTheOutputNotTheStatus pins the strip: the exit status line is
+// the harness's, not the command's output, so the body is measured without it
+// and the title's meta is the only place the status appears.
+func TestBodyPaintsTheOutputNotTheStatus(t *testing.T) {
+	twelve := strings.Repeat("line\n", 12)
+	rows := blockRowsAt(90, "bash", `{"command":"x"}`, twelve+"exit: 0\n")
+	// Title, summary, the twelve body lines, the foot: no cap row.
+	if len(rows) != 1+1+toolBodyLines+1 {
+		t.Fatalf("the block is %d rows, want title, one summary row, the body's %d and the foot", len(rows), toolBodyLines)
+	}
+	if last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " "); last != "line" {
+		t.Errorf("the body ends %q, want the twelfth output line", last)
+	}
+
+	// Thirteen output lines: the cap row counts the output alone.
+	thirteen := strings.Repeat("line\n", 13)
+	rows = blockRowsAt(90, "bash", `{"command":"x"}`, thirteen+"exit: 0\n")
+	if last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " "); last != "… 1 more lines" {
+		t.Errorf("the cap row reads %q, want the output's one hidden line", last)
+	}
+
+	// Forty: the cap row still counts the output alone.
+	forty := strings.Repeat("line\n", 40)
+	rows = blockRowsAt(90, "bash", `{"command":"x"}`, forty+"exit: 0\n")
+	if last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " "); last != "… 28 more lines" {
+		t.Errorf("the cap row reads %q, want the output's %d hidden lines", last, 40-toolBodyLines)
+	}
+
+	// A failed command keeps its error line in the body: the exec-failure
+	// branch appends the error line before the status, and the error line is
+	// what the operator is left to read.
+	rows = blockRowsAt(90, "bash", `{"command":"x"}`, "some output\nerror: exec failed\nexit: 1")
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); !strings.Contains(got, "error: exec failed") {
+		t.Errorf("the body ends %q, want the error line and no status line", got)
+	}
+
+	// A result whose own last line begins with those bytes but is not an
+	// integer status keeps the line as output.
+	rows = blockRowsAt(90, "bash", `{"command":"x"}`, "down\neexit: not a number\n")
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); !strings.Contains(got, "eexit: not a number") {
+		t.Errorf("the body ends %q, want the command's own last line", got)
 	}
 }
 
