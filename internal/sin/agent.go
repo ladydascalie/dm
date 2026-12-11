@@ -188,6 +188,13 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		rounds:  rounds,
 		git:     o.Git,
 	}
+	// One router per session, so every turn shares one endpoint list and one
+	// cache. It answers for whichever model the client names, because a model
+	// switch keeps the session and its router. A keyless run has nothing to
+	// ask with, so it routes nothing rather than fetching into a refusal.
+	if cfg.Key != "" {
+		a.client.Router = &Router{Key: cfg.Key, Floor: cfg.RouteFloor}
+	}
 	mcp, mcpNote := mcpForBuild(o.MCP)
 	a.tools = newRegistry(toolsConfig{
 		root:     cfg.Workspace,

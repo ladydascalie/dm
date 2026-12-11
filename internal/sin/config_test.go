@@ -338,3 +338,143 @@ func TestLoadConfigRefusesZeroRounds(t *testing.T) {
 		t.Fatalf("ConfigError = %+v, want no file and no line for the environment", ce)
 	}
 }
+
+// TestParseRouteFloor pins the guard's /context-floor grammar, which the file,
+// the environment and the session all share.
+func TestParseRouteFloor(t *testing.T) {
+	ok := []struct {
+		raw  string
+		want int
+	}{
+		{"500k", 500_000},
+		{"1m", 1_000_000},
+		{"2m", 2_000_000},
+		{"250000", 250_000},
+		{"1.5m", 1_500_000},
+		{"500_000", 500_000},
+		{"1,000,000", 1_000_000},
+		{"0", 0},
+		{"off", 0},
+		{"OFF", 0},
+		{" 1M ", 1_000_000},
+	}
+	for _, c := range ok {
+		if got, valid := parseRouteFloor(c.raw); !valid || got != c.want {
+			t.Fatalf("parseRouteFloor(%q) = %d, %v, want %d", c.raw, got, valid, c.want)
+		}
+	}
+	for _, raw := range []string{"", "wide", "500kk", "-1", "1e400", "3000000000"} {
+		if got, valid := parseRouteFloor(raw); valid {
+			t.Fatalf("parseRouteFloor(%q) = %d, want a refusal", raw, got)
+		}
+	}
+}
+
+// TestRouteFloorLabel proves the floor reads back as the guard spells it.
+func TestRouteFloorLabel(t *testing.T) {
+	cases := map[int]string{
+		0:         "off",
+		250_000:   "250k",
+		500_000:   "500k",
+		1_000_000: "1M",
+		2_000_000: "2M",
+	}
+	for floor, want := range cases {
+		if got := RouteFloorLabel(floor); got != want {
+			t.Fatalf("RouteFloorLabel(%d) = %q, want %q", floor, got, want)
+		}
+	}
+}
+
+// TestLoadConfigRouteFloor pins the floor's three doors: the default, the file
+// in the grammar the guard parses, and the environment over the file.
+func TestLoadConfigRouteFloor(t *testing.T) {
+	// The seam clears the other doors but not this one, so the default case
+	// below would read whatever the operator exported.
+	t.Setenv("SIN_ROUTE_CONTEXT", "")
+	seamHome(t, "")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RouteFloor != RouteFloorDefault {
+		t.Fatalf("RouteFloor = %d, want the default %d", cfg.RouteFloor, RouteFloorDefault)
+	}
+
+	file := []struct {
+		body string
+		want int
+	}{
+		{"route-context 1m\n", 1_000_000},
+		{"route-context off\n", 0},
+		{"route-context 250000\n", 250_000},
+		{"route-context \"500k\"\n", 500_000},
+		{"route-context 1.5m\n", 1_500_000},
+	}
+	for _, c := range file {
+		seamHome(t, c.body)
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatalf("%q: %v", c.body, err)
+		}
+		if cfg.RouteFloor != c.want {
+			t.Fatalf("%q: RouteFloor = %d, want %d", c.body, cfg.RouteFloor, c.want)
+		}
+	}
+
+	seamHome(t, "route-context 1m\n")
+	t.Setenv("SIN_ROUTE_CONTEXT", "250k")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RouteFloor != 250_000 {
+		t.Fatalf("RouteFloor = %d, want the environment's 250k over the file's 1m", cfg.RouteFloor)
+	}
+
+	// The environment's own off is a floor nobody set, and it wins too.
+	t.Setenv("SIN_ROUTE_CONTEXT", "off")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RouteFloor != 0 {
+		t.Fatalf("RouteFloor = %d, want the environment's off", cfg.RouteFloor)
+	}
+}
+
+// TestLoadConfigRefusesRouteFloor proves a value the guard cannot parse is
+// refused where it is written, never routed on.
+func TestLoadConfigRefusesRouteFloor(t *testing.T) {
+	t.Setenv("SIN_ROUTE_CONTEXT", "")
+	seamHome(t, "turn-limit 1000\nroute-context 500kk\n")
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sin", configName)
+
+	cfg, err := LoadConfig()
+	if err == nil {
+		t.Fatal("an unparseable floor was accepted")
+	}
+	var ce *ConfigError
+	if !errors.As(err, &ce) {
+		t.Fatalf("err = %v (%T), want a *ConfigError", err, err)
+	}
+	if ce.Path != path || ce.Line != 2 {
+		t.Fatalf("ConfigError = %+v, want %s line 2", ce, path)
+	}
+	if !strings.Contains(ce.Err.Error(), "500kk") || !strings.Contains(ce.Err.Error(), "off") {
+		t.Fatalf("err = %v, want the value and the accepted spellings", ce.Err)
+	}
+	if !reflect.DeepEqual(cfg, Config{}) {
+		t.Fatalf("cfg = %+v, want the zero value", cfg)
+	}
+
+	seamHome(t, "")
+	t.Setenv("SIN_ROUTE_CONTEXT", "wide")
+	_, err = LoadConfig()
+	if err == nil || !strings.Contains(err.Error(), "SIN_ROUTE_CONTEXT") {
+		t.Fatalf("err = %v, want SIN_ROUTE_CONTEXT refused", err)
+	}
+	if errors.As(err, &ce) && (ce.Path != "" || ce.Line != 0) {
+		t.Fatalf("ConfigError = %+v, want no file and no line for the environment", ce)
+	}
+}

@@ -73,6 +73,9 @@ func TestReports(t *testing.T) {
 			run:  func(w io.Writer) { ReportConfig(w, cfg) },
 			want: []string{
 				"model    test/model",
+				// The fixture sets no floor, so the row is off. The floor row
+				// sits between the model and the window.
+				"route    off",
 				"window   1048576 tok (1M)",
 				"turn cap 200000 tok",
 				"rounds   off",
@@ -249,6 +252,56 @@ func TestConfigScratchRowNamesTheDirectory(t *testing.T) {
 	ReportConfig(&b, cfg)
 	if !strings.Contains(b.String(), row("present")) {
 		t.Fatalf("scratch row after a session opens:\n%s", b.String())
+	}
+}
+
+// TestConfigRouteRowNamesTheFloor proves the --config report names the resolved
+// routing floor in the guard's spelling, and says off when a config floors
+// nothing.
+func TestConfigRouteRowNamesTheFloor(t *testing.T) {
+	cases := []struct {
+		floor int
+		want  string
+	}{
+		{RouteFloorDefault, "route    500k ctx"},
+		{250_000, "route    250k ctx"},
+		{1_000_000, "route    1M ctx"},
+		{0, "route    off"},
+	}
+	for _, c := range cases {
+		var b bytes.Buffer
+		ReportConfig(&b, Config{Model: "test/model", RouteFloor: c.floor})
+		if !strings.Contains(b.String(), c.want) {
+			t.Fatalf("floor %d, want the row %q:\n%s", c.floor, c.want, b.String())
+		}
+	}
+}
+
+// TestConfigRouteRowFollowsTheFile proves the row reads what the config
+// resolved, not a constant: the file moves it and the environment moves it
+// again.
+func TestConfigRouteRowFollowsTheFile(t *testing.T) {
+	t.Setenv("SIN_ROUTE_CONTEXT", "")
+	seamHome(t, "model \"test/model\"\nroute-context 1m\n")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	ReportConfig(&b, cfg)
+	if !strings.Contains(b.String(), "route    1M ctx") {
+		t.Fatalf("the file's 1m is not in the report:\n%s", b.String())
+	}
+
+	t.Setenv("SIN_ROUTE_CONTEXT", "off")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Reset()
+	ReportConfig(&b, cfg)
+	if !strings.Contains(b.String(), "route    off") {
+		t.Fatalf("the environment's off is not in the report:\n%s", b.String())
 	}
 }
 
