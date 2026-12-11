@@ -357,6 +357,100 @@ func TestBusyMarkFallsBackToTheFooter(t *testing.T) {
 	}
 }
 
+// TestBusyMarkOutlivesEveryNotice pins the invariant the second review found
+// broken: on every frame where a turn runs and no rule paints a caption, exactly
+// one spinner run is painted, at every width from 8 columns up, for every notice
+// the code can set. The footer gives the right-hand runs only the cells the
+// hints leave and clips them from the head, so a mark appended after a notice is
+// the run that used to disappear, and a turn with no mark reads as hung.
+//
+// The notices are the real strings from view.go, not a placeholder: the widest
+// one is set mid-turn, which is exactly when the mark matters.
+func TestBusyMarkOutlivesEveryNotice(t *testing.T) {
+	frame := spinnerFrames[0]
+	notices := []string{
+		"thinking hidden",
+		"thinking shown",
+		"tool output collapsed",
+		"tool output expanded",
+		"images cleared",
+		"busy: finish or esc first",
+		"! wants a command after it",
+		"no session open",
+		"this session cannot run commands",
+		"busy: this session cannot steer, so the line is still yours",
+		"busy: this session cannot queue a follow-up, so the line is still yours",
+		"queued: steer",
+		"queued: follow-up",
+		"no queued messages to restore",
+		"restored 3 queued message",
+		"turn aborted",
+		"error: the host refused the call",
+		"command aborted",
+		"! exit status 1",
+		"editor: no such file",
+		"image attached: screenshot.png",
+		"image: unsupported format",
+		"unknown command: /notacommand",
+		"this session has no router: it runs without a key",
+		"route: reading the host list",
+		`route floor wants 500k, 1m, 250000 or off, got "x"`,
+		"route floor 1M, cache cleared",
+		"this session cannot fold",
+		"this session cannot show its prompt",
+		"bad session name",
+		"no session opener",
+	}
+	for _, notice := range notices {
+		for _, cols := range []int{8, 9, 12, 20, 24, 36, 48, 63, 64, 80, 120} {
+			// rows=3 drops the rule, which is where the footer has to take the
+			// mark. rows=24 keeps the rule, where the rule carries it instead.
+			m := modelFor(t, fakeLog(t, "main", userRecord("go")), cols, 3)
+			m.busy, m.spin, m.label = true, 0, "running"
+			m.notice, m.noticeErr = notice, true
+			l := m.layoutOf()
+			if l.rule >= 0 {
+				t.Fatalf("%s at %d cols: the fixture kept the rule", notice, cols)
+			}
+			footer := strings.Split(m.view(), "\n")[l.footer]
+			if got := strings.Count(footer, frame); got != 1 {
+				t.Fatalf("%q at %d cols: the footer paints %d marks, want exactly one: %q", notice, cols, got, footer)
+			}
+			if got := cells.Cells(footer); got != m.cols {
+				t.Fatalf("%q at %d cols: the footer is %d cells, want %d: %q", notice, cols, got, m.cols, footer)
+			}
+		}
+	}
+}
+
+// TestNoticeStillReadsBesideTheMark pins the other half: the mark wins its cells
+// but the notice is not thrown away. A row with room for both paints both, and
+// the notice keeps its own ink so a warning still reads as one.
+func TestNoticeStillReadsBesideTheMark(t *testing.T) {
+	frame := spinnerFrames[0]
+	m := modelFor(t, fakeLog(t, "main", userRecord("go")), 80, 3)
+	m.busy, m.spin, m.label = true, 0, "running"
+	m.notice, m.noticeErr = "turn aborted", false
+	l := m.layoutOf()
+	footer := strings.Split(m.view(), "\n")[l.footer]
+	for _, want := range []string{"turn aborted", frame + " running"} {
+		if !strings.Contains(footer, want) {
+			t.Fatalf("the footer = %q, missing %q", footer, want)
+		}
+	}
+	if strings.Index(footer, "turn aborted") > strings.Index(footer, frame) {
+		t.Fatalf("the footer = %q, want the notice before the mark", footer)
+	}
+	// The scroll label keeps its place after the mark.
+	m.mouse(tui.Mouse{Wheel: 1})
+	got := strings.Split(m.view(), "\n")[m.layoutOf().footer]
+	for _, want := range []string{"↑ ", frame + " running"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the scrolled footer = %q, missing %q", got, want)
+		}
+	}
+}
+
 // TestBusyMarkIsNeverPaintedTwice pins the boundary: whichever row carries the
 // mark, it carries it alone. Two marks on one frame would be one turn counted
 // twice.

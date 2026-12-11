@@ -509,6 +509,107 @@ func TestHeaderElidesTheNameFromTheHead(t *testing.T) {
 	}
 }
 
+// TestFoldedBillCutsOnAFieldBoundary pins the fold's shape at every width. The
+// bill is made of fields joined by " · ", and a folded bill is whole fields or
+// nothing. The cut used to land mid-string, so a row read "dm · mod ·
+// $0.42000" with the separator dangling, or "2000…" with a fragment of a cost
+// and no unit beside it.
+//
+// The bill is folded twice on its way to the row: sin.TurnMeter folds it to the
+// content width, then trimRight folds it again to what the name floor leaves. So
+// the fields to compare against are read at the same width the row is painted
+// at, never from a wider pane.
+func TestFoldedBillCutsOnAFieldBoundary(t *testing.T) {
+	m := modelFor(t, billedLog(t, 13440, 200, 0.0041), 100, 20)
+	m.window = 1048576
+	m.workspace = "/home/b/Code/Personal/dm"
+	for cols := 8; cols <= 140; cols++ {
+		m.cols = cols
+		segs := m.headerRow(m.layoutOf())
+		if got := segment.SegCells(segs); got != cols {
+			t.Fatalf("%d cols: the header is %d cells, want %d", cols, got, cols)
+		}
+		// The row carries margins and ground too, so the bill is the last run
+		// with text in it.
+		bill := ""
+		for i := len(segs) - 1; i >= 0; i-- {
+			if text := strings.TrimSpace(segs[i].Text); text != "" {
+				bill = text
+				break
+			}
+		}
+		fields := strings.Split(m.meter(), " · ")
+		tail, marked := strings.CutPrefix(bill, "… ")
+		if !marked {
+			// No mark on the bill's run. Three shapes are legal: the whole bill,
+			// no bill at all (the run is the name because the bill is absent), or
+			// the bill folded away by sin.TurnMeter already. A fragment is none
+			// of them.
+			whole := m.meter()
+			absent := !strings.Contains(bill, "$") && !strings.Contains(bill, "ctx")
+			folded := strings.Contains(whole, bill) && strings.HasPrefix(whole, bill)
+			if !absent && !folded && bill != whole {
+				t.Fatalf("%d cols: a row with no mark ends %q, want the bill whole, folded, or absent", cols, bill)
+			}
+			continue
+		}
+		// What follows the mark must be a whole tail of the bill's fields.
+		ok := false
+		for i := range fields {
+			if tail == strings.Join(fields[i:], " · ") {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			t.Fatalf("%d cols: the folded bill is %q, want whole fields of %q", cols, tail, fields)
+		}
+		// It never leads with a separator, and never doubles one against the
+		// name's own space: the cut used to leave either.
+		if strings.HasPrefix(tail, "·") || strings.HasPrefix(tail, " ") {
+			t.Fatalf("%d cols: the folded bill leads with a separator: %q", cols, bill)
+		}
+		if strings.Contains(bill, "· ") && strings.Contains(bill, "  ") {
+			t.Fatalf("%d cols: the folded bill has a doubtful gap: %q", cols, bill)
+		}
+	}
+}
+
+// TestFoldedBillNeverSplitsANumber pins the specific fragments the second review
+// measured: "2000…" at 16 columns and "x · $0.42000…" at 24. A bill cut inside a
+// cost paints a number with no unit beside it, which is worse than no bill.
+func TestFoldedBillNeverSplitsANumber(t *testing.T) {
+	m := modelFor(t, billedLog(t, 12000, 10, 0.42000), 100, 20)
+	m.window = 1048576
+	m.workspace = "/home/b/Code/Personal/dm"
+	full := m.meter()
+	for cols := 8; cols <= 60; cols++ {
+		m.cols = cols
+		row := strings.TrimRight(plainRow(m.headerRow(m.layoutOf())), " ")
+		// Every "$" the row paints must be followed by a whole cost: digits, a
+		// point and digits, and nothing cut.
+		for i := 0; i < len(row); i++ {
+			if row[i] != '$' {
+				continue
+			}
+			rest := row[i:]
+			if strings.HasSuffix(rest, "…") {
+				t.Fatalf("%d cols: a cost is cut mid-number: %q (bill %q)", cols, row, full)
+			}
+			if !strings.Contains(full, rest) {
+				t.Fatalf("%d cols: the cost %q is not a whole field of %q", cols, rest, full)
+			}
+		}
+		// A digits-only fragment ending in the mark is the same fault.
+		if idx := strings.Index(row, "… "); idx > 0 {
+			before := row[:idx]
+			if n := len(before); n > 0 && before[n-1] >= '0' && before[n-1] <= '9' {
+				t.Fatalf("%d cols: the bill ends on a bare number: %q", cols, row)
+			}
+		}
+	}
+}
+
 // TestHeaderLeavesNoGapForAnEmptyWorkspace pins the empty case: the model alone
 // on the left, with no separator standing where the workspace name would go.
 func TestHeaderLeavesNoGapForAnEmptyWorkspace(t *testing.T) {

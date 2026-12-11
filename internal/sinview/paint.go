@@ -1348,27 +1348,44 @@ func headerLeft(name, sep, model string, room int) []segment.Seg {
 	return []segment.Seg{nameSeg(cells.ClipTail(name, room))}
 }
 
+// billSep is the separator the bill's fields are joined by. The bill is built
+// from fields: the measured prompt, the session cost, the open turn's cost, its
+// round count and the share of the window.
+const billSep = " · "
+
 // trimRight cuts a run from its head so it fits budget cells, marking the cut
 // with the elide mark. A run that already fits is untouched.
+//
+// The cut lands on a field boundary, never inside one. A bill cut mid-number
+// paints a fragment like "$0.42000…" with no unit beside it, and a cut just past
+// a separator leaves the separator leading the run, so the row reads
+// "dm · mod · $0.42000". So the fold keeps the last whole fields that fit and
+// drops the rest: a folded bill is a whole field or fields, or it is absent.
 func trimRight(segs []segment.Seg, budget int) []segment.Seg {
 	if segment.SegCells(segs) <= budget {
 		return segs
 	}
-	// One mark for the whole run, taken off the budget before the cells are.
-	mark := th.Glyphs.ElideMark()
-	room := budget - cells.Cells(mark)
-	if room < 1 {
-		return nil
-	}
-	// The bill is one run of plain text, so its tail is a tail of its string.
+	// The bill is one run of plain text, so its fields are a split of its
+	// string.
 	var text string
 	for _, seg := range segs {
 		text += seg.Text
 	}
-	out := append([]segment.Seg{}, segs...)
-	out[0].Text = cells.ClipTail(text, room)
-	out = out[:1]
-	return append(out, segment.Seg{Text: mark, FG: th.Palette.RailDim, BG: th.Palette.RailBG})
+	fields := strings.Split(text, billSep)
+	// The mark and its space lead, and whole fields follow: "… · 1% of 1M" or
+	// "… $0.42000". One shape, whether or not the cut landed on a boundary.
+	lead := th.Glyphs.ElideMark() + " "
+	for kept := len(fields) - 1; kept >= 1; kept-- {
+		form := lead + strings.Join(fields[len(fields)-kept:], billSep)
+		if cells.Cells(form) > budget {
+			continue
+		}
+		out := append([]segment.Seg{}, segs...)
+		out[0].Text = form
+		return out[:1]
+	}
+	// No whole field fits: the bill is absent rather than a fragment of one.
+	return nil
 }
 
 // The meter's two warnings, as a share of the model's window. Amber says the
@@ -1818,29 +1835,63 @@ func (m *model) busyHere(l layout) bool {
 // statusSegs is the footer's right side: what the last action said, then the
 // busy mark while it has nowhere else to go, then the scroll position while the
 // operator is away from the tail. The bill is not here: it is the header's.
+//
+// The mark is reserved its cells before the notice is given any. hintbar gives
+// the right-hand runs the cells the hints leave and clips them from the head, so
+// a mark appended after a long notice is the run that disappears, and a turn
+// that paints no mark reads as a hung program. A clipped notice still reads as a
+// notice, so the notice yields: that is the only order that keeps the mark on
+// every frame the rule cannot carry it.
 func (m *model) statusSegs(l layout) []segment.Seg {
-	var segs []segment.Seg
-	if m.notice != "" {
+	spacer := segment.Seg{Text: "  ", FG: th.Palette.RailBG, BG: th.Palette.RailBG}
+	spacerCells := segment.SegCells([]segment.Seg{spacer})
+
+	// The mark first, clipped only by the whole row: it survives every notice.
+	var mark []segment.Seg
+	if m.busyHere(l) {
+		text := spinnerFrames[m.spin%len(spinnerFrames)] + " " + m.busyLabel()
+		mark = segment.ClipSegs([]segment.Seg{
+			{Text: text, FG: th.States["working"].Colour, BG: th.Palette.RailBG},
+		}, max(l.width, 0))
+	}
+	var scroll []segment.Seg
+	if label := m.scrollLabel(); label != "" {
+		scroll = []segment.Seg{{Text: label, FG: th.Palette.BarAccent, BG: th.Palette.RailBG}}
+	}
+
+	// What the notice may spend: the row, less the mark, the scroll position and
+	// the gaps that separate them.
+	room := max(l.width, 0) - segment.SegCells(mark) - segment.SegCells(scroll)
+	if len(mark) > 0 && len(scroll) > 0 {
+		room -= spacerCells
+	}
+	if len(mark) > 0 || len(scroll) > 0 {
+		room -= spacerCells
+	}
+	var notice []segment.Seg
+	if m.notice != "" && room > 0 {
 		fg := th.Palette.RailDim
 		if m.noticeErr {
 			fg = th.States["error"].Colour
 		}
-		segs = []segment.Seg{{Text: sanitize(m.notice, 0), FG: fg, BG: th.Palette.RailBG}}
+		notice = segment.ClipSegs([]segment.Seg{
+			{Text: sanitize(m.notice, 0), FG: fg, BG: th.Palette.RailBG},
+		}, room)
 	}
-	if m.busyHere(l) {
-		if len(segs) > 0 {
-			segs = append(segs, segment.Seg{Text: "  ", FG: th.Palette.RailBG, BG: th.Palette.RailBG})
+
+	segs := append([]segment.Seg{}, notice...)
+	for _, group := range [][]segment.Seg{mark, scroll} {
+		if len(group) == 0 {
+			continue
 		}
-		text := spinnerFrames[m.spin%len(spinnerFrames)] + " " + m.busyLabel()
-		segs = append(segs, segment.Seg{Text: text, FG: th.States["working"].Colour, BG: th.Palette.RailBG})
-	}
-	if label := m.scrollLabel(); label != "" {
 		if len(segs) > 0 {
-			segs = append(segs, segment.Seg{Text: "  ", FG: th.Palette.RailBG, BG: th.Palette.RailBG})
+			segs = append(segs, spacer)
 		}
-		segs = append(segs, segment.Seg{Text: label, FG: th.Palette.BarAccent, BG: th.Palette.RailBG})
+		segs = append(segs, group...)
 	}
-	return segs
+	// The row is the pane's: a run that still overflows is cut here, never left
+	// to push the row past the edge.
+	return segment.ClipSegs(segs, max(l.width, 0))
 }
 
 // scrollLabel is how far up the transcript the operator has gone, as a share of

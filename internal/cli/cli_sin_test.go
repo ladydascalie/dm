@@ -341,9 +341,38 @@ func TestSinFreshByDefault(t *testing.T) {
 	if !contains(after, "main") {
 		t.Fatalf("the workspace root lost main: %v", after)
 	}
-	if strings.Contains(work2, "sin · ") {
+	if headerNamesSession(work2, "main") {
 		t.Fatalf("-s main named its session in the header:\n%s", work2)
 	}
+}
+
+// headerNamesSession reports whether a painted frame's header names id as the
+// session. The header carries the workspace's base name and the model, so a
+// substring search for the id trips on a checkout legitimately named sin-* or a
+// model whose vendor is main. The row's shape is `<workspace> · <model>`, so a
+// session id would be an extra run between them.
+func headerNamesSession(frame, id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, line := range strings.Split(frame, "\n") {
+		row := strings.TrimSpace(line)
+		if row == "" {
+			continue
+		}
+		runs := strings.Split(row, "·")
+		if len(runs) <= 2 {
+			return false
+		}
+		for _, run := range runs[1 : len(runs)-1] {
+			if strings.TrimSpace(run) == id {
+				return true
+			}
+		}
+		// The header is the first row with text on it, so one pass is enough.
+		return false
+	}
+	return false
 }
 
 // contains reports whether a list holds name.

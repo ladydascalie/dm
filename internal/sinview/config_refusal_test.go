@@ -189,7 +189,9 @@ func TestRunValidFileStillAnswers(t *testing.T) {
 	if got := out.String(); !strings.Contains(got, shortModel("someone/else")) {
 		t.Fatalf("--once painted no header naming the model:\n%s", got)
 	}
-	if strings.Contains(out.String(), "sin · ") {
+	// The header names no session, checked on the session's own run rather than
+	// on a substring of the row, which the model or the workspace can trip.
+	if headerNamesSession(out.String(), "work") {
 		t.Fatalf("--once named the session:\n%s", out.String())
 	}
 }
