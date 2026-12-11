@@ -544,6 +544,16 @@ func (m *model) transcript(width int) [][]segment.Seg {
 	return m.cache
 }
 
+// failLine renders one failed turn as the transcript's error line: the mark the
+// theme gives an error, then the source that raised it. The record's Body is the
+// full error text and stays in the log; a turn row says what stopped it and no
+// more, so a long provider message cannot push the conversation off the frame.
+// An empty source paints the mark alone: a malformed record still says the turn
+// failed, and the row invents no words of its own.
+func failLine(r sin.Record) string {
+	return th.States["error"].Glyph + " " + r.Note
+}
+
 // gateLine renders one gate record as the transcript's one dim line: the answer
 // the operator gave, and the size a Continue bought. The record keeps the
 // question, so the size is read from there rather than repeated in a field.
@@ -679,6 +689,13 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 			// The boundary is one dim line, so a replay shows why the turn ran
 			// on or stopped.
 			line(gateLine(r), th.Palette.RailDim)
+		case "fail":
+			// A turn that failed says so where it stopped, so a replay does not
+			// read as an answer that never came. The line names the source and
+			// stays short of the error text: the Body is the provider's own
+			// words, kept in the log for --stats and too long for a turn row.
+			line(failLine(r), th.States["error"].Colour)
+			space()
 		case "route":
 			// A routing decision is one dim line, written when the pick changes
 			// and not once a turn: the header stays identity only.
