@@ -593,8 +593,10 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 	case "alt+enter":
 		// The other door into the turn in flight: this line is the operator's
 		// next, read when the model asks for no tools. With no turn running
-		// there is nothing to queue into, so it is an ordinary send.
-		if !m.busy {
+		// there is nothing to queue into, so it is an ordinary send. A command
+		// line is never a follow-up, so it takes enter's rule instead of the
+		// queue: the model must not read the operator's slash line as a message.
+		if !m.busy || isCommandLine(string(m.prompt)) {
 			return m.enter()
 		}
 		return m.queueLine(sin.QueuedLine{Kind: "follow-up"})
@@ -749,20 +751,21 @@ func (m *model) maxOffset() int {
 // the content the model receives.
 //
 // While a turn runs, plain enter steers instead of refusing: the line joins the
-// turn after its current tool batch. A slash command and a "!" command still
-// refuse, because each acts on the session the turn owns.
+// turn after its current tool batch. A "!" command still refuses, because it
+// runs in the same shell the turn's tools use. A slash command refuses too,
+// unless it only reads: a command that asks the frame or the log for what it
+// already holds needs nothing the turn owns, so it runs at once.
 func (m *model) enter() []tui.Cmd {
-	if m.busy {
-		text := strings.TrimSpace(string(m.prompt))
-		// A command is the session's, not the turn's, so it waits. A local
-		// command runs in the same shell the turn's tools use, so it waits too.
+	text := strings.TrimSpace(string(m.prompt))
+	// A read command reaches its panel while a turn runs. Everything else that
+	// acts on the session waits, and a plain line steers.
+	if m.busy && !readsCommand(text) {
 		if strings.HasPrefix(text, "/") || strings.HasPrefix(text, "!") {
 			m.notice, m.noticeErr = "busy: finish or esc first", true
 			return nil
 		}
 		return m.queueLine(sin.QueuedLine{Kind: "steer"})
 	}
-	text := strings.TrimSpace(string(m.prompt))
 	if text == "" && len(m.images) == 0 {
 		return nil
 	}
@@ -1137,11 +1140,16 @@ func (m *model) shutdown() {
 }
 
 // commandEntry is one command the prompt understands: the name it is typed and
-// dispatched by, the hint the picker shows, and whether it takes an argument.
+// dispatched by, the hint the picker shows, whether it takes an argument, and
+// whether it only reads the session.
 type commandEntry struct {
 	Name string
 	Hint string
 	Arg  bool
+	// Reads says the command changes nothing the turn in flight owns: it asks
+	// the frame or the log for what they already hold. Such a command runs
+	// while a turn runs, because waiting for it buys nothing.
+	Reads bool
 }
 
 // commandTable is the one place a command is named. The picker lists it and
@@ -1149,12 +1157,12 @@ type commandEntry struct {
 var commandTable = []commandEntry{
 	{Name: "/new", Hint: "start a session, or open the named one", Arg: true},
 	{Name: "/session", Hint: "switch to a session, or list them", Arg: true},
-	{Name: "/system-prompt", Hint: "show the prompt every call sends"},
-	{Name: "/timeline", Hint: "show the session's timetable"},
-	{Name: "/keybindings", Hint: "show the keys the frame answers"},
+	{Name: "/system-prompt", Hint: "show the prompt every call sends", Reads: true},
+	{Name: "/timeline", Hint: "show the session's timetable", Reads: true},
+	{Name: "/keybindings", Hint: "show the keys the frame answers", Reads: true},
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
 	{Name: "/model", Hint: "switch the session's model"},
-	{Name: "/route", Hint: "show the hosts this model could route to"},
+	{Name: "/route", Hint: "show the hosts this model could route to", Reads: true},
 	{Name: "/route-floor", Hint: "set the context floor: 500k, 1m, 250000 or off", Arg: true},
 }
 
@@ -1174,6 +1182,27 @@ func lookupCommand(name string) (commandEntry, bool) {
 		}
 	}
 	return commandEntry{}, false
+}
+
+// isCommandLine says the line is one of the two commands the frame understands:
+// a slash name or a "!" shell line. Neither is ever a message for the model, so
+// every door that would queue a line sends it through enter's gate instead.
+func isCommandLine(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "/") || strings.HasPrefix(text, "!")
+}
+
+// readsCommand says whether a command line asks the session for something it
+// already holds. A name the table does not hold, or a command that writes,
+// reads as false, so the busy gate keeps refusing them and nothing lands on a
+// frame a turn is still drawing.
+func readsCommand(text string) bool {
+	name := text
+	if i := strings.IndexByte(text, ' '); i >= 0 {
+		name = text[:i]
+	}
+	entry, ok := lookupCommand(name)
+	return ok && entry.Reads
 }
 
 // pickerOptions is the table as the palette's filter takes it: the name it

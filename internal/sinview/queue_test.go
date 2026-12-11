@@ -56,6 +56,35 @@ func busyModel(t *testing.T, agent chat) *model {
 	return m
 }
 
+// routePromptChat is the loop the read commands need: a queue, a prompt and a
+// router. The three read commands that answer from the frame or the session
+// each ask for one of these, and a test proves they run mid-turn.
+type routePromptChat struct {
+	*queueChat
+	prompts sin.Prompts
+	table   sin.RouteTable
+}
+
+func (r *routePromptChat) Prompts() sin.Prompts { return r.prompts }
+
+func (r *routePromptChat) Route(context.Context) sin.RouteTable { return r.table }
+
+func (r *routePromptChat) SetRouteFloor(int) error { return nil }
+
+func (r *routePromptChat) RouteFloor() int { return r.table.Floor }
+
+// readLoop is the loop the read commands need: a queue, a prompt and a router
+// behind one value, so each read command finds what it asks for.
+func readLoop(queue *queueChat) *routePromptChat {
+	prompts := sin.Prompts{Base: "SIN: a thin chat loop over OpenRouter.", Fold: "summarise"}
+	prompts.System = prompts.Base
+	return &routePromptChat{
+		queueChat: queue,
+		prompts:   prompts,
+		table:     sin.RouteTable{Model: "test/model", Floor: sin.RouteFloorDefault},
+	}
+}
+
 // TestEnterSteersWhileBusy proves the steer door: enter while a turn runs hands
 // the line to the loop's steer queue, clears the field, and reports it queued.
 // It asks for no read, because the turn is already running.
@@ -166,25 +195,182 @@ func TestAltUpWithNoQueueSaysSo(t *testing.T) {
 }
 
 // TestSlashCommandStillRefusesWhileBusy proves the refusal stays where it
-// protects something: a command acts on the session the turn owns, so it waits
-// rather than being queued into the turn.
+// protects something: a command that writes to the session waits for the turn,
+// because the turn owns the log and the loop the command would change.
 func TestSlashCommandStillRefusesWhileBusy(t *testing.T) {
+	for _, line := range []string{"/fold", "/model", "/route-floor 1m", "/new other"} {
+		t.Run(line, func(t *testing.T) {
+			fake := &queueChat{}
+			m := busyModel(t, fake)
+			m.state = t.TempDir()
+			typeLine(m, line)
+
+			if cmds := m.key(tui.Key{Name: "enter"}); len(cmds) != 0 {
+				t.Fatalf("a busy slash command asked for %+v", cmds)
+			}
+			if len(fake.steers) != 0 || len(fake.follows) != 0 {
+				t.Fatalf("a slash command was queued: steers %q follows %q", fake.steers, fake.follows)
+			}
+			if !m.noticeErr || !strings.Contains(m.notice, "busy") {
+				t.Fatalf("the notice is %q (err %v), want the busy refusal", m.notice, m.noticeErr)
+			}
+			if got := string(m.prompt); got != line {
+				t.Fatalf("the refused command left the field holding %q", got)
+			}
+		})
+	}
+}
+
+// TestReadCommandRunsWhileBusy proves the read commands reach the frame while a
+// turn runs. Each one asks the session for what it already holds, so waiting
+// for the turn buys nothing: the operator reads the keys, the timetable or the
+// host table mid-turn.
+func TestReadCommandRunsWhileBusy(t *testing.T) {
+	for _, line := range []string{"/keybindings", "/timeline", "/system-prompt", "/route"} {
+		t.Run(line, func(t *testing.T) {
+			log := fakeLog(t, "main", userRecord("go"))
+			m := modelFor(t, log, 100, 30)
+			m.agent = readLoop(&queueChat{})
+			m.busy, m.cancel = true, func() {}
+			typeLine(m, line)
+
+			m.key(tui.Key{Name: "enter"})
+
+			if m.noticeErr {
+				t.Fatalf("%s was refused: %q", line, m.notice)
+			}
+			if !m.busy {
+				t.Fatal("the read command ended the turn in flight")
+			}
+			if got := string(m.prompt); got != "" {
+				t.Fatalf("%s left the field holding %q", line, got)
+			}
+		})
+	}
+}
+
+// TestReadCommandOpensItsPanelWhileBusy pins the panel itself, not only the
+// absence of a refusal: the operator typed the command to read something, so
+// something has to be on the screen.
+func TestReadCommandOpensItsPanelWhileBusy(t *testing.T) {
+	for _, tc := range []struct {
+		line   string
+		header string
+	}{
+		{"/keybindings", "keybindings"},
+		{"/timeline", "timetable"},
+		{"/system-prompt", "system prompt"},
+	} {
+		t.Run(tc.line, func(t *testing.T) {
+			log := fakeLog(t, "main", userRecord("go"))
+			m := modelFor(t, log, 100, 30)
+			m.agent = readLoop(&queueChat{})
+			m.busy, m.cancel = true, func() {}
+			typeLine(m, tc.line)
+
+			m.key(tui.Key{Name: "enter"})
+
+			if len(m.panel) == 0 {
+				t.Fatalf("%s opened no panel", tc.line)
+			}
+			if !strings.Contains(m.panel[0], tc.header) {
+				t.Fatalf("the %s panel header is %q, want it to name %q", tc.line, m.panel[0], tc.header)
+			}
+		})
+	}
+}
+
+// TestReadCommandLeavesTheQueueAlone proves the read path is not the steer
+// path: a command that opens a panel queues nothing into the turn, so the
+// model never reads the operator's slash line as a message.
+func TestReadCommandLeavesTheQueueAlone(t *testing.T) {
 	fake := &queueChat{}
 	m := busyModel(t, fake)
-	typeLine(m, "/fold")
+	m.agent = readLoop(fake)
+	typeLine(m, "/keybindings")
 
-	if cmds := m.key(tui.Key{Name: "enter"}); len(cmds) != 0 {
-		t.Fatalf("a busy slash command asked for %+v", cmds)
+	m.key(tui.Key{Name: "enter"})
+
+	if len(fake.steers) != 0 || len(fake.follows) != 0 {
+		t.Fatalf("a read command was queued: steers %q follows %q", fake.steers, fake.follows)
+	}
+}
+
+// TestReadCommandFromThePickerRunsWhileBusy pins the other door: enter on the
+// command list takes the same path the typed line does, so a read command
+// picked mid-turn reads, and the loop's queue stays empty.
+func TestReadCommandFromThePickerRunsWhileBusy(t *testing.T) {
+	fake := &queueChat{}
+	m := busyModel(t, fake)
+	m.agent = readLoop(fake)
+
+	m.setInput("/keybindings", len([]rune("/keybindings")))
+	rows := m.settlePick()
+	if len(rows) == 0 || commandTable[rows[0]].Name != "/keybindings" {
+		t.Fatalf("the list ranks %v first, want /keybindings", rows)
+	}
+	m.key(tui.Key{Name: "enter"})
+
+	if m.noticeErr {
+		t.Fatalf("the picked read command was refused: %q", m.notice)
+	}
+	if len(m.panel) == 0 {
+		t.Fatal("the picked read command opened no panel")
 	}
 	if len(fake.steers) != 0 || len(fake.follows) != 0 {
-		t.Fatalf("a slash command was queued: steers %q follows %q", fake.steers, fake.follows)
+		t.Fatalf("the picked read command was queued: steers %q follows %q", fake.steers, fake.follows)
 	}
+}
+
+// TestUnknownCommandStillRefusesWhileBusy proves the gate does not become a
+// hole: a name the table does not hold is not a read command, so it waits for
+// the turn rather than reaching command and writing its notice over a live
+// frame.
+func TestUnknownCommandStillRefusesWhileBusy(t *testing.T) {
+	fake := &queueChat{}
+	m := busyModel(t, fake)
+	typeLine(m, "/notacommand")
+
+	m.key(tui.Key{Name: "enter"})
+
 	if !m.noticeErr || !strings.Contains(m.notice, "busy") {
 		t.Fatalf("the notice is %q (err %v), want the busy refusal", m.notice, m.noticeErr)
 	}
-	if got := string(m.prompt); got != "/fold" {
-		t.Fatalf("the refused command left the field holding %q", got)
-	}
+}
+
+// TestAltEnterOnACommandLineIsNotAFollowUp proves the second door obeys the
+// same rule as the first: alt+enter never hands the model a slash line as text,
+// so a read command reads and a write command refuses.
+func TestAltEnterOnACommandLineIsNotAFollowUp(t *testing.T) {
+	t.Run("read", func(t *testing.T) {
+		fake := &queueChat{}
+		m := busyModel(t, fake)
+		m.agent = readLoop(fake)
+		typeLine(m, "/keybindings")
+
+		m.key(tui.Key{Name: "alt+enter"})
+
+		if len(fake.follows) != 0 || len(fake.steers) != 0 {
+			t.Fatalf("alt+enter queued a command line: follows %q steers %q", fake.follows, fake.steers)
+		}
+		if len(m.panel) == 0 {
+			t.Fatal("alt+enter on a read command opened no panel")
+		}
+	})
+	t.Run("write", func(t *testing.T) {
+		fake := &queueChat{}
+		m := busyModel(t, fake)
+		typeLine(m, "/fold")
+
+		m.key(tui.Key{Name: "alt+enter"})
+
+		if len(fake.follows) != 0 || len(fake.steers) != 0 {
+			t.Fatalf("alt+enter queued a command line: follows %q steers %q", fake.follows, fake.steers)
+		}
+		if !m.noticeErr || !strings.Contains(m.notice, "busy") {
+			t.Fatalf("the notice is %q (err %v), want the busy refusal", m.notice, m.noticeErr)
+		}
+	})
 }
 
 // TestCtrlGStillRefusesWhileBusy proves the editor door keeps its refusal: the
