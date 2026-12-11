@@ -34,9 +34,14 @@ var th = theme.DefaultTheme()
 // rest is behind ctrl+o.
 const toolBodyLines = 12
 
-// toolSummaryLines caps the args summary at the rows a command is worth inside
-// the box. The rest is named on the cap's last row.
+// toolSummaryLines caps the args summary at the rows a single line command is
+// worth inside the box. The rest is named on the cap's last row. A command
+// written as a script earns toolScriptLines instead: the lines under its first
+// are the command, and three of them is not a script an operator can read.
 const toolSummaryLines = 3
+
+// toolScriptLines is the summary cap for a command that holds line breaks.
+const toolScriptLines = 8
 
 // spinnerFrames are the busy mark's rotation.
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -1193,8 +1198,13 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	edge := blockStateInk(c)
 	inner := max(width-blockOverhead, 1)
 	out := [][]segment.Seg{m.blockTitle(width, c, edge)}
+	summaryText := toolSummary(c.args)
+	summaryCap := toolSummaryLines
+	if strings.Contains(summaryText, "\n") {
+		summaryCap = toolScriptLines
+	}
 	summary := blockInks{body: th.Palette.RailDim, edge: edge}
-	for _, line := range summaryBody(toolSummary(c.args), inner) {
+	for _, line := range summaryBody(summaryText, inner, summaryCap) {
 		out = append(out, m.blockDimLine(width, line, summary))
 	}
 	var body []string
@@ -1390,10 +1400,12 @@ func toolBody(result string, width, maxLines int) []string {
 	return out
 }
 
-// summaryBody wraps the args summary to the inside of the block and caps it,
-// because the top border holds only the name. The cap's last row names the rows
-// it left out, so a long command says how much of it is off screen.
-func summaryBody(summary string, width int) []string {
+// summaryBody wraps the args summary to the inside of the block and caps it at
+// maxLines rows, because the top border holds only the name. The cap's last row
+// names the rows it left out, so a long command says how much of it is off
+// screen. The caller picks the cap: a script earns more rows than a one line
+// command, so a here-doc is shown as the lines the operator wrote.
+func summaryBody(summary string, width, maxLines int) []string {
 	if strings.TrimSpace(summary) == "" {
 		return nil
 	}
@@ -1401,9 +1413,9 @@ func summaryBody(summary string, width int) []string {
 	for _, line := range strings.Split(summary, "\n") {
 		out = append(out, wrapLineAt(line, max(1, width), blockInset)...)
 	}
-	if len(out) > toolSummaryLines {
-		more := len(out) - toolSummaryLines
-		out = append(out[:toolSummaryLines], fmt.Sprintf("… %d more rows", more))
+	if len(out) > maxLines {
+		more := len(out) - maxLines
+		out = append(out[:maxLines], fmt.Sprintf("… %d more rows", more))
 	}
 	return out
 }
@@ -1415,11 +1427,25 @@ func toolSummary(args string) string {
 	if json.Unmarshal([]byte(args), &obj) == nil {
 		for _, key := range []string{"command", "path", "url", "query", "pattern", "name", "prompt"} {
 			if s, ok := obj[key].(string); ok && strings.TrimSpace(s) != "" {
-				return collapse(s)
+				return summaryOf(s)
 			}
 		}
 	}
 	return collapse(args)
+}
+
+// summaryOf keeps the lines of a value that was written as a script: a here-doc
+// or a python block is whitespace sensitive, and folding it to one line would
+// cut a token in half and the block with it. A single line value still
+// collapses, because that is what keeps a path and a raw JSON argument on one
+// line. A trailing newline is dropped, since a blank last row is the cap's
+// business and not the command's; the lines under the first are kept verbatim,
+// leading whitespace included, so an indented block stays an indented block.
+func summaryOf(s string) string {
+	if strings.Contains(s, "\n") {
+		return strings.TrimRight(s, "\n")
+	}
+	return collapse(s)
 }
 
 // collapse folds whitespace so an argument summary stays one line.

@@ -6,6 +6,7 @@ package sinview
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -267,6 +268,125 @@ func TestToolBlockSummaryWrapsTheCommand(t *testing.T) {
 		if want <= toolSummaryLines && got != cmd {
 			t.Errorf("%d: the summary paints %q, want the whole command", width, got)
 		}
+	}
+}
+
+// TestToolBlockKeepsAScriptCommandWhole pins the here-doc: a command written as
+// a script paints its lines verbatim, the indentation under the first line
+// included, and never folds them to one row or breaks a token across two. The
+// args go through json.Marshal, because a provider sends them escaped and the
+// log keeps them that way.
+func TestToolBlockKeepsAScriptCommandWhole(t *testing.T) {
+	// The python here-doc shape an operator really sends: the first line names
+	// the interpreter and the redirection, the body is indented, and the marker
+	// ends it.
+	script := "python3 - <<'EOF'\nimport sys\nfor line in sys.stdin:\n    print(line.strip())\nEOF"
+	wire, err := json.Marshal(map[string]string{"command": script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []int{40, 80} {
+		rows := blockRowsAt(width, "bash", string(wire), "ok")
+		// The summary is every row between the title and the body, and the
+		// script is five lines, under the cap of eight: title, five script
+		// lines, body.
+		if len(rows) != 2+5 {
+			t.Fatalf("%d: the block is %d rows, want title, five script lines and the body", width, len(rows))
+		}
+		for y, line := range strings.Split(script, "\n") {
+			got := strings.TrimRight(panelText(t, rows[y+1]), " ")
+			if got != line {
+				t.Errorf("%d: script row %d paints %q, want the line verbatim: %q", width, y, got, line)
+			}
+		}
+	}
+	// At 20 columns the widest script line cannot fit the row, so the wrap
+	// hard-breaks it; the block still holds its shape and every row is still
+	// the content width.
+	rows := blockRowsAt(20, "bash", string(wire), "ok")
+	for y, row := range rows {
+		if got := segment.SegCells(row); got != 20 {
+			t.Errorf("20 row %d: %d cells, want 20", y, got)
+		}
+	}
+	if got := strings.TrimRight(panelText(t, rows[1]), " "); got != "python3 -" {
+		t.Errorf("20: the first script row paints %q, want the interpreter line", got)
+	}
+}
+
+// TestToolBlockCollapsesASingleLineCommand pins the other half of the rule: a
+// one line command still folds its runs of whitespace to one line and still
+// caps at the three rows a one line command is worth.
+func TestToolBlockCollapsesASingleLineCommand(t *testing.T) {
+	cmd := "echo   " + strings.Repeat("dm/", 100) // one line, 300 cells of it
+	for _, width := range []int{20, 40} {
+		rows := blockRowsAt(width, "bash", `{"command":"`+cmd+`"}`, "ok")
+		want := len(wrapLineAt(collapse(cmd), width-blockOverhead, blockInset))
+		if want < 1 {
+			t.Fatalf("%d: the command wraps to nothing", width)
+		}
+		if want <= toolSummaryLines {
+			t.Fatalf("%d: the command wraps to %d rows, want more than the cap", width, want)
+		}
+		// title, three summary rows, the cap row, the body.
+		if len(rows) != 2+toolSummaryLines+1 {
+			t.Fatalf("%d: the block is %d rows, want title, three summary rows, the cap row and the body", width, len(rows))
+		}
+		last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " ")
+		if wantRow := fmt.Sprintf("… %d more rows", want-toolSummaryLines); last != wantRow {
+			t.Errorf("%d: the cap row is %q, want %q", width, last, wantRow)
+		}
+	}
+	// The fold itself: a one line value with runs of whitespace collapses to
+	// one line.
+	if got, want := toolSummary(`{"command":"echo    a   b"}`), "echo a b"; got != want {
+		t.Errorf("the one line summary reads %q, want %q", got, want)
+	}
+}
+
+// TestToolBlockCapsAScriptAtEightRows pins the script's cap: a command written
+// as more rows than the script cap still ends with the more rows line, which
+// counts what it left out.
+func TestToolBlockCapsAScriptAtEightRows(t *testing.T) {
+	script := "for i in 1 2 3; do\n" + strings.Repeat("  echo line\n", 20) + "done"
+	wire, err := json.Marshal(map[string]string{"command": script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []int{20, 40, 80} {
+		rows := blockRowsAt(width, "bash", string(wire), "ok")
+		var want int
+		for _, line := range strings.Split(script, "\n") {
+			want += len(wrapLineAt(line, width-blockOverhead, blockInset))
+		}
+		if want <= toolScriptLines {
+			t.Fatalf("%d: the script wraps to %d rows, want more than the cap", width, want)
+		}
+		// title, the cap's eight rows, the cap row, the body.
+		if len(rows) != 2+toolScriptLines+1 {
+			t.Fatalf("%d: the block is %d rows, want title, eight summary rows, the cap row and the body", width, len(rows))
+		}
+		last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " ")
+		if wantRow := fmt.Sprintf("… %d more rows", want-toolScriptLines); last != wantRow {
+			t.Errorf("%d: the cap row is %q, want %q", width, last, wantRow)
+		}
+	}
+}
+
+// TestToolBlockCollapsesRawJSON pins the raw argument: a summary whose chosen
+// value is the JSON itself still folds to one line, because this rule is about
+// a command written as a script and not about pretty printing JSON.
+func TestToolBlockCollapsesRawJSON(t *testing.T) {
+	args := `{ "target": "a.go",  "note": "two  words" }`
+	if got, want := toolSummary(args), collapse(args); got != want {
+		t.Fatalf("the raw JSON summary reads %q, want the folded %q", got, want)
+	}
+	rows := blockRowsAt(80, "unknown_tool", args, "ok")
+	if len(rows) != 3 { // title, one summary row, body
+		t.Fatalf("the block is %d rows, want title, one summary row and the body", len(rows))
+	}
+	if got := strings.TrimRight(panelText(t, rows[1]), " "); got != collapse(args) {
+		t.Errorf("the raw JSON paints %q, want the folded %q", got, collapse(args))
 	}
 }
 
