@@ -1656,15 +1656,17 @@ func (m *model) promptInk() theme.RGB {
 	return th.Palette.RailText
 }
 
-// promptGlyph opens the line: the accent bar for a message to the model, the
-// shell mark for a command. The glyph is the mode's second signal, so a reader
-// who misses the colour still reads it, and it carries the amber so the two
-// signals agree.
+// promptGlyph opens the line: two cells of ground for a message to the model,
+// the shell mark for a command. A message carries no chrome of its own: the
+// field is a plain block and the caret is the only mark in it, so the block
+// indent and the wrapped rows agree. A command keeps the mark, because the mode
+// is the one thing the field must say before enter is pressed, and the mark
+// carries the amber so the colour and the glyph agree.
 func (m *model) promptGlyph() segment.Seg {
 	if isLocalLine(m.prompt) {
 		return segment.Seg{Text: th.States["shell"].Glyph + " ", FG: warnInk(), BG: th.Palette.RailBG}
 	}
-	return segment.Seg{Text: th.Glyphs.WorkspaceBar + " ", FG: th.Palette.BarAccent, BG: th.Palette.RailBG}
+	return segment.Seg{Text: strings.Repeat(" ", 2), FG: th.Palette.RailBG, BG: th.Palette.RailBG}
 }
 
 // isLocalLine reports whether the line is a shell command: the "!" prefix the
@@ -1722,9 +1724,10 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 	if l.margin > 0 {
 		runs = append(runs, m.marginSeg())
 	}
-	// The rail glyph opens the line. Every row after it is indented by its two
-	// cells, so each row's text starts at one column and the caret has one place
-	// to be.
+	// The line opens with two cells of indent: the mode's mark on a command
+	// line, plain ground on a message. Every row after it is indented by the
+	// same two cells, so each row's text starts at one column and the caret has
+	// one place to be.
 	glyph := segment.Seg{Text: strings.Repeat(" ", 2), FG: bg, BG: bg}
 	if at == 0 {
 		glyph = m.promptGlyph()

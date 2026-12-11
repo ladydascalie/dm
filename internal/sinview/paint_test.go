@@ -947,28 +947,29 @@ func TestPromptBlockWindowsPastEightRows(t *testing.T) {
 		t.Fatalf("the caret is on block row %d, want the last of %d", row-l.prompt, l.promptRows)
 	}
 	// The head has scrolled off: the line's opening word is not on the block,
-	// and no row of the block carries the rail glyph that opens the line.
+	// and its first row starts mid-line rather than at the line's head. The
+	// glyph no longer marks row 0, so the first cell of the row's text is the
+	// marker: the line is exactly nine rows of x, so a scrolled block starts on
+	// an x and the head word is off the top.
 	lines := strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")
 	block := strings.Join(lines[l.prompt:l.prompt+l.promptRows], "\n")
 	if strings.Contains(block, "HEAD") {
 		t.Fatalf("the block still paints the head of the line:\n%s", block)
 	}
-	// The glyph opens the line's first row, so its absence says the rows above
-	// this one are off the block.
-	if strings.HasPrefix(lines[l.prompt][l.margin:], th.Glyphs.WorkspaceBar) {
-		t.Fatalf("the block's first row opens with the glyph, so the head has not scrolled")
+	if got := testutilGrid(t, m).Cell(l.margin+2, l.prompt).Content; got != "x" {
+		t.Fatalf("the block's first row starts with %q, so the head has not scrolled", got)
 	}
 	frameIsWholeRows(t, m)
 
-	// A shorter line keeps its head and shows the glyph.
+	// A shorter line keeps its head: its first row starts with the line's own
+	// first rune.
 	m.setInput("short", len([]rune("short")))
 	l = m.layoutOf()
 	if l.promptRows != 1 {
 		t.Fatalf("a short line takes %d rows, want one", l.promptRows)
 	}
-	lines = strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")
-	if !strings.HasPrefix(lines[l.prompt][l.margin:], th.Glyphs.WorkspaceBar) {
-		t.Fatalf("a short line's only row carries no rail glyph")
+	if got := testutilGrid(t, m).Cell(l.margin+2, l.prompt).Content; got != "s" {
+		t.Fatalf("a short line's only row starts with %q, want the head of the line", got)
 	}
 }
 
@@ -1082,9 +1083,10 @@ func TestPromptBlockKeepsAWideRuneWhole(t *testing.T) {
 	}
 }
 
-// TestPromptBlockRowShape pins the block's rows: the glyph opens the line and
-// two cells of indent open every row after it, so the text starts at one column
-// on all of them, and each row is ground to the content width.
+// TestPromptBlockRowShape pins the block's rows: two cells of indent open every
+// row, so the text starts at one column on all of them, and each row is ground
+// to the content width. A message carries no bar glyph: the field is a plain
+// block and the caret is the only mark in it.
 func TestPromptBlockRowShape(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 40, 12
@@ -1097,17 +1099,11 @@ func TestPromptBlockRowShape(t *testing.T) {
 	}
 	grid := testutilGrid(t, m)
 
-	if got := grid.Cell(l.margin, l.prompt).Content; got != th.Glyphs.WorkspaceBar {
-		t.Fatalf("the line's first row opens with %q, want the rail glyph %q", got, th.Glyphs.WorkspaceBar)
-	}
+	// Both cells of the indent are ground on every row, including the first.
 	for y := l.prompt; y < l.prompt+l.promptRows; y++ {
 		for x := l.margin; x < l.margin+2; x++ {
-			want := " "
-			if y == l.prompt && x == l.margin {
-				want = th.Glyphs.WorkspaceBar
-			}
-			if got := grid.Cell(x, y).Content; got != want {
-				t.Errorf("row %d cell %d is %q, want %q", y-l.prompt, x-l.margin, got, want)
+			if got := grid.Cell(x, y).Content; got != " " {
+				t.Errorf("row %d cell %d is %q, want ground", y-l.prompt, x-l.margin, got)
 			}
 		}
 		// The text runs from the same column on every row, and the last cell

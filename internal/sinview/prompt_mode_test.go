@@ -49,16 +49,16 @@ func TestBangPromptPaintsTheWarnInk(t *testing.T) {
 	}
 }
 
-// TestBangPromptSwapsTheGlyph pins the second signal: the block opens with the
-// rail bar for a message and the shell mark for a command, so the mode reads
-// even where the colour does not.
+// TestBangPromptSwapsTheGlyph pins the second signal: a message opens on plain
+// ground, with no chrome of its own, and a command opens on the shell mark, so
+// the mode reads even where the colour does not.
 func TestBangPromptSwapsTheGlyph(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 40, 12
 
 	l := m.layoutOf()
-	if got := testutilGrid(t, m).Cell(l.margin, l.prompt).Content; got != th.Glyphs.WorkspaceBar {
-		t.Fatalf("the empty line opens with %q, want the rail bar", got)
+	if got := testutilGrid(t, m).Cell(l.margin, l.prompt).Content; got != " " {
+		t.Fatalf("the empty line opens with %q, want plain ground", got)
 	}
 
 	typeLine(m, "!ls")
