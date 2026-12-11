@@ -15,27 +15,19 @@ import (
 	"dm/internal/tui"
 )
 
+// modelCatalog is what the catalog read hands back: the rows it read, or the
+// reason there are none.
+type modelCatalog struct {
+	models []sin.ModelEntry
+	err    error
+}
+
 // openModel is /model. The catalog is a request, so it is read off the key
 // path: the answer opens the list and the frame paints meanwhile. A session
 // that cannot name a key or switch a model says so and opens nothing.
 func (m *model) openModel() []tui.Cmd {
-	if m.agent == nil {
-		m.notice, m.noticeErr = "no session open", true
-		return nil
-	}
-	if _, ok := m.agent.(modeler); !ok {
-		m.notice, m.noticeErr = "this session cannot switch models", true
-		return nil
-	}
-	// The model belongs to the session and not to the turn, so a running turn
-	// refuses the switch the way every other session-changing command does.
-	if m.busy {
-		m.notice, m.noticeErr = "busy: finish or esc first", true
-		return nil
-	}
-	// One list, not two: the session picker owns the frame while it is open.
-	if m.resumeOpen {
-		m.notice, m.noticeErr = "the session list is open: esc first", true
+	if ok, why := m.canPickModel(); !ok {
+		m.notice, m.noticeErr = why, true
 		return nil
 	}
 	// The rows this session already read are the ones a second /model opens. A
@@ -63,28 +55,76 @@ func (m *model) openModel() []tui.Cmd {
 	}}}
 }
 
-// modelCatalog is what the catalog read hands back: the rows it read, or the
-// reason there are none.
-type modelCatalog struct {
-	models []sin.ModelEntry
-	err    error
+// canPickModel is the one gate both doors into the list ask: the typed /model
+// and the picker's own enter. One function, so the two cannot drift apart. The
+// rows held from an earlier open do not open a list on their own, so this runs
+// on every door: enter mid-turn is refused here and nowhere else.
+//
+// The model belongs to the session and not to the turn, so a running turn
+// refuses the switch the way every other session-changing command does. A loop
+// with no model surface has nothing to switch.
+func (m *model) canPickModel() (bool, string) {
+	if m.agent == nil {
+		return false, "no session open"
+	}
+	if _, ok := m.agent.(modeler); !ok {
+		return false, "this session cannot switch models"
+	}
+	if m.busy {
+		return false, "busy: finish or esc first"
+	}
+	if why := m.frameBusy(); why != "" {
+		return false, why
+	}
+	if m.resumeOpen {
+		return false, "the session list is open: esc first"
+	}
+	return true, ""
 }
 
-// applyCatalog opens the list the read answered with. A failed read is one
-// error notice and no list, because a catalog nobody could fetch is not a
-// choice.
+// frameBusy is why no list may open over what the frame shows, or empty when
+// one may. A panel is a glance the next key closes, so a list opened under it
+// would be a second thing on one screen. Both list doors ask this one gate, so
+// the hole cannot be fixed in one and left open in the other.
+func (m *model) frameBusy() string {
+	if m.panel != nil {
+		return "a panel is open: any key closes it"
+	}
+	return ""
+}
+
+// applyCatalog takes the read's answer. A failed read is one error notice and
+// no list, because a catalog nobody could fetch is not a choice.
+//
+// The rows are held even when the list cannot open. A turn that started while
+// the read was out is the one case: the switch is refused mid-turn, so the list
+// waits instead of offering a choice enter would have to refuse. The notice
+// names the next /model, so a request nobody could use is never spent twice.
 func (m *model) applyCatalog(c modelCatalog) {
 	if c.err != nil {
 		m.notice, m.noticeErr = "model: "+c.err.Error(), true
 		return
 	}
 	m.models = c.models
+	if ok, why := m.canPickModel(); !ok {
+		m.notice, m.noticeErr = why+"; the catalog is held, /model again", true
+		return
+	}
 	m.showModels()
 }
 
-// showModels opens the list on the rows the model holds. The prompt line
-// becomes its filter, so it starts empty.
+// showModels opens the list on the rows the model holds, with an empty filter.
+//
+// A line already in the field is held aside and put back when the list closes,
+// because the field is where a message to the model lives and the line here is
+// a search. The other choice, letting the line filter the catalog, would turn a
+// message typed while the read was out into a search that matches nothing, and
+// the operator would have lost their words to a wait they did not cause. So the
+// line keeps its meaning and returns to the field, and the search starts empty.
 func (m *model) showModels() {
+	if len(m.prompt) > 0 {
+		m.modelHeld = string(m.prompt)
+	}
 	m.modelOpen = true
 	m.modelSel = 0
 	m.setInput("", 0)
@@ -92,11 +132,14 @@ func (m *model) showModels() {
 }
 
 // closeModel puts the frame back and keeps the rows, so the next open of the
-// list is free.
+// list is free. A held line returns to the field, so nothing the operator typed
+// before the list opened is lost to the search it was not.
 func (m *model) closeModel() {
 	m.modelOpen = false
 	m.modelSel = 0
-	m.setInput("", 0)
+	held := m.modelHeld
+	m.modelHeld = ""
+	m.setInput(held, len([]rune(held)))
 }
 
 // modelName is a catalog row's label: the name the provider gives it, or the id
@@ -137,32 +180,58 @@ func (m *model) modelMatches() []int {
 	return palette.Filter(m.modelOptions(), string(m.prompt))
 }
 
-// modelSelOf is the selected row, clamped to the list the filter keeps.
-func (m *model) modelSelOf(rows []int) int {
-	if len(rows) == 0 {
-		return 0
+// windowFor resolves a model's context window without a request: the rows this
+// session already read, else the catalog cache, else zero. Zero is the honest
+// flat default, because a window nobody can name is not a guess to make. The
+// cache is read only for a model the held rows do not name, so a pick costs
+// nothing.
+func (m *model) windowFor(id string) int {
+	if w := sin.ContextWindow(m.models, id); w != 0 {
+		return w
 	}
-	return min(max(m.modelSel, 0), len(rows)-1)
+	return sin.CatWindow(m.catalogPath, id)
+}
+
+// syncModel points the frame at the model the open loop calls. Every door that
+// opens a session runs it, so the header can never name a model the turn does
+// not call. A loop with no model surface leaves the frame alone: a frame run
+// and a one-shot paint the config's model and have no loop to ask.
+func (m *model) syncModel() {
+	loop, ok := m.agent.(modeler)
+	if !ok {
+		return
+	}
+	m.modelID = loop.Model()
+	if window := m.windowFor(m.modelID); window != m.window {
+		m.window = window
+		// The bill is measured against the window, so a stale one would print
+		// the last model's share under this model's name.
+		m.cache, m.cacheKey = nil, rowsKey{}
+	}
 }
 
 // pickModel switches the session to the highlighted model. The loop's model is
 // the whole switch: the frame's id and window follow it, and nothing is
 // written, so the next start reads the model the config names.
+//
+// The gate is the same one the typed command asks, so enter cannot switch under
+// a turn the typed line would have refused.
 func (m *model) pickModel() {
-	rows := m.modelMatches()
-	if len(rows) == 0 {
+	if ok, why := m.canPickModel(); !ok {
+		m.notice, m.noticeErr = why, true
 		return
 	}
-	entry := m.models[rows[m.modelSelOf(rows)]]
+	rows := m.modelMatches()
+	if len(rows) == 0 {
+		m.notice, m.noticeErr = "no model matches: esc closes the list", true
+		return
+	}
+	entry := m.models[rows[selIn(rows, m.modelSel)]]
 	if loop, ok := m.agent.(modeler); ok {
 		loop.SetModel(entry.ID)
 	}
 	m.modelID = entry.ID
-	// Zero is the honest window for a model the catalog names none for: the
-	// meter then measures nothing instead of guessing. The transcript cache is
-	// dropped with it, because the bill and the share are measured against the
-	// window and would otherwise keep the old model's numbers.
-	m.window = sin.ContextWindow(m.models, entry.ID)
+	m.window = m.windowFor(entry.ID)
 	m.cache, m.cacheKey = nil, rowsKey{}
 	m.closeModel()
 	m.notice, m.noticeErr = "model "+shortModel(entry.ID), false

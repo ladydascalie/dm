@@ -193,6 +193,10 @@ type model struct {
 	modelSel    int
 	catalogPath string
 	catalog     sin.ModelFetcher
+	// modelHeld is the line the field carried when the list opened, put back
+	// when it closes. The line here is a search, so a message that was being
+	// composed keeps its meaning and comes back.
+	modelHeld string
 
 	// pick is the command picker's selected row, an index into the rows the
 	// filter keeps. pickQuery is the query it was chosen for, so a changed
@@ -347,6 +351,10 @@ func (m *model) sessionOpened(o opened) {
 	m.statusHooks = o.hooks
 	m.ready = false
 	m.hist = o.log.History()
+	// The frame names the model the loop actually calls. Every door that opens a
+	// session runs this, so a switch or /new can never leave the header printing
+	// a model the next turn does not send.
+	m.syncModel()
 	for _, fn := range m.hooks.open {
 		fn(o.log)
 	}
@@ -436,7 +444,7 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 	// line, which is its filter.
 	if m.resumeOpen {
 		rows := m.resumeMatches()
-		sel := m.resumeSelOf(rows)
+		sel := selIn(rows, m.resumeSel)
 		switch k.Name {
 		case "up":
 			if sel > 0 {
@@ -461,13 +469,19 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 			m.deletePicked()
 			return nil
 		}
+		// The list owns the frame, so no key that would start a turn, queue a
+		// line, run a command or open a second list reaches past it. What is
+		// left is the line, which is the filter.
+		if !editsLine(k) {
+			return nil
+		}
 	}
 
 	// The model picker owns the keys a list needs, after the panel and the
 	// session picker: one list at a time, and the session's own door first.
 	if m.modelOpen {
 		rows := m.modelMatches()
-		sel := m.modelSelOf(rows)
+		sel := selIn(rows, m.modelSel)
 		switch k.Name {
 		case "up":
 			if sel > 0 {
@@ -484,6 +498,13 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 			return nil
 		case "esc":
 			m.closeModel()
+			return nil
+		}
+		// The same rule as the session list: the list keys are the list's, the
+		// line is the filter, and every other key does nothing at all. alt+enter
+		// used to fall through this block and queue a line, which started a turn
+		// under an open list.
+		if !editsLine(k) {
 			return nil
 		}
 	}
@@ -613,6 +634,20 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		m.insert(r)
 	}
 	return nil
+}
+
+// editsLine says whether a key edits the prompt line: the text keys and the
+// caret keys, and nothing else. A list uses it to hold the frame: the line is
+// its filter, so typing narrows it, while every key that would start a turn,
+// queue a line, run a command or open another list is dropped.
+func editsLine(k tui.Key) bool {
+	switch k.Name {
+	case "backspace", "delete", "left", "right", "ctrl+a", "ctrl+e", "ctrl+u",
+		"ctrl+w", "shift+enter", "ctrl+j":
+		return true
+	}
+	_, ok := printable(k.Name)
+	return ok
 }
 
 // insert puts one rune at the caret and moves the caret past it.

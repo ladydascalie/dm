@@ -282,11 +282,11 @@ func (m *model) pickerBody(l layout) [][]segment.Seg {
 	switch {
 	case m.resumeOpen:
 		rows := m.resumeMatches()
-		sel = m.resumeSelOf(rows)
+		sel = selIn(rows, m.resumeSel)
 		list = m.resumeRows(l.width, rows)
 	case m.modelOpen:
 		rows := m.modelMatches()
-		sel = m.modelSelOf(rows)
+		sel = selIn(rows, m.modelSel)
 		list = m.modelRows(l.width, rows)
 	default:
 		matches := m.pickerMatches()
@@ -314,7 +314,18 @@ func (m *model) pickerSel(matches []int) int {
 	if m.pickerQuery() != m.pickQuery {
 		sel = 0
 	}
-	return min(max(sel, 0), len(matches)-1)
+	return selIn(matches, sel)
+}
+
+// selIn clamps a list's selection to the rows the filter keeps. One helper for
+// every list the frame shows: the command picker, the session picker and the
+// model picker read the same rule, and a row index past the list is never
+// handed back. An empty list has no rows to point at, so the answer is zero.
+func selIn(rows []int, sel int) int {
+	if len(rows) == 0 {
+		return 0
+	}
+	return min(max(sel, 0), len(rows)-1)
 }
 
 // pickerListRows paints every command the filter keeps, in ranked order, or one
@@ -338,7 +349,7 @@ func (m *model) resumeRows(width int, rows []int) [][]segment.Seg {
 	if len(rows) == 0 {
 		return [][]segment.Seg{m.pickerNoteRow(width, "no session matches")}
 	}
-	sel := m.resumeSelOf(rows)
+	sel := selIn(rows, m.resumeSel)
 	out := make([][]segment.Seg, 0, len(rows))
 	for i, at := range rows {
 		out = append(out, m.resumeRow(width, m.resume[at], i == sel))
@@ -382,7 +393,7 @@ func (m *model) modelRows(width int, rows []int) [][]segment.Seg {
 		return [][]segment.Seg{m.pickerNoteRow(width, "no model matches")}
 	}
 	col := m.modelNameWidth()
-	sel := m.modelSelOf(rows)
+	sel := selIn(rows, m.modelSel)
 	out := make([][]segment.Seg, 0, len(rows))
 	for i, at := range rows {
 		e := m.models[at]

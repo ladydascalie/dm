@@ -9,8 +9,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"dm/internal/cells"
@@ -31,8 +33,11 @@ func modelFixture() []sin.ModelEntry {
 }
 
 // modelStub is a loop that carries the model surface and the key. It records
-// the id it was set to, and every catalog fetch it was asked for.
+// the id it was set to, and every catalog fetch it was asked for. The model is
+// behind a lock because a turn goroutine reads it while the key path writes it,
+// which is the shape the real loop has.
 type modelStub struct {
+	mu      sync.Mutex
 	model   string
 	sets    []string
 	key     string
@@ -43,9 +48,26 @@ type modelStub struct {
 
 func (s *modelStub) TurnTyped(context.Context, string, string, []string) error { return nil }
 
-func (s *modelStub) Model() string { return s.model }
+func (s *modelStub) Model() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.model
+}
 
-func (s *modelStub) SetModel(id string) { s.model = id; s.sets = append(s.sets, id) }
+func (s *modelStub) SetModel(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.model = id
+	s.sets = append(s.sets, id)
+}
+
+// setRecords is what the loop was switched to, for a test that reads it after
+// the fact.
+func (s *modelStub) setRecords() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.sets...)
+}
 
 func (s *modelStub) Key() string { return s.key }
 
@@ -61,7 +83,7 @@ type keylessLoop struct{ stub *modelStub }
 
 func (k keylessLoop) TurnTyped(context.Context, string, string, []string) error { return nil }
 
-func (k keylessLoop) Model() string { return k.stub.model }
+func (k keylessLoop) Model() string { return k.stub.Model() }
 
 func (k keylessLoop) SetModel(id string) { k.stub.SetModel(id) }
 
@@ -281,8 +303,8 @@ func TestModelListNarrowsThroughTheFilter(t *testing.T) {
 	if !found {
 		t.Fatalf("the narrowed list does not paint the row:\n%s", m.view())
 	}
-	if m.modelSelOf(rows) != 0 {
-		t.Errorf("the narrowed list selected %d, want the first row", m.modelSelOf(rows))
+	if selIn(rows, m.modelSel) != 0 {
+		t.Errorf("the narrowed list selected %d, want the first row", selIn(rows, m.modelSel))
 	}
 }
 
@@ -311,8 +333,8 @@ func TestModelListClampsAndEscLeavesTheModelAlone(t *testing.T) {
 	if m.modelOpen || len(m.prompt) != 0 {
 		t.Fatalf("esc left the list open on %q", string(m.prompt))
 	}
-	if len(stub.sets) != 0 {
-		t.Fatalf("esc switched the model to %v", stub.sets)
+	if len(stub.setRecords()) != 0 {
+		t.Fatalf("esc switched the model to %v", stub.setRecords())
 	}
 	if m.modelID != "test/model" {
 		t.Errorf("esc moved the frame's model to %q", m.modelID)
@@ -334,8 +356,8 @@ func TestModelEnterSwitchesTheSession(t *testing.T) {
 		t.Fatalf("the selection sits on %q, want openai/gpt-4o", got)
 	}
 	m.key(tui.Key{Name: "enter"})
-	if len(stub.sets) != 1 || stub.sets[0] != "openai/gpt-4o" {
-		t.Fatalf("the loop was set to %v, want openai/gpt-4o once", stub.sets)
+	if len(stub.setRecords()) != 1 || stub.setRecords()[0] != "openai/gpt-4o" {
+		t.Fatalf("the loop was set to %v, want openai/gpt-4o once", stub.setRecords())
 	}
 	if m.modelID != "openai/gpt-4o" {
 		t.Errorf("the frame's model is %q, want openai/gpt-4o", m.modelID)
@@ -370,8 +392,8 @@ func TestModelWithNoWindowStillSwitches(t *testing.T) {
 		t.Fatalf("kimi kept %v, want the one row", rows)
 	}
 	m.key(tui.Key{Name: "enter"})
-	if len(stub.sets) != 1 || stub.sets[0] != "moonshot/kimi" {
-		t.Fatalf("the loop was set to %v, want moonshot/kimi once", stub.sets)
+	if len(stub.setRecords()) != 1 || stub.setRecords()[0] != "moonshot/kimi" {
+		t.Fatalf("the loop was set to %v, want moonshot/kimi once", stub.setRecords())
 	}
 	if m.modelID != "moonshot/kimi" {
 		t.Errorf("the frame's model is %q, want moonshot/kimi", m.modelID)
@@ -398,8 +420,8 @@ func TestModelRefusesWhileATurnRuns(t *testing.T) {
 	if !m.noticeErr || m.notice != "busy: finish or esc first" {
 		t.Fatalf("notice = %q err=%v, want the busy refusal", m.notice, m.noticeErr)
 	}
-	if len(stub.sets) != 0 || m.modelID != "test/model" {
-		t.Errorf("/model while busy moved the model: %v, frame %q", stub.sets, m.modelID)
+	if len(stub.setRecords()) != 0 || m.modelID != "test/model" {
+		t.Errorf("/model while busy moved the model: %v, frame %q", stub.setRecords(), m.modelID)
 	}
 }
 
@@ -522,8 +544,8 @@ func TestModelNoMatchRow(t *testing.T) {
 	if got := strings.TrimSpace(contentOf(m, body[top+1])); got != "no model matches" {
 		t.Fatalf("the no-match row is %q, want the notice", got)
 	}
-	if m.modelSelOf(nil) != 0 {
-		t.Errorf("the empty list selected %d, want the first row", m.modelSelOf(nil))
+	if selIn(nil, m.modelSel) != 0 {
+		t.Errorf("the empty list selected %d, want the first row", selIn(nil, m.modelSel))
 	}
 }
 
@@ -599,5 +621,343 @@ func TestModelSwitchRepaintsTheMeter(t *testing.T) {
 	}
 	if meter := m.meter(); !strings.Contains(meter, "100% of 64k") {
 		t.Fatalf("the meter reads %q after the switch, want the new model's share", meter)
+	}
+}
+
+// TestModelEnterRefusedMidTurn pins the shared gate from the picker's side:
+// enter while a turn runs refuses with the same notice the typed command gives,
+// and nothing is switched. The typed door and the picker's enter ask one
+// function, so a fix in one cannot leave the other open.
+func TestModelEnterRefusedMidTurn(t *testing.T) {
+	m, stub := modelPicker(t)
+	openModelList(t, m)
+	// A turn starts under the open list, the way a steer or a follow-up would.
+	m.busy = true
+	m.key(tui.Key{Name: "enter"})
+	if got := stub.setRecords(); len(got) != 0 {
+		t.Fatalf("enter mid-turn switched the model to %v", got)
+	}
+	if !m.noticeErr || m.notice != "busy: finish or esc first" {
+		t.Fatalf("notice = %q err=%v, want the busy refusal", m.notice, m.noticeErr)
+	}
+	if m.modelID != "test/model" || m.window != 0 {
+		t.Errorf("enter mid-turn moved the frame to %q window %d", m.modelID, m.window)
+	}
+	// The gate is the typed command's too, so both doors read one sentence.
+	m.notice = ""
+	if cmds := m.command("/model"); len(cmds) != 0 {
+		t.Fatalf("the typed command asked for %d commands mid-turn", len(cmds))
+	}
+	if m.notice != "busy: finish or esc first" {
+		t.Fatalf("the typed door reads %q, want the same refusal", m.notice)
+	}
+}
+
+// TestModelCatalogHeldWhileATurnRuns pins the answer that lands mid-turn: the
+// rows are kept, the notice names the next /model, and no list opens, so enter
+// is never offered a choice it would have to refuse. The rows are not lost:
+// the next /model opens them with no second fetch.
+func TestModelCatalogHeldWhileATurnRuns(t *testing.T) {
+	m, stub := modelPicker(t)
+	cmds := m.command("/model")
+	if len(cmds) != 1 || cmds[0].Read == nil {
+		t.Fatalf("want one read, got %d", len(cmds))
+	}
+	m.busy = true
+	m.apply(cmds[0].Read())
+	if m.modelOpen {
+		t.Fatal("the catalog opened a list under a running turn")
+	}
+	if len(m.models) != len(modelFixture()) {
+		t.Fatalf("the held rows are %d, want the catalog's %d", len(m.models), len(modelFixture()))
+	}
+	if !m.noticeErr || !strings.Contains(m.notice, "held") {
+		t.Fatalf("notice = %q err=%v, want the rows held and the next /model named", m.notice, m.noticeErr)
+	}
+	// The turn ends, and the next /model opens the held rows for free.
+	m.busy = false
+	before := stub.fetches
+	if cmds := m.command("/model"); len(cmds) != 0 {
+		t.Fatalf("the second /model asked for %d commands, want the held rows", len(cmds))
+	}
+	if stub.fetches != before {
+		t.Fatalf("the second /model fetched again: %d", stub.fetches-before)
+	}
+	if !m.modelOpen {
+		t.Fatal("the held rows opened no list")
+	}
+}
+
+// TestSessionOpenedReadsTheLoopsModel pins the one seam every open door runs: a
+// pick, then /new, and the header names the model the new loop actually calls.
+// The window follows the same id, resolved without a request.
+func TestSessionOpenedReadsTheLoopsModel(t *testing.T) {
+	m, _ := modelPicker(t)
+	dir := t.TempDir()
+	m.state = dir
+	// The next loop is built from the config's model, which is the shape a real
+	// open has: it knows nothing about the pick.
+	next := &modelStub{model: "test/model", key: "k"}
+	m.open = func(id string) (opened, error) {
+		log, err := sin.OpenSession(dir, id)
+		if err != nil {
+			return opened{}, err
+		}
+		return opened{log: log, agent: next}, nil
+	}
+	openModelList(t, m)
+	typeLine(m, "deepseek")
+	m.key(tui.Key{Name: "enter"})
+	if m.modelID != "deepseek/deepseek-v4" || m.window != 64000 {
+		t.Fatalf("the pick left %q window %d", m.modelID, m.window)
+	}
+	m.newSession("fresh")
+	if m.modelID != next.Model() {
+		t.Fatalf("the header names %q but the loop calls %q", m.modelID, next.Model())
+	}
+	if m.window != 0 {
+		t.Errorf("the window is %d, want the flat default for a model the catalog does not name", m.window)
+	}
+	// The header and the switch agree, which is the whole claim.
+	if got := plainRow(m.headerRow(m.layoutOf())); !strings.Contains(got, shortModel(next.Model())) {
+		t.Errorf("the header reads %q, want %q", got, shortModel(next.Model()))
+	}
+	if m.log != nil {
+		_ = m.log.Close()
+	}
+}
+
+// TestSwitchSessionKeepsACatalogWindow pins the other half of the seam: a model
+// the held rows name keeps its window after the switch, because the rows are
+// the session's and the model is the same one.
+func TestSwitchSessionKeepsACatalogWindow(t *testing.T) {
+	m, _ := modelPicker(t)
+	dir := t.TempDir()
+	writeLog(t, dir, "work", userRecord("from work"))
+	m.state = dir
+	next := &modelStub{model: "openai/gpt-4o", key: "k"}
+	m.open = func(id string) (opened, error) {
+		log, err := sin.OpenSession(dir, id)
+		if err != nil {
+			return opened{}, err
+		}
+		return opened{log: log, agent: next}, nil
+	}
+	openModelList(t, m)
+	m.switchSession("work")
+	if m.modelID != "openai/gpt-4o" {
+		t.Fatalf("the header names %q, want the loop's model", m.modelID)
+	}
+	// The window comes from the cache at the path this model reads, never from
+	// the operator's own cache: the test writes the one it expects there.
+	if m.window != 128000 {
+		t.Fatalf("the window is %d, want the held row's 128000", m.window)
+	}
+	if m.log != nil {
+		_ = m.log.Close()
+	}
+}
+
+// TestModelListOwnsEveryKey pins the block: while the list is open, no key
+// starts a turn, queues a line, runs a command or opens another list. The two
+// keys that used to leak are alt+enter and a typed /session line.
+func TestModelListOwnsEveryKey(t *testing.T) {
+	for _, name := range []string{"alt+enter", "enter", "pgup", "home", "tab"} {
+		m, stub := modelPicker(t)
+		m.state = t.TempDir()
+		openModelList(t, m)
+		m.notice = ""
+		cmds := m.key(tui.Key{Name: name})
+		if name == "enter" {
+			// Enter is the list's own key: it switches and stays in the list's
+			// business, and it never starts a turn.
+			if m.busy {
+				t.Errorf("enter in the list started a turn")
+			}
+			continue
+		}
+		if len(cmds) != 0 {
+			t.Errorf("%s in the model list asked for %d commands", name, len(cmds))
+		}
+		if m.busy {
+			t.Errorf("%s in the model list started a turn", name)
+		}
+		if m.resumeOpen {
+			t.Errorf("%s in the model list opened the session picker", name)
+		}
+		if len(stub.setRecords()) != 0 {
+			t.Errorf("%s in the model list switched the model", name)
+		}
+	}
+
+	// ctrl+c is the quit key above every list, which is not one of the four
+	// things a list must not pass on: it starts no turn and opens nothing.
+	m, _ := modelPicker(t)
+	openModelList(t, m)
+	cmds := m.key(tui.Key{Name: "ctrl+c"})
+	if len(cmds) != 1 || !cmds[0].Quit {
+		t.Fatalf("ctrl+c in the model list asked for %v, want quit", cmds)
+	}
+
+	// A typed command line in the list is its filter, not a dispatch.
+	line, _ := modelPicker(t)
+	line.state = t.TempDir()
+	openModelList(t, line)
+	line.setInput("/session", len("/session"))
+	if cmds := line.key(tui.Key{Name: "alt+enter"}); len(cmds) != 0 {
+		t.Fatalf("alt+enter on a command line asked for %d commands", len(cmds))
+	}
+	if line.resumeOpen {
+		t.Fatal("a command line in the model list opened the session picker")
+	}
+	if !line.modelOpen {
+		t.Fatal("a command line in the model list closed it")
+	}
+	if got := string(line.prompt); got != "/session" {
+		t.Errorf("the filter reads %q, want the line kept as the filter", got)
+	}
+}
+
+// TestSessionPickerOwnsEveryKey pins the same block on the other list, so the
+// fix reaches both doors: alt+enter under the session picker starts nothing.
+func TestSessionPickerOwnsEveryKey(t *testing.T) {
+	m, stub := modelPicker(t)
+	m.state = t.TempDir()
+	m.command("/session")
+	if !m.resumeOpen {
+		t.Fatalf("/session opened no picker: %q", m.notice)
+	}
+	typeLine(m, "/model")
+	if cmds := m.key(tui.Key{Name: "alt+enter"}); len(cmds) != 0 {
+		t.Fatalf("alt+enter under the session picker asked for %d commands", len(cmds))
+	}
+	if m.busy || len(stub.setRecords()) != 0 {
+		t.Errorf("alt+enter under the session picker acted: busy=%v sets=%v", m.busy, stub.setRecords())
+	}
+	if !m.resumeOpen {
+		t.Error("alt+enter closed the session picker")
+	}
+}
+
+// TestListsRefuseOverAPanel pins the shared panel gate: neither list opens over
+// a panel, and the refusal names the panel. One helper, so the hole cannot be
+// closed in one door and left open in the other.
+func TestListsRefuseOverAPanel(t *testing.T) {
+	m, stub := modelPicker(t)
+	m.panel = []string{"route"}
+	if cmds := m.command("/model"); len(cmds) != 0 {
+		t.Fatalf("/model over a panel asked for %d commands", len(cmds))
+	}
+	if m.modelOpen || stub.fetches != 0 {
+		t.Fatalf("/model over a panel opened a list or fetched: open=%v fetches=%d", m.modelOpen, stub.fetches)
+	}
+	if !m.noticeErr || !strings.Contains(m.notice, "panel") {
+		t.Fatalf("notice = %q err=%v, want the panel named", m.notice, m.noticeErr)
+	}
+
+	m.state = t.TempDir()
+	m.command("/session")
+	if m.resumeOpen {
+		t.Fatal("/session over a panel opened the picker")
+	}
+	if !m.noticeErr || !strings.Contains(m.notice, "panel") {
+		t.Fatalf("notice = %q err=%v, want the panel named", m.notice, m.noticeErr)
+	}
+	if m.panel == nil {
+		t.Error("the refusal closed the panel")
+	}
+}
+
+// TestSelectionClampIsOneRule pins the shared clamp: one helper, the same
+// answer for every list, and an empty list has no selection.
+func TestSelectionClampIsOneRule(t *testing.T) {
+	rows := []int{4, 1, 7}
+	for _, sel := range []int{-3, 0, 1, 2, 9} {
+		want := min(max(sel, 0), len(rows)-1)
+		if got := selIn(rows, sel); got != want {
+			t.Errorf("selIn(%v) = %d, want %d", sel, got, want)
+		}
+	}
+	if got := selIn(nil, 5); got != 0 {
+		t.Errorf("selIn on an empty list = %d, want 0", got)
+	}
+	// The command picker keeps its own rule on top: no rows means no selection.
+	m := newModel("main")
+	m.pick, m.pickQuery = 3, "x"
+	m.setInput("/zzz", 4)
+	if got := m.pickerSel(nil); got != -1 {
+		t.Errorf("the command picker on no rows selected %d, want -1", got)
+	}
+}
+
+// TestModelLineTypedDuringTheReadComesBack pins the read's answer against a
+// line already in the field: the line is held, the filter starts empty, and
+// closing the list puts the line back. Words nobody repeats never vanish.
+func TestModelLineTypedDuringTheReadComesBack(t *testing.T) {
+	m, _ := modelPicker(t)
+	cmds := m.command("/model")
+	typeLine(m, "a thought")
+	m.apply(cmds[0].Read())
+	if !m.modelOpen {
+		t.Fatalf("the answer opened no list: %q", m.notice)
+	}
+	if got := string(m.prompt); got != "" {
+		t.Fatalf("the filter reads %q, want it empty", got)
+	}
+	if got := len(m.modelMatches()); got != len(modelFixture()) {
+		t.Fatalf("the empty filter keeps %d rows, want the catalog's %d", got, len(modelFixture()))
+	}
+	m.key(tui.Key{Name: "esc"})
+	if got := string(m.prompt); got != "a thought" {
+		t.Fatalf("the closed list left the line %q, want the held line back", got)
+	}
+}
+
+// TestModelEnterWithNoRowsSaysSo pins the empty filter: enter names the escape
+// instead of doing nothing, and the list stays open so esc is still one key
+// away.
+func TestModelEnterWithNoRowsSaysSo(t *testing.T) {
+	m, stub := modelPicker(t)
+	openModelList(t, m)
+	m.setInput("zzzz", 4)
+	if rows := m.modelMatches(); len(rows) != 0 {
+		t.Fatalf("zzzz kept %d rows, want none", len(rows))
+	}
+	m.notice = ""
+	m.key(tui.Key{Name: "enter"})
+	if !strings.Contains(m.notice, "esc") {
+		t.Fatalf("enter on no rows reads %q, want the escape named", m.notice)
+	}
+	if !m.modelOpen {
+		t.Error("enter on no rows closed the list without switching")
+	}
+	if len(stub.setRecords()) != 0 {
+		t.Errorf("enter on no rows switched the model to %v", stub.setRecords())
+	}
+}
+
+// TestModelWindowFallsBackToTheCache pins the honest window after a session
+// switch: a model the held rows do not name is resolved from the catalog cache
+// at this session's path, with no request.
+func TestModelWindowFallsBackToTheCache(t *testing.T) {
+	m, _ := modelPicker(t)
+	// The list opens first, so the fetch answers rather than the cache this test
+	// then writes at the same path.
+	openModelList(t, m)
+	if err := os.MkdirAll(filepath.Dir(m.catalogPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.catalogPath, []byte(`[{"id":"other/model","name":"Other","context_length":32000}]`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.windowFor("other/model"); got != 32000 {
+		t.Fatalf("windowFor = %d, want the cache's 32000", got)
+	}
+	if got := m.windowFor("nobody/knows"); got != 0 {
+		t.Fatalf("windowFor for an unknown model = %d, want zero", got)
+	}
+	// The held rows answer first, so a pick costs no cache read.
+	if got := m.windowFor("deepseek/deepseek-v4"); got != 64000 {
+		t.Fatalf("windowFor = %d, want the held row's 64000", got)
 	}
 }

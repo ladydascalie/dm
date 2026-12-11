@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -83,8 +84,13 @@ type HostOrder interface {
 
 // Client speaks one provider: OpenRouter chat completions over SSE.
 type Client struct {
-	Key   string
+	Key string
+	// Model is read through ModelOf and written through SetModel, because a
+	// turn goroutine reads it while the key path can switch it.
 	Model string
+	// mu guards Model alone. It is a pointer so a client copied by value still
+	// shares the one lock its field is guarded by.
+	mu *sync.RWMutex
 	// HTTP is the transport. Nil means http.DefaultClient.
 	HTTP *http.Client
 	// URL is the endpoint. Empty means OpenRouter's.
@@ -97,7 +103,36 @@ type Client struct {
 
 // NewClient builds a client from the resolved config.
 func NewClient(cfg Config) *Client {
-	return &Client{Key: cfg.Key, Model: cfg.Model, HTTP: &http.Client{}, URL: defaultEndpoint}
+	return &Client{Key: cfg.Key, Model: cfg.Model, mu: &sync.RWMutex{}, HTTP: &http.Client{}, URL: defaultEndpoint}
+}
+
+// literalModelMu guards the model of a client built as a literal: a test that
+// writes the field directly still meets the lock a turn takes. A client from
+// NewClient carries its own and never reaches this one, and nothing writes mu
+// after the client is published.
+var literalModelMu sync.RWMutex
+
+// lock is the lock this client's model is guarded by.
+func (c *Client) lock() *sync.RWMutex {
+	if c.mu != nil {
+		return c.mu
+	}
+	return &literalModelMu
+}
+
+// ModelOf is the model id the next request names.
+func (c *Client) ModelOf() string {
+	c.lock().RLock()
+	defer c.lock().RUnlock()
+	return c.Model
+}
+
+// SetModelId switches the model for the rest of the session. The key path and
+// the turn goroutine meet at this field, so both go through the lock.
+func (c *Client) SetModelId(id string) {
+	c.lock().Lock()
+	c.Model = id
+	c.lock().Unlock()
 }
 
 // StreamSink receives the two streams a reasoning model sends: the thinking,
@@ -236,7 +271,7 @@ func (c *Client) request(ctx context.Context, msgs []Message, tools []ToolDecl) 
 		wire[i] = wireMessage(msg)
 	}
 	req := map[string]any{
-		"model":          c.Model,
+		"model":          c.ModelOf(),
 		"messages":       wire,
 		"stream":         true,
 		"stream_options": map[string]bool{"include_usage": true},
@@ -270,7 +305,7 @@ func (c *Client) routeOrder(ctx context.Context) map[string]any {
 	if _, shipped := c.Router.(*Router); shipped && c.URL != "" && c.URL != defaultEndpoint {
 		return nil
 	}
-	order, _, err := c.Router.Order(ctx, c.Model)
+	order, _, err := c.Router.Order(ctx, c.ModelOf())
 	if err != nil || len(order) == 0 {
 		return nil
 	}

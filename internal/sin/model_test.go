@@ -382,3 +382,23 @@ func TestPromptShare(t *testing.T) {
 		t.Fatal("a log with no usage measured a share")
 	}
 }
+
+// TestCatWindowReadsThePathItIsGiven pins the window reader the view resolves a
+// switched model with: it reads the cache at the path it is handed, never the
+// operator's own, and a model the cache does not name reads as zero.
+func TestCatWindowReadsThePathItIsGiven(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "models.json")
+	if err := writeModels(path, testModels()); err != nil {
+		t.Fatal(err)
+	}
+	if got := CatWindow(path, "openai/gpt-4o"); got != 128000 {
+		t.Fatalf("CatWindow = %d, want the cache's 128000", got)
+	}
+	if got := CatWindow(path, "nobody/models-this"); got != 0 {
+		t.Fatalf("CatWindow for an unlisted model = %d, want zero", got)
+	}
+	if got := CatWindow(filepath.Join(dir, "missing.json"), "openai/gpt-4o"); got != 0 {
+		t.Fatalf("CatWindow with no cache = %d, want zero", got)
+	}
+}
