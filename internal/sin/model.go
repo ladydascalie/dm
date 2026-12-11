@@ -155,11 +155,12 @@ func ContextWindow(models []ModelEntry, id string) int {
 	return 0
 }
 
-// catalogWindow is the window the cached catalog names for a model, or zero.
-// It reads the cache and never the network: a session's start must not wait on
-// a request, and a window a week old is still the right window.
-func catalogWindow(model string) int {
-	models, err := readModels(ModelsCachePath())
+// CatWindow is the window the catalog cache at path names for a model, or
+// zero. It reads the file and never the network, so a caller on the key path
+// resolves a window without a request. A window nobody can name stays zero,
+// which is the honest flat default rather than a guess.
+func CatWindow(path, model string) int {
+	models, err := readModels(path)
 	if err != nil {
 		return 0
 	}

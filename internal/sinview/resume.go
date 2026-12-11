@@ -98,8 +98,14 @@ func firstLine(text string) string {
 }
 
 // openResume fills the picker and shows it. At the startup door nothing is open
-// yet, so esc leaves sin; under /session it only closes the list.
+// yet, so esc leaves sin; under /session it only closes the list. A panel owns
+// the frame until the next key, so the list refuses rather than opening under
+// it, the same gate the model list asks.
 func (m *model) openResume(quitOnEsc bool) {
+	if why := m.frameBusy(); why != "" && !quitOnEsc {
+		m.notice, m.noticeErr = why, true
+		return
+	}
 	m.resume = sessionPicks(m.state, m.session)
 	m.resumeOpen = true
 	m.resumeSel = 0
@@ -147,14 +153,6 @@ func (m *model) resumeMatches() []int {
 	return palette.Filter(m.resumeOptions(), string(m.prompt))
 }
 
-// resumeSelOf is the selected row, clamped to the list the filter keeps.
-func (m *model) resumeSelOf(rows []int) int {
-	if len(rows) == 0 {
-		return 0
-	}
-	return min(max(m.resumeSel, 0), len(rows)-1)
-}
-
 // openPicked opens the highlighted session, through the same switch a
 // /session line takes.
 func (m *model) openPicked() {
@@ -162,7 +160,7 @@ func (m *model) openPicked() {
 	if len(rows) == 0 {
 		return
 	}
-	id := m.resume[rows[m.resumeSelOf(rows)]].id
+	id := m.resume[rows[selIn(rows, m.resumeSel)]].id
 	m.closeResume()
 	if id != m.session || m.log == nil {
 		m.switchSession(id)
@@ -178,7 +176,7 @@ func (m *model) deletePicked() {
 	if len(rows) == 0 {
 		return
 	}
-	p := m.resume[rows[m.resumeSelOf(rows)]]
+	p := m.resume[rows[selIn(rows, m.resumeSel)]]
 	if p.current {
 		m.notice, m.noticeErr = "cannot delete the open session", true
 		return

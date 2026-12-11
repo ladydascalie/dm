@@ -249,11 +249,13 @@ func (a *Agent) Session() *Session { return a.log }
 // Prompts is the resolved prompt set this agent sends.
 func (a *Agent) Prompts() Prompts { return a.prompts }
 
-// Model is the model id the next call names.
-func (a *Agent) Model() string { return a.client.Model }
+// Model is the model id the next call names. The turn goroutine reads it while
+// the key path can switch it, so both go through the client's lock.
+func (a *Agent) Model() string { return a.client.ModelOf() }
 
-// SetModel switches the model for the rest of the session.
-func (a *Agent) SetModel(id string) { a.client.Model = id }
+// SetModel switches the model for the rest of the session. Nothing is written
+// to a config: the next start reads the model the file names.
+func (a *Agent) SetModel(id string) { a.client.SetModelId(id) }
 
 // Key is the provider key, for the catalog request and nothing else.
 func (a *Agent) Key() string { return a.client.Key }
@@ -286,9 +288,9 @@ func (a *Agent) SetRouteFloor(floor int) error {
 func (a *Agent) Route(ctx context.Context) RouteTable {
 	r, ok := a.client.Router.(*Router)
 	if !ok {
-		return RouteTable{Model: a.client.Model, Floor: a.floor, Err: errors.New("this session has no router: it runs without a key")}
+		return RouteTable{Model: a.client.ModelOf(), Floor: a.floor, Err: errors.New("this session has no router: it runs without a key")}
 	}
-	return r.Route(ctx, a.client.Model)
+	return r.Route(ctx, a.client.ModelOf())
 }
 
 // routePick is one recorded decision: what the request was pinned to, under
@@ -309,7 +311,7 @@ func (a *Agent) noteRoute(ctx context.Context) RouteTable {
 	if !ok {
 		return RouteTable{}
 	}
-	table := r.Route(ctx, a.client.Model)
+	table := r.Route(ctx, a.client.ModelOf())
 	if table.Err != nil || !table.Pinned() {
 		return table
 	}
@@ -446,7 +448,7 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 			return a.fail("turn", err)
 		}
 		if usage != nil {
-			_ = a.log.noteUsage(usage, a.client.Model, chars)
+			_ = a.log.noteUsage(usage, a.client.ModelOf(), chars)
 		}
 
 		if len(answer.ToolCalls) == 0 {
@@ -728,7 +730,7 @@ func (a *Agent) handoff(ctx context.Context) error {
 	}
 	if usage != nil {
 		// The handoff is a model call like any other, so the bill names it.
-		_ = a.log.noteUsage(usage, a.client.Model, chars)
+		_ = a.log.noteUsage(usage, a.client.ModelOf(), chars)
 	}
 	a.report(Turn{Kind: "result", Name: "handoff", Text: answer.Content})
 	return nil
@@ -845,7 +847,7 @@ func (a *Agent) Fold(ctx context.Context) error {
 	}
 	if usage != nil {
 		// The fold is a model call like any other, so the bill names it.
-		_ = a.log.noteUsage(usage, a.client.Model, ReqChars{Sys: len(a.prompts.Fold), Msgs: b.Len()})
+		_ = a.log.noteUsage(usage, a.client.ModelOf(), ReqChars{Sys: len(a.prompts.Fold), Msgs: b.Len()})
 	}
 	if strings.TrimSpace(summary.Content) == "" {
 		return a.fail("fold", fmt.Errorf("fold: the model returned no summary"))

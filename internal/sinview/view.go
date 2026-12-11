@@ -100,6 +100,20 @@ type localer interface {
 	Local(ctx context.Context, cmdline string) (string, error)
 }
 
+// modeler is a loop that can name the model it calls and switch it mid
+// session. The switch lasts as long as the session: nothing here writes a
+// config.
+type modeler interface {
+	Model() string
+	SetModel(id string)
+}
+
+// keyer is a loop with a provider key. /model reads the catalog with it, and a
+// loop with no key cannot fetch one.
+type keyer interface {
+	Key() string
+}
+
 // reportToolNotes writes the tool surface's complaints once, where a startup
 // line belongs. A note nobody prints is a failure nobody sees.
 func reportToolNotes(w io.Writer, c chat) {
@@ -168,6 +182,21 @@ type model struct {
 	resumeSel  int
 	// resumeQuit says esc leaves sin, because the picker is the startup door.
 	resumeQuit bool
+
+	// models is the catalog this session read, and modelOpen is the model
+	// picker while it is open with modelSel the row it has selected. The rows
+	// outlive the list, so a second /model costs no request. catalogPath and
+	// catalog are the read's two seams: the cache file a test points at its own
+	// directory, and the fetcher it answers with.
+	models      []sin.ModelEntry
+	modelOpen   bool
+	modelSel    int
+	catalogPath string
+	catalog     sin.ModelFetcher
+	// modelHeld is the line the field carried when the list opened, put back
+	// when it closes. The line here is a search, so a message that was being
+	// composed keeps its meaning and comes back.
+	modelHeld string
 
 	// pick is the command picker's selected row, an index into the rows the
 	// filter keeps. pickQuery is the query it was chosen for, so a changed
@@ -322,6 +351,10 @@ func (m *model) sessionOpened(o opened) {
 	m.statusHooks = o.hooks
 	m.ready = false
 	m.hist = o.log.History()
+	// The frame names the model the loop actually calls. Every door that opens a
+	// session runs this, so a switch or /new can never leave the header printing
+	// a model the next turn does not send.
+	m.syncModel()
 	for _, fn := range m.hooks.open {
 		fn(o.log)
 	}
@@ -357,7 +390,7 @@ func newModel(session string) *model {
 	if session == "" {
 		session = "main"
 	}
-	return &model{cols: 80, rows: 24, session: session}
+	return &model{cols: 80, rows: 24, session: session, catalogPath: sin.ModelsCachePath()}
 }
 
 // shortModel drops the vendor prefix: a header is not a catalogue entry.
@@ -411,7 +444,7 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 	// line, which is its filter.
 	if m.resumeOpen {
 		rows := m.resumeMatches()
-		sel := m.resumeSelOf(rows)
+		sel := selIn(rows, m.resumeSel)
 		switch k.Name {
 		case "up":
 			if sel > 0 {
@@ -436,13 +469,61 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 			m.deletePicked()
 			return nil
 		}
+		// The list owns the frame, so no key that would start a turn, queue a
+		// line, run a command or open a second list reaches past it. What is
+		// left is the line, which is the filter, and ctrl+x, which drops the
+		// attachments the strip still shows.
+		if k.Name == "ctrl+x" {
+			m.clearImages()
+			return nil
+		}
+		if !editsLine(k) {
+			return nil
+		}
+	}
+
+	// The model picker owns the keys a list needs, after the panel and the
+	// session picker: one list at a time, and the session's own door first.
+	if m.modelOpen {
+		rows := m.modelMatches()
+		sel := selIn(rows, m.modelSel)
+		switch k.Name {
+		case "up":
+			if sel > 0 {
+				m.modelSel = sel - 1
+			}
+			return nil
+		case "down":
+			if sel < len(rows)-1 {
+				m.modelSel = sel + 1
+			}
+			return nil
+		case "enter":
+			m.pickModel()
+			return nil
+		case "esc":
+			m.closeModel()
+			return nil
+		}
+		// The same rule as the session list: the list keys are the list's, the
+		// line is the filter, ctrl+x drops the attachments, and every other key
+		// does nothing at all. alt+enter used to fall through this block and
+		// queue a line, which started a turn under an open list.
+		if k.Name == "ctrl+x" {
+			m.clearImages()
+			return nil
+		}
+		if !editsLine(k) {
+			return nil
+		}
 	}
 
 	// The picker is open while the line is a command being typed. It owns the
 	// three keys a list needs; everything else is the prompt's, so typing, the
 	// backspace that closes it and the esc that clears the line all behave as
-	// they do without it.
-	if !m.resumeOpen && m.pickerOpen() {
+	// they do without it. One list at a time: the model picker's line is its
+	// filter, so a slash typed there narrows the catalog and opens no commands.
+	if !m.resumeOpen && !m.modelOpen && m.pickerOpen() {
 		rows := m.settlePick()
 		switch k.Name {
 		case "up":
@@ -506,10 +587,7 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 	case "ctrl+v":
 		return m.paste()
 	case "ctrl+x":
-		if len(m.images) > 0 {
-			m.images = nil
-			m.notice, m.noticeErr = "images cleared", false
-		}
+		m.clearImages()
 	case "enter":
 		return m.enter()
 	case "alt+enter":
@@ -562,6 +640,33 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		m.insert(r)
 	}
 	return nil
+}
+
+// clearImages drops the attachments. It is the one frame key a list lets
+// through besides the line itself: the attachment strip still paints under an
+// open list with its own ctrl+x hint, so a dead key would make the frame lie. It
+// starts no turn, queues nothing, runs no command and opens no list, which is
+// what the list block drops.
+func (m *model) clearImages() {
+	if len(m.images) > 0 {
+		m.images = nil
+		m.notice, m.noticeErr = "images cleared", false
+	}
+}
+
+// editsLine says whether a key edits the prompt line: the text keys and the
+// caret keys, and nothing else. A list uses it to hold the frame: the line is
+// its filter, so typing narrows it, while every key that would start a turn,
+// queue a line, run a command or open another list is dropped. clearImages is
+// the one exception, and each list block names it above this call.
+func editsLine(k tui.Key) bool {
+	switch k.Name {
+	case "backspace", "delete", "left", "right", "ctrl+a", "ctrl+e", "ctrl+u",
+		"ctrl+w", "shift+enter", "ctrl+j":
+		return true
+	}
+	_, ok := printable(k.Name)
+	return ok
 }
 
 // insert puts one rune at the caret and moves the caret past it.
@@ -844,6 +949,8 @@ func (m *model) apply(msg any) {
 		m.applyClipboard(v)
 	case routeTable:
 		m.applyRoute(v)
+	case modelCatalog:
+		m.applyCatalog(v)
 	}
 }
 
@@ -1046,6 +1153,7 @@ var commandTable = []commandEntry{
 	{Name: "/timeline", Hint: "show the session's timetable"},
 	{Name: "/keybindings", Hint: "show the keys the frame answers"},
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
+	{Name: "/model", Hint: "switch the session's model"},
 	{Name: "/route", Hint: "show the hosts this model could route to"},
 	{Name: "/route-floor", Hint: "set the context floor: 500k, 1m, 250000 or off", Arg: true},
 }
@@ -1108,6 +1216,8 @@ func (m *model) command(text string) []tui.Cmd {
 		m.showKeybindings()
 	case "/fold":
 		return m.fold()
+	case "/model":
+		return m.openModel()
 	case "/route":
 		return m.showRoute()
 	case "/route-floor":

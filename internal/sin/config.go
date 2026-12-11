@@ -217,7 +217,7 @@ func LoadConfig() (Config, error) {
 	// The window resolves last, because it belongs to the final model. Nothing
 	// folds on it: the meter measures a prompt against it and the header warns,
 	// so the conversation is the operator's to spend.
-	c.Window = catalogWindow(c.Model)
+	c.Window = CatWindow(ModelsCachePath(), c.Model)
 	if os.Getenv("SIN_BUDGET") != "" {
 		// The setting named a fold threshold the harness no longer has. Saying
 		// so beats ignoring a number someone still believes in.
