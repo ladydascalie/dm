@@ -428,7 +428,11 @@ func TestSessionToleratesTornTail(t *testing.T) {
 	}
 }
 
-func TestSessionKeepsALocalCommandOutOfMessages(t *testing.T) {
+// TestSessionReadsALocalCommandWithoutOpeningATurn pins the record: one cmd
+// record carries the transcript's line and output, and the model's message, so a
+// replay and a later question find the same thing. The command adds no turn,
+// which is the meter's rule and the loop's.
+func TestSessionReadsALocalCommandWithoutOpeningATurn(t *testing.T) {
 	dir := t.TempDir()
 	s, err := OpenSession(dir, "cmd")
 	if err != nil {
@@ -450,8 +454,14 @@ func TestSessionKeepsALocalCommandOutOfMessages(t *testing.T) {
 	}
 	defer func() { _ = re.Close() }()
 
-	if got := len(re.messages()); got != 1 {
-		t.Fatalf("messages = %d, want 1: a local command must cost no turn", got)
+	// The turn and the command are both in the conversation, in the order they
+	// happened.
+	msgs := re.contextMessages()
+	if len(msgs) != 2 {
+		t.Fatalf("context = %d messages, want the turn and the command", len(msgs))
+	}
+	if !strings.Contains(msgs[1].Content, "$ tree") || !strings.Contains(msgs[1].Content, "a\nb") {
+		t.Fatalf("the command reads as %q, want the line and its output", msgs[1].Content)
 	}
 	recs := re.Transcript()
 	if len(recs) != 2 || recs[1].Kind != "cmd" {
@@ -459,6 +469,11 @@ func TestSessionKeepsALocalCommandOutOfMessages(t *testing.T) {
 	}
 	if recs[1].Note != "tree" || recs[1].Body != "a\nb\n" || recs[1].Ms != 12 {
 		t.Fatalf("cmd record = %+v", recs[1])
+	}
+	// A replay rebuilds the message from the record, so the replayed context
+	// and the live one cannot disagree.
+	if len(re.messages()) != 2 {
+		t.Fatalf("messages = %d, want the same 2 the context holds", len(re.messages()))
 	}
 }
 

@@ -286,7 +286,9 @@ func TurnMeter(recs []Record, window, width int) string {
 }
 
 // lastOperatorLine is where the open turn starts: the index of the last
-// operator line, or -1 when the log holds none.
+// operator line, or -1 when the log holds none. A "!" command is the operator's
+// but not a turn's: it writes a cmd record with a message inside it, and the
+// turn it would otherwise open never happens, so it opens no turn here either.
 func lastOperatorLine(recs []Record) int {
 	for i := len(recs) - 1; i >= 0; i-- {
 		if r := recs[i]; r.Kind == "msg" && r.Msg != nil && r.Msg.Role == "user" {

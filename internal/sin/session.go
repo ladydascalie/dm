@@ -208,7 +208,7 @@ func (s *Session) load() error {
 		if r.Seq > s.seq {
 			s.seq = r.Seq
 		}
-		if r.Kind == "msg" && r.Msg != nil {
+		if intoMessages(r) {
 			s.msgs = append(s.msgs, *r.Msg)
 		}
 		s.noteWaiting(r)
@@ -328,10 +328,47 @@ func (s *Session) think(body string) error {
 	return s.write(Record{Kind: "think", Body: body})
 }
 
-// cmd records a local command the operator ran with the "!" prefix. It is in
-// the log so the transcript replays, and out of messages so it costs no turn.
+// cmd records a local command the operator ran with the "!" prefix. It is the
+// transcript's block and the model's message at once: the line, its output and
+// the time it took to draw, plus the message built from them, so a later
+// question about "the above" has an answer. The record is one line of the log,
+// so the transcript and the context cannot disagree about what ran.
 func (s *Session) cmd(cmdline, out string, took time.Duration) error {
-	return s.write(Record{Kind: "cmd", Note: cmdline, Body: out, Ms: took.Milliseconds()})
+	return s.write(Record{
+		Kind: "cmd",
+		Note: cmdline,
+		Body: out,
+		Ms:   took.Milliseconds(),
+		Msg:  &Message{Role: "user", Content: localMessage(cmdline, out)},
+	})
+}
+
+// localOutputCap is what one "!" line may put in the model's context. The
+// transcript keeps the whole output, because the operator asked for it; the
+// model reads a clipped copy, for the same reason a run call clips its own.
+const localOutputCap = 8 * 1024
+
+// localMessage is what the model reads for a "!" line: the line the operator
+// ran and its output, labelled so a model never mistakes it for a question. The
+// trimming matches the tool door, so a command with no output says so instead of
+// reading as a blank message.
+func localMessage(cmdline, out string) string {
+	body := strings.TrimRight(out, "\n")
+	if strings.TrimSpace(body) == "" {
+		body = "(no output)"
+	}
+	return "The operator ran this in their shell:\n$ " + cmdline + "\n\n" + clip(body, localOutputCap)
+}
+
+// intoMessages reports whether a record joins the model's conversation. A
+// message record always does, and a local command does because the model reads
+// what the operator ran: it is their shell, and a line they ran is part of what
+// they are talking about.
+func intoMessages(r Record) bool {
+	if r.Msg == nil {
+		return false
+	}
+	return r.Kind == "msg" || r.Kind == "cmd"
 }
 
 // Fail records one failure: the source that produced it and the full error
@@ -371,7 +408,7 @@ func (s *Session) write(r Record) error {
 	if _, err := s.file.Write(append(b, '\n')); err != nil {
 		return err
 	}
-	if r.Kind == "msg" && r.Msg != nil {
+	if intoMessages(r) {
 		s.msgs = append(s.msgs, *r.Msg)
 	}
 	s.noteWaiting(r)

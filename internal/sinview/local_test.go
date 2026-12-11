@@ -1,8 +1,9 @@
 package sinview
 
-// The "!" door: a line the operator types for the shell, which the model never
-// reads. These tests pin the split at enter, the field it leaves behind, and
-// what a finished command settles.
+// The "!" door: a line the operator types for the shell. These tests pin the
+// split at enter, the field it leaves behind, and what a finished command
+// settles. What the model reads from the line is sin's own test, because the
+// record it reads is sin's.
 
 import (
 	"context"
@@ -15,7 +16,7 @@ import (
 
 // localChat is a loop that records the line a "!" sent and answers with the
 // output it was given. The turn it would otherwise run never happens, which is
-// the whole claim: a local command costs no turn.
+// the whole claim: a local command costs no round.
 type localChat struct {
 	fakeChat
 	cmdline string

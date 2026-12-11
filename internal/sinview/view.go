@@ -94,8 +94,10 @@ type taker interface {
 }
 
 // localer is a loop that runs a line in the shell instead of sending it to the
-// model. A line typed with "!" is the operator's own: its output goes to the
-// transcript and the log, and the model never reads it, so it costs no turn.
+// model as a turn. A line typed with "!" is the operator's own: its output goes
+// to the transcript, and the log's cmd record carries it into the conversation,
+// so a later question about it has an answer. It costs no turn: no round runs
+// and no call is made for it.
 type localer interface {
 	Local(ctx context.Context, cmdline string) (string, error)
 }
@@ -790,9 +792,9 @@ func (m *model) enter() []tui.Cmd {
 
 // local runs the line in the shell the session's tools use, with the same
 // runner and the same workspace. The output goes to the transcript through the
-// log's cmd record, so it replays and the meter counts no turn for it. The
-// model never reads the line, which is the whole point of the "!" prefix: a
-// listing the operator wants is not a question for the model.
+// log's cmd record, so it replays and the meter counts no turn for it. The model
+// reads the line and its output from that same record, so a question about what
+// the operator just ran finds it; what it does not do is cost a round.
 func (m *model) local(cmdline string) []tui.Cmd {
 	cmdline = strings.TrimSpace(cmdline)
 	if cmdline == "" {
@@ -1449,7 +1451,7 @@ var keySections = []struct {
 }{
 	{"the frame", []keyEntry{
 		{"enter", "send the line, or run the command it names"},
-		{"!", "the shell runs the rest of the line, and the model never reads it"},
+		{"!", "the shell runs the rest of the line; the model reads it and its output, and it costs no turn"},
 		{"esc", "cancel: drop the line, or abort the turn in flight"},
 		{"ctrl+c", "quit, or abort the turn in flight"},
 		{"shift+enter", "break the line"},

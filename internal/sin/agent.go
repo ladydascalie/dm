@@ -770,8 +770,10 @@ func (a *Agent) closeTurn(ctx context.Context, round int, end gateEnd, why strin
 	return nil
 }
 
-// Local runs a command the operator typed with the "!" prefix. It never reaches
-// the model: the output goes to the screen and the log, not to messages.
+// Local runs a command the operator typed with the "!" prefix. It costs no
+// turn: the loop runs no round and makes no call. What it does write is one cmd
+// record, which the transcript paints and the next request carries, so a
+// question about what the operator just ran has an answer in the conversation.
 func (a *Agent) Local(ctx context.Context, cmdline string) (string, error) {
 	start := time.Now()
 	out, code, err := a.tools.sh.Exec(ctx, cmdline)
