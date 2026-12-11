@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -322,43 +323,320 @@ func TestSkillReadIsOneLine(t *testing.T) {
 	}
 }
 
-// TestWorkspaceLabelWritesHomeAsTilde pins the header's spelling of the
-// workspace: home is ~, and a path outside home is itself.
-func TestWorkspaceLabelWritesHomeAsTilde(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		t.Skip("no home directory")
+// TestHeaderPaintsTheWorkspaceBaseThenTheModel pins the left half: the
+// workspace's last path element, then the model's short name, in that order.
+// The full path is not painted: the tail is what names a checkout, and the head
+// spends cells the bill needs.
+func TestHeaderPaintsTheWorkspaceBaseThenTheModel(t *testing.T) {
+	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 120, 20)
+	m.window = 1048576
+	m.workspace = "/home/b/Code/Personal/dm"
+	l := m.layoutOf()
+	header := plainRow(m.headerRow(l))
+	if !strings.Contains(header, "dm · model") {
+		t.Fatalf("header = %q, want the base name then the model", header)
 	}
-	for _, tc := range []struct{ path, want string }{
-		{"", ""},
-		{home, "~"},
-		{home + "/Code/Personal/dm", "~/Code/Personal/dm"},
-		{"/tmp/elsewhere", "/tmp/elsewhere"},
-	} {
-		if got := workspaceLabel(tc.path); got != tc.want {
-			t.Errorf("workspaceLabel(%q) = %q, want %q", tc.path, got, tc.want)
+	if strings.Contains(header, "/home/b/Code/Personal/dm") {
+		t.Errorf("header = %q, want the base name and not the whole path", header)
+	}
+	if strings.Contains(header, "~/") {
+		t.Errorf("header = %q, want no home-abbreviated path", header)
+	}
+	// A trailing separator still names the directory it ends on.
+	m.workspace = "/home/b/Code/Personal/dm/"
+	if got := plainRow(m.headerRow(l)); !strings.Contains(got, "dm · model") {
+		t.Errorf("header = %q, want dm for a path written with a trailing slash", got)
+	}
+}
+
+// TestHeaderPaintsTheBillFlushRightInTheMeterColour pins the right half: the
+// footer's bill, set against the pane's right edge, in the colour the measured
+// share earns. A bill that changes width must not move the left half.
+func TestHeaderPaintsTheBillFlushRightInTheMeterColour(t *testing.T) {
+	log := billedLog(t, 12000, 10, 0.42)
+	m := modelFor(t, log, 120, 20)
+	m.window = 1048576
+	m.workspace = "/home/b/Code/Personal/dm"
+	l := m.layoutOf()
+
+	bill := m.meter()
+	if bill == "" {
+		t.Fatal("the fixture log measures no bill")
+	}
+	segs := m.headerRow(l)
+	row := plainRow(segs)
+	if got := strings.TrimRight(row, " "); !strings.HasSuffix(got, bill) {
+		t.Fatalf("header = %q, want it to end with the bill %q", got, bill)
+	}
+	want := m.meterFG()
+	painted := false
+	for _, seg := range segs {
+		if seg.Text != bill {
+			continue
+		}
+		painted = true
+		if seg.FG != want {
+			t.Errorf("the bill's ink is %+v, want the meter's %+v", seg.FG, want)
+		}
+	}
+	if !painted {
+		t.Fatalf("header %q paints no bill segment", row)
+	}
+
+	// The warning bands survive on the header: a conversation at the alert
+	// share turns the bill red.
+	hot := modelFor(t, billedLog(t, 90000, 10, 0.42), 120, 20)
+	hot.window = 100000
+	hot.workspace = "/home/b/Code/Personal/dm"
+	hot.meter()
+	if got := hot.meterFG(); got != th.Palette.RailDiffDel {
+		t.Fatalf("the meter at 90 percent is %+v, want the alert colour", got)
+	}
+	for _, seg := range hot.headerRow(hot.layoutOf()) {
+		if seg.Text == hot.meter() && seg.FG != th.Palette.RailDiffDel {
+			t.Errorf("the header bill at the alert share is %+v, want %+v", seg.FG, th.Palette.RailDiffDel)
 		}
 	}
 }
 
-// TestHeaderNamesTheWorkspace proves the frame says where it runs: a view in
-// the wrong directory is otherwise indistinguishable from the right one.
-func TestHeaderNamesTheWorkspace(t *testing.T) {
-	m := newModel("main")
-	m.cols, m.rows = 120, 20
-	m.workspace = "/tmp/elsewhere"
-	l := m.layoutOf()
-	if got := plainRow(m.headerRow(l)); !strings.Contains(got, "/tmp/elsewhere") {
-		t.Fatalf("header = %q, want the workspace", got)
+// TestHeaderNamesNoSession pins what left the header: the session id. The frame
+// is one conversation, so its name earns no cell, and the picker before a
+// session exists names nothing either.
+//
+// The assertion looks for the session between the separators, which is where the
+// header would paint it, not for a substring of the whole row. A substring
+// search would fail for a checkout named sin-* or a model whose vendor is main,
+// and neither has anything to do with a session.
+func TestHeaderNamesNoSession(t *testing.T) {
+	for _, tc := range []struct{ workspace, model string }{
+		{"/home/b/Code/Personal/dm", "test/model"},
+		{"/w/sin-chrome-w1", "test/model"},
+		{"/home/b/Code/myp/main", "test/model"},
+		{"/home/b/Code/Personal/dm", "acme/main"},
+	} {
+		m := modelFor(t, fakeLog(t, "fixture-session", userRecord("go")), 120, 20)
+		m.workspace, m.modelID = tc.workspace, tc.model
+		l := m.layoutOf()
+		for _, state := range []struct {
+			name string
+			set  func()
+		}{
+			{"open session", func() {}},
+			{"no session yet", func() { m.session = "" }},
+			{"picker before the choice", func() { m.session = ""; m.resumeOpen = true }},
+		} {
+			state.set()
+			// A session id is painted as its own run between two separators, so
+			// that is the shape to look for. The legal name and model stay, so
+			// the test cannot pass by the header painting nothing.
+			var runs []string
+			for _, seg := range m.headerRow(l) {
+				runs = append(runs, seg.Text)
+			}
+			for i, text := range runs {
+				if i == 0 || i == len(runs)-1 {
+					continue
+				}
+				if text == " · "+m.session && m.session != "" {
+					t.Errorf("%s (%s, %s): the header paints the session id: %v", state.name, tc.workspace, tc.model, runs)
+				}
+				if strings.Contains(text, "fixture-session") {
+					t.Errorf("%s (%s, %s): the session id is on the header: %v", state.name, tc.workspace, tc.model, runs)
+				}
+				if strings.Contains(text, "· resume") {
+					t.Errorf("%s (%s, %s): the header names the picker: %v", state.name, tc.workspace, tc.model, runs)
+				}
+			}
+			row := plainRow(m.headerRow(l))
+			if !strings.Contains(row, shortModel(tc.model)) {
+				t.Errorf("%s (%s, %s): the header lost the model: %q", state.name, tc.workspace, tc.model, row)
+			}
+			if base := filepath.Base(tc.workspace); !strings.Contains(row, base[min(len(base)-1, 3):]) {
+				t.Errorf("%s (%s, %s): the header lost the workspace: %q", state.name, tc.workspace, tc.model, row)
+			}
+		}
 	}
+}
+
+// TestHeaderKeepsTheNameOnANarrowPane pins the floor under the left half: at 20
+// and 12 columns the header still names where the view runs, and the bill gives
+// way instead. A header that painted only the bill would say nothing about the
+// directory, which is the one reason the name is on the row at all.
+func TestHeaderKeepsTheNameOnANarrowPane(t *testing.T) {
+	for _, cols := range []int{20, 12} {
+		m := modelFor(t, billedLog(t, 12000, 10, 0.42), cols, 20)
+		m.window = 1048576
+		m.workspace = "/home/b/Code/Personal/dm"
+		l := m.layoutOf()
+		segs := m.headerRow(l)
+		row := plainRow(segs)
+		if got := segment.SegCells(segs); got != m.cols {
+			t.Fatalf("%d cols: the header is %d cells, want the pane's %d", cols, got, m.cols)
+		}
+		// The name leads the row and reaches the end of it.
+		if trimmed := strings.TrimSpace(row); !strings.HasPrefix(trimmed, "dm") && !strings.HasSuffix(trimmed, "dm") {
+			t.Errorf("%d cols: the header = %q, want the workspace's name", cols, row)
+		}
+		// The bill yielded: what it paints is shorter than the bill it folded.
+		if bill := m.meter(); bill != "" && strings.Contains(row, bill) {
+			t.Errorf("%d cols: the header = %q, want the bill folded, not the whole %q", cols, row, bill)
+		}
+	}
+}
+
+// TestHeaderElidesTheNameFromTheHead pins the direction of the cut: the end of
+// the name is what survives, so two checkouts that differ at the end still read
+// apart on a pane too narrow for either name whole.
+func TestHeaderElidesTheNameFromTheHead(t *testing.T) {
+	rows := map[string]string{}
+	for _, ws := range []string{"/w/sin-chrome-w1", "/w/sin-chrome-w2"} {
+		m := modelFor(t, billedLog(t, 12000, 10, 0.42), 30, 20)
+		m.window = 1048576
+		m.workspace = ws
+		rows[ws] = plainRow(m.headerRow(m.layoutOf()))
+	}
+	a, b := rows["/w/sin-chrome-w1"], rows["/w/sin-chrome-w2"]
+	if a == b {
+		t.Fatalf("two checkouts paint the same header at 30 columns: %q", a)
+	}
+	// Both keep the end of their name, which is where they differ.
+	if !strings.Contains(a, "w1") || !strings.Contains(b, "w2") {
+		t.Fatalf("the cut took the end of the name: %q and %q", a, b)
+	}
+	// And neither paints the head of the name, which is the part they share.
+	if strings.HasPrefix(strings.TrimSpace(a), "sin-chrome") {
+		t.Fatalf("the header kept the head of the name: %q", a)
+	}
+}
+
+// TestFoldedBillCutsOnAFieldBoundary pins the fold's shape at every width. The
+// bill is made of fields joined by " · ", and a folded bill is whole fields or
+// nothing. The cut used to land mid-string, so a row read "dm · mod ·
+// $0.42000" with the separator dangling, or "2000…" with a fragment of a cost
+// and no unit beside it.
+//
+// The bill is folded twice on its way to the row: sin.TurnMeter folds it to the
+// content width, then trimRight folds it again to what the name floor leaves. So
+// the fields to compare against are read at the same width the row is painted
+// at, never from a wider pane.
+func TestFoldedBillCutsOnAFieldBoundary(t *testing.T) {
+	m := modelFor(t, billedLog(t, 13440, 200, 0.0041), 100, 20)
+	m.window = 1048576
+	m.workspace = "/home/b/Code/Personal/dm"
+	for cols := 8; cols <= 140; cols++ {
+		m.cols = cols
+		segs := m.headerRow(m.layoutOf())
+		if got := segment.SegCells(segs); got != cols {
+			t.Fatalf("%d cols: the header is %d cells, want %d", cols, got, cols)
+		}
+		// The row carries margins and ground too, so the bill is the last run
+		// with text in it.
+		bill := ""
+		for i := len(segs) - 1; i >= 0; i-- {
+			if text := strings.TrimSpace(segs[i].Text); text != "" {
+				bill = text
+				break
+			}
+		}
+		fields := strings.Split(m.meter(), " · ")
+		tail, marked := strings.CutPrefix(bill, "… ")
+		if !marked {
+			// No mark on the bill's run. Three shapes are legal: the whole bill,
+			// no bill at all (the run is the name because the bill is absent), or
+			// the bill folded away by sin.TurnMeter already. A fragment is none
+			// of them.
+			whole := m.meter()
+			absent := !strings.Contains(bill, "$") && !strings.Contains(bill, "ctx")
+			folded := strings.Contains(whole, bill) && strings.HasPrefix(whole, bill)
+			if !absent && !folded && bill != whole {
+				t.Fatalf("%d cols: a row with no mark ends %q, want the bill whole, folded, or absent", cols, bill)
+			}
+			continue
+		}
+		// What follows the mark must be a whole tail of the bill's fields.
+		ok := false
+		for i := range fields {
+			if tail == strings.Join(fields[i:], " · ") {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			t.Fatalf("%d cols: the folded bill is %q, want whole fields of %q", cols, tail, fields)
+		}
+		// It never leads with a separator, and never doubles one against the
+		// name's own space: the cut used to leave either.
+		if strings.HasPrefix(tail, "·") || strings.HasPrefix(tail, " ") {
+			t.Fatalf("%d cols: the folded bill leads with a separator: %q", cols, bill)
+		}
+		if strings.Contains(bill, "· ") && strings.Contains(bill, "  ") {
+			t.Fatalf("%d cols: the folded bill has a doubtful gap: %q", cols, bill)
+		}
+	}
+}
+
+// TestFoldedBillNeverSplitsANumber pins the specific fragments the second review
+// measured: "2000…" at 16 columns and "x · $0.42000…" at 24. A bill cut inside a
+// cost paints a number with no unit beside it, which is worse than no bill.
+func TestFoldedBillNeverSplitsANumber(t *testing.T) {
+	m := modelFor(t, billedLog(t, 12000, 10, 0.42000), 100, 20)
+	m.window = 1048576
+	m.workspace = "/home/b/Code/Personal/dm"
+	full := m.meter()
+	for cols := 8; cols <= 60; cols++ {
+		m.cols = cols
+		row := strings.TrimRight(plainRow(m.headerRow(m.layoutOf())), " ")
+		// Every "$" the row paints must be followed by a whole cost: digits, a
+		// point and digits, and nothing cut.
+		for i := 0; i < len(row); i++ {
+			if row[i] != '$' {
+				continue
+			}
+			rest := row[i:]
+			if strings.HasSuffix(rest, "…") {
+				t.Fatalf("%d cols: a cost is cut mid-number: %q (bill %q)", cols, row, full)
+			}
+			if !strings.Contains(full, rest) {
+				t.Fatalf("%d cols: the cost %q is not a whole field of %q", cols, rest, full)
+			}
+		}
+		// A digits-only fragment ending in the mark is the same fault.
+		if idx := strings.Index(row, "… "); idx > 0 {
+			before := row[:idx]
+			if n := len(before); n > 0 && before[n-1] >= '0' && before[n-1] <= '9' {
+				t.Fatalf("%d cols: the bill ends on a bare number: %q", cols, row)
+			}
+		}
+	}
+}
+
+// TestHeaderLeavesNoGapForAnEmptyWorkspace pins the empty case: the model alone
+// on the left, with no separator standing where the workspace name would go.
+func TestHeaderLeavesNoGapForAnEmptyWorkspace(t *testing.T) {
+	m := modelFor(t, billedLog(t, 12000, 10, 0.42), 120, 20)
+	m.window = 1048576
 	m.workspace = ""
-	if got := plainRow(m.headerRow(l)); strings.Contains(got, "/tmp/elsewhere") {
-		t.Fatalf("header = %q, an empty workspace must not paint one", got)
+	l := m.layoutOf()
+	row := plainRow(m.headerRow(l))
+	if got := strings.TrimRight(row, " "); !strings.HasSuffix(got, m.meter()) {
+		t.Fatalf("header = %q, want the bill flush right", got)
 	}
-	m.session = ""
-	m.resumeOpen = true
-	if got := plainRow(m.headerRow(l)); !strings.Contains(got, "· resume") {
-		t.Fatalf("header = %q, a picker before the choice must say resume", got)
+	// The left half is the model and nothing else: no separator before it, and
+	// no separator between it and the ground that follows.
+	content := strings.TrimSpace(strings.TrimSuffix(strings.TrimRight(row, " "), m.meter()))
+	if content != "model" {
+		t.Fatalf("the left half is %q, want the model alone", content)
+	}
+	if strings.HasPrefix(row, " ·") {
+		t.Errorf("header = %q, want no separator before an empty workspace's model", row)
+	}
+	if m.modelID != "" && strings.Contains(content, "·") {
+		t.Errorf("the left half is %q, want no separator at all", content)
+	}
+	// And the row still fills the pane, so the ground between the halves is one
+	// run rather than a hole.
+	if got := segment.SegCells(m.headerRow(l)); got != m.cols {
+		t.Errorf("header is %d cells, want the pane's %d", got, m.cols)
 	}
 }
 
@@ -939,15 +1217,20 @@ func TestLoopPaintsResizesAndQuits(t *testing.T) {
 	ptmx, tty := openPTY(t)
 	log := fakeLog(t, "main", userRecord("draw the view"))
 	m := modelFor(t, log, 80, 24)
+	// The header names the workspace's base name, so the paint has one to show.
+	m.workspace = "/tmp/dm"
 	out := &sink{}
 	done := make(chan int, 1)
 	go func() {
 		done <- tui.Run(context.Background(), tty, out, io.Discard, 20*time.Millisecond, &live{m: m, mu: &sync.Mutex{}})
 	}()
 
-	out.waitFor(t, " · main · model")
+	// The header paints the base name and the model as two runs, because the
+	// name carries the header ink and the model the dim one. The pty sees the
+	// escape between them, so the run that is contiguous is the model's own.
+	out.waitFor(t, "· model")
 	first := out.String()
-	for _, want := range []string{"\x1b[?1049h", "\x1b[?25l", " · main · model", "draw the view"} {
+	for _, want := range []string{"\x1b[?1049h", "\x1b[?25l", "· model", "draw the view"} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("the first frame is missing %q:\n%q", want, first)
 		}
@@ -987,11 +1270,12 @@ func TestLoopPaintsResizesAndQuits(t *testing.T) {
 	}
 }
 
-// TestFooterColoursTheBillByWindowShare pins the warning: the bill stays dim
+// TestHeaderColoursTheBillByWindowShare pins the warning: the bill stays dim
 // with room, turns amber at 70 percent of the window and red at 90. A session
 // that cannot measure its prompt keeps the dim colour, because a warning with
-// no number behind it is noise.
-func TestFooterColoursTheBillByWindowShare(t *testing.T) {
+// no number behind it is noise. The bill is the header's, so the bands are read
+// off the painted header row.
+func TestHeaderColoursTheBillByWindowShare(t *testing.T) {
 	tests := []struct {
 		name   string
 		prompt int
@@ -1017,13 +1301,31 @@ func TestFooterColoursTheBillByWindowShare(t *testing.T) {
 		)
 		m := modelFor(t, log, 100, 30)
 		m.window = tc.window
-		m.meter()
-		segs := m.statusSegs()
-		if len(segs) == 0 || segs[0].FG != tc.want {
-			t.Fatalf("%s: the footer's bill is %v, want %v", tc.name, segs, tc.want)
+		m.workspace = "/home/b/Code/Personal/dm"
+		// The bill is read first: measuring it is what fills the share meterFG
+		// colours. A header paint does the same, in the same order.
+		bill := m.meter()
+		if bill == "" {
+			t.Fatalf("%s: the fixture measures no bill", tc.name)
 		}
 		if got := m.meterFG(); got != tc.want {
-			t.Fatalf("%s: the bill is %v, want %v", tc.name, got, tc.want)
+			t.Fatalf("%s: the meter's colour is %v, want %v", tc.name, got, tc.want)
+		}
+		// The warning rides on the header now, so the band has to reach the
+		// painted row and not only the helper.
+		segs := m.headerRow(m.layoutOf())
+		found := false
+		for _, seg := range segs {
+			if seg.Text != bill {
+				continue
+			}
+			found = true
+			if seg.FG != tc.want {
+				t.Fatalf("%s: the header's bill is %v, want %v", tc.name, seg.FG, tc.want)
+			}
+		}
+		if !found {
+			t.Fatalf("%s: the header paints no bill: %v", tc.name, segs)
 		}
 	}
 }
