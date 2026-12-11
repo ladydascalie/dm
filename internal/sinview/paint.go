@@ -1190,11 +1190,7 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 		return nil
 	}
 	if c.name == "skill" {
-		ink := th.Palette.RailDim
-		if c.found && c.failed() {
-			ink = th.States["error"].Colour
-		}
-		return m.textRows("⊕ skill "+toolSummary(c.args), width, ink)
+		return m.skillRows(width, c)
 	}
 	// The edge and the title carry the call's state; the title's run is one
 	// cell further in than the edge's. The title also carries the outcome, so a
@@ -1244,6 +1240,30 @@ func (m *model) blockFoot(width int, edge theme.RGB) []segment.Seg {
 		{Text: th.Glyphs.WorkspaceBar, FG: edge, BG: bg},
 		{Text: strings.Repeat(" ", width-blockGutter), FG: edge, BG: bg},
 	}
+}
+
+// skillRows is a skill load as a block of one row: the block title, then the
+// foot. The gutter and the name carry the call's state ink on the block tint,
+// the name run reads "⊕ skill <name>", and the outcome sits flush right through
+// the same blockMeta every other block uses. The summary and the body stay off:
+// a skill's result is instructions, and a panel of them would bury the turn the
+// load was meant to serve. The title clips the name rather than wrapping it, so
+// the one-row promise holds at every width the block paints at.
+func (m *model) skillRows(width int, c blockCall) [][]segment.Seg {
+	name := "skill"
+	if short := toolSummary(c.args); short != "" {
+		name += " " + short
+	}
+	out := [][]segment.Seg{m.blockTitle(width, blockCall{
+		name:   name,
+		args:   c.args,
+		result: c.result,
+		found:  c.found,
+		start:  c.start,
+		end:    c.end,
+	}, blockStateInk(c))}
+	out = append(out, m.blockFoot(width, blockStateInk(c)))
+	return out
 }
 
 // blockInkRank is the two inks a tool's block paints its content in, ranked by

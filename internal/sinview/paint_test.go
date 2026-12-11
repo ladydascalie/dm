@@ -457,24 +457,52 @@ func TestToolBlockSurfacesTheTint(t *testing.T) {
 }
 
 // TestSkillReadIsOneLine pins the skill call: the body is instructions, so the
-// block is one line naming what loaded, and the body never enters the turn.
+// block is the title row and its foot and no more, the title names what loaded,
+// and the body never enters the turn.
 func TestSkillReadIsOneLine(t *testing.T) {
 	body := "# dungeon\n\n" + strings.Repeat("step\n", 40)
-	rows := blockRowsAt(40, "skill", `{"name":"dungeon"}`, body)
-	if len(rows) != 1 {
-		t.Fatalf("a skill read is %d rows, want one", len(rows))
+	for _, width := range []int{92, 40, 20, 12} {
+		rows := blockRowsAt(width, "skill", `{"name":"dungeon"}`, body)
+		if len(rows) != 2 {
+			t.Fatalf("%d: a skill read is %d rows, want the title and the foot", width, len(rows))
+		}
+		for y, row := range rows {
+			if got := segment.SegCells(row); got != width {
+				t.Errorf("%d row %d: %d cells, want %d", width, y, got, width)
+			}
+			if row[0].Text != blockGutterGlyph() {
+				t.Errorf("%d row %d does not open with the block gutter", width, y)
+			}
+			if row[0].FG != th.States["done"].Colour {
+				t.Errorf("%d row %d paints %v, want the done ink", width, y, row[0].FG)
+			}
+			for _, seg := range row {
+				if seg.BG != blockBG() {
+					t.Errorf("%d row %d is on %+v, want the block tint", width, y, seg.BG)
+				}
+			}
+		}
+		text := strings.TrimRight(plainRow(rows[0]), " ")
+		// The title clips the name rather than wrapping it, so a narrow
+		// pane holds the tool's name and as much of the skill's as fits.
+		if !strings.HasPrefix(strings.TrimPrefix(text, blockGutterGlyph()+"  "), "skill") {
+			t.Errorf("%d: the line does not name the tool: %q", width, text)
+		}
+		if strings.Contains(text, "step") {
+			t.Errorf("%d: the body reached the turn: %q", width, text)
+		}
 	}
-	text := plainRow(rows[0])
-	if !strings.Contains(text, "⊕ skill dungeon") {
-		t.Errorf("the line does not name the skill: %q", text)
+	// The name reads whole where the row holds it.
+	if rows := blockRowsAt(40, "skill", `{"name":"dungeon"}`, body); !strings.Contains(plainRow(rows[0]), "skill dungeon") {
+		t.Errorf("the line does not name the skill: %q", plainRow(rows[0]))
 	}
-	if strings.Contains(text, "step") {
-		t.Errorf("the body reached the turn: %q", text)
+	// The size meta sits flush right through the meta every block uses.
+	rows := blockRowsAt(92, "skill", `{"name":"dungeon"}`, body)
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasSuffix(meta, fmt.Sprintf("%d B", len(body))) {
+		t.Errorf("the meta reads %q, want the body's %d bytes", meta, len(body))
 	}
-	if got := segment.SegCells(rows[0]); got != 40 {
-		t.Errorf("the line is %d cells, want 40", got)
-	}
-	if rows := blockRowsAt(40, "skill", "{}", body); len(rows) != 1 || strings.TrimSpace(plainRow(rows[0])) != "⊕ skill {}" {
+	// An unnamed skill still names the tool and keeps the shape.
+	if rows := blockRowsAt(40, "skill", "{}", body); len(rows) != 2 || !strings.Contains(plainRow(rows[0]), "skill") {
 		t.Errorf("an unnamed skill is %q", plainRow(rows[0]))
 	}
 }
@@ -482,8 +510,7 @@ func TestSkillReadIsOneLine(t *testing.T) {
 // TestToolBlockStartsWithTheEdge pins the left edge: every row of a call's block
 // opens with the theme's workspace bar in the call's state colour, on the same
 // tint as the rest of the row, and the edge is its own run so the body stays
-// tellable from it. A skill is the one exception, because its block is a single
-// named line and not a panel.
+// tellable from it.
 func TestToolBlockStartsWithTheEdge(t *testing.T) {
 	tint := blockBG()
 	gutter := blockGutterGlyph()
@@ -687,24 +714,30 @@ func TestToolBlockPaintsAFailure(t *testing.T) {
 // row's shape, its ⊕ mark and its rail ground, is not this test's to change.
 func TestSkillLoadPaintsAFailure(t *testing.T) {
 	err := th.States["error"].Colour
-	dim := th.Palette.RailDim
+	done := th.States["done"].Colour
 	rows := blockRowsAt(40, "skill", `{"name":"dungeon"}`, "instructions")
-	if len(rows) != 1 {
-		t.Fatalf("a good load is %d rows, want one", len(rows))
+	if len(rows) != 2 {
+		t.Fatalf("a good load is %d rows, want the title and the foot", len(rows))
 	}
-	if rows[0][0].FG != dim {
-		t.Errorf("a good load paints %v, want the dim ink", rows[0][0].FG)
+	for y, row := range rows {
+		if row[0].FG != done {
+			t.Errorf("a good load row %d paints %v, want the done ink", y, row[0].FG)
+		}
 	}
 
 	rows = blockRowsAt(40, "skill", `{"name":"nope"}`, `error: no skill named "nope"`)
-	if len(rows) != 1 {
-		t.Fatalf("a failed load is %d rows, want one", len(rows))
+	if len(rows) != 2 {
+		t.Fatalf("a failed load is %d rows, want the title and the foot", len(rows))
 	}
-	if rows[0][0].FG != err {
-		t.Errorf("a failed load paints %v, want the error ink", rows[0][0].FG)
+	for y, row := range rows {
+		// The error ink reaches the gutter and the name: the title's first
+		// two runs are the gutter and the name.
+		if row[0].FG != err || row[1].FG != err {
+			t.Errorf("a failed load row %d paints %v and %v, want the error ink", y, row[0].FG, row[1].FG)
+		}
 	}
 	text := plainRow(rows[0])
-	if !strings.Contains(text, "⊕ skill nope") {
+	if !strings.Contains(text, "skill nope") {
 		t.Errorf("the failed line does not name the load: %q", text)
 	}
 	if got := segment.SegCells(rows[0]); got != 40 {
@@ -1141,10 +1174,11 @@ func TestToolBlockFootClosesThePanel(t *testing.T) {
 		t.Errorf("a running foot paints %v, want the working ink", foot[0].FG)
 	}
 
-	// A skill line still paints no foot.
+	// A skill line paints the same shape as any block: title and foot, the
+	// body still off.
 	skill := blockRowsAt(40, "skill", `{"name":"dungeon"}`, "instructions")
-	if len(skill) != 1 {
-		t.Fatalf("a skill read is %d rows, want the one line", len(skill))
+	if len(skill) != 2 {
+		t.Fatalf("a skill read is %d rows, want the title and the foot", len(skill))
 	}
 }
 
