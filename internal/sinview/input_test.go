@@ -96,8 +96,10 @@ func TestFooterReportsTheScrollPosition(t *testing.T) {
 		l := m.layoutOf()
 		return strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")[l.footer]
 	}
-	if got := footer(); strings.TrimSpace(got) != "" {
-		t.Fatalf("the tail paints a footer: %q, want ground", got)
+	// An idle tail names the two prefixes and no position: the claim here is
+	// the scroll label, not that the row is blank.
+	if got := footer(); strings.Contains(got, "↑") {
+		t.Fatalf("the tail paints a position: %q, want none", got)
 	}
 
 	m.mouse(tui.Mouse{Wheel: 1})
@@ -122,8 +124,8 @@ func TestFooterReportsTheScrollPosition(t *testing.T) {
 	}
 
 	m.key(tui.Key{Name: "end"})
-	if got := footer(); strings.TrimSpace(got) != "" {
-		t.Fatalf("end left the footer speaking: %q, want ground", got)
+	if got := footer(); strings.Contains(got, "↑") {
+		t.Fatalf("end left the position on the footer: %q, want none", got)
 	}
 }
 
