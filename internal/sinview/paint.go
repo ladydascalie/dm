@@ -1493,13 +1493,25 @@ func toolBody(result string, width, maxLines int) []string {
 // names the rows it left out, so a long command says how much of it is off
 // screen. The caller picks the cap: a script earns more rows than a one line
 // command, so a here-doc is shown as the lines the operator wrote.
+//
+// A script's lines are expanded and wrapped at column 0, not at the block's
+// inset: a tab in a Makefile recipe means the next tab stop from the start of
+// its own line, and measuring it from the inset would flatten the recipe the
+// operator needs to copy back. The expanded line lands at blockInset as one
+// unit, so its relative indentation survives. A single line summary keeps the
+// inset column, because a tab there is alignment against the terminal and not a
+// script's structure.
 func summaryBody(summary string, width, maxLines int) []string {
 	if strings.TrimSpace(summary) == "" {
 		return nil
 	}
 	var out []string
-	for _, line := range strings.Split(summary, "\n") {
-		out = append(out, wrapLineAt(line, max(1, width), blockInset)...)
+	for i, line := range strings.Split(summary, "\n") {
+		if i == 0 {
+			out = append(out, wrapLineAt(line, max(1, width), blockInset)...)
+			continue
+		}
+		out = append(out, wrapLineAt(line, max(1, width), 0)...)
 	}
 	if len(out) > maxLines {
 		more := len(out) - maxLines

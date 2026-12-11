@@ -321,6 +321,111 @@ func TestToolBlockKeepsAScriptCommandWhole(t *testing.T) {
 	}
 }
 
+// TestScriptLinesKeepTheirTabStops pins a script's indentation: each line's
+// tabs expand from that line's own start, so a Makefile recipe lands a tab stop
+// deep of its target and can be copied back and run. A tab must never be
+// measured from the block's inset, or the recipe is flattened to one space.
+func TestScriptLinesKeepTheirTabStops(t *testing.T) {
+	script := "cat > Makefile <<'EOF'\nrun:\n\techo hi\nEOF"
+	wire, err := json.Marshal(map[string]string{"command": script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []int{90, 40, 20} {
+		rows := blockRowsAt(width, "bash", string(wire), "ok")
+		// The recipe line wraps to one row at each width, so the block is
+		// title, four script lines (the command wraps to two at 20), body and
+		// foot. Find the rows by their text rather than their index.
+		var gotRun, gotRecipe, gotEnd bool
+		for _, row := range rows {
+			got := strings.TrimRight(panelText(t, row), " ")
+			switch {
+			case strings.HasSuffix(got, "run:"):
+				gotRun = true
+			case strings.HasSuffix(got, "echo hi"):
+				gotRecipe = true
+				// The recipe's depth is read against the target line, not
+				// against the row's pad: the tab expands to the next stop
+				// from its own line's start, and the pad is not part of the
+				// operator's command.
+				if depth := strings.Index(got, "echo hi"); depth != tabStop {
+					t.Errorf("%d: the recipe paints %d cells in, want the tab stop of four: %q", width, depth, got)
+				}
+			case got == "EOF":
+				gotEnd = true
+			}
+		}
+		if !gotRun || !gotRecipe || !gotEnd {
+			t.Errorf("%d: the here-doc lost a line: run=%v recipe=%v end=%v", width, gotRun, gotRecipe, gotEnd)
+		}
+		for y, row := range rows {
+			if got := segment.SegCells(row); got != width {
+				t.Errorf("%d row %d: %d cells, want %d", width, y, got, width)
+			}
+		}
+	}
+
+	// A python block keeps its nesting: two levels, four cells apart, the
+	// depth each line's own tabs expand to.
+	py := "if x:\n\tprint(1)\n\t\tprint(2)"
+	wire2, err := json.Marshal(map[string]string{"command": py})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := blockRowsAt(90, "bash", string(wire2), "ok")
+	depths := []int{}
+	for _, row := range rows {
+		got := strings.TrimRight(panelText(t, row), " ")
+		if i := strings.Index(got, "print(1)"); i >= 0 {
+			depths = append(depths, i)
+		}
+		if i := strings.Index(got, "print(2)"); i >= 0 {
+			depths = append(depths, i)
+		}
+	}
+	if len(depths) != 2 {
+		t.Fatalf("the python block paints %d call rows, want two", len(depths))
+	}
+	// One tab and two tabs, each expanded from the line's own start: four
+	// cells apart, whatever the row's pad adds on both.
+	if depths[0] != tabStop || depths[1] != 2*tabStop {
+		t.Errorf("the python block nests at depths %v, want [4 8]: two levels, four cells apart", depths)
+	}
+
+	// The painted rows never lose a leading tab silently: the tab bytes read
+	// back out of the args decide the depth the row must paint, past the
+	// row's own pad.
+	lines := strings.Split(py, "\n")
+	for y, line := range lines {
+		tabs := len(line) - len(strings.TrimLeft(line, "\t"))
+		got := strings.TrimRight(panelText(t, rows[y+1]), " ")
+		gotDepth := strings.Index(got, strings.TrimLeft(line, "\t"))
+		if gotDepth != tabs*tabStop {
+			t.Errorf("script row %d paints depth %d, want the %d tab(s) the args carry: %d cells", y, gotDepth, tabs, tabs*tabStop)
+		}
+	}
+}
+
+// TestSingleLineCommandKeepsItsTabAlign pins the single line rule: a tab inside
+// a one line command is alignment against the terminal, so it still expands
+// from the block's inset column and folds with the rest of the command.
+func TestSingleLineCommandKeepsItsTabAlign(t *testing.T) {
+	cmd := "echo\ta\tb"
+	wire, err := json.Marshal(map[string]string{"command": cmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := blockRowsAt(90, "bash", string(wire), "ok")
+	// One summary row: the fold makes the command one line of single spaces.
+	// Title, that row, the body, the foot.
+	if len(rows) != 3+1 {
+		t.Fatalf("the block is %d rows, want title, one summary row, the body and the foot", len(rows))
+	}
+	if got := strings.TrimRight(panelText(t, rows[1]), " "); got != "echo a b" {
+		t.Errorf("the summary paints %q, want the folded command", got)
+	}
+}
+
 // TestToolBlockCollapsesASingleLineCommand pins the other half of the rule: a
 // one line command still folds its runs of whitespace to one line and still
 // caps at the three rows a one line command is worth.
