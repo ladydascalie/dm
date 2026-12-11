@@ -182,6 +182,8 @@ func (m *model) body(l layout) [][]segment.Seg {
 		rows = m.panelRows(l)
 	case m.resumeOpen:
 		rows = m.pickerBody(l)
+	case m.modelOpen:
+		rows = m.pickerBody(l)
 	case m.pickerOpen():
 		rows = m.pickerBody(l)
 	default:
@@ -277,11 +279,16 @@ func (m *model) pickerBody(l layout) [][]segment.Seg {
 	}
 	var list [][]segment.Seg
 	var sel int
-	if m.resumeOpen {
+	switch {
+	case m.resumeOpen:
 		rows := m.resumeMatches()
 		sel = m.resumeSelOf(rows)
 		list = m.resumeRows(l.width, rows)
-	} else {
+	case m.modelOpen:
+		rows := m.modelMatches()
+		sel = m.modelSelOf(rows)
+		list = m.modelRows(l.width, rows)
+	default:
 		matches := m.pickerMatches()
 		sel = m.pickerSel(matches)
 		list = m.pickerListRows(l.width, matches, sel)
@@ -365,6 +372,35 @@ func (m *model) resumeRow(width int, p sessionPick, selected bool) []segment.Seg
 	return segs
 }
 
+// modelRows paints the model picker: one row per catalog entry the filter
+// keeps, or one dim row when it keeps none, so the list never collapses while
+// the operator types. rows are indexes into m.models, best match first. The
+// name column is the widest name in the catalog, so the ids stay still as the
+// query narrows.
+func (m *model) modelRows(width int, rows []int) [][]segment.Seg {
+	if len(rows) == 0 {
+		return [][]segment.Seg{m.pickerNoteRow(width, "no model matches")}
+	}
+	col := m.modelNameWidth()
+	sel := m.modelSelOf(rows)
+	out := make([][]segment.Seg, 0, len(rows))
+	for i, at := range rows {
+		e := m.models[at]
+		out = append(out, rowWithHint(width, modelName(e), modelHint(e, m.modelID), col, i == sel))
+	}
+	return out
+}
+
+// modelNameWidth is the widest name in the catalog. Measuring the catalog and
+// not the filtered rows keeps the hint column still as the query narrows.
+func (m *model) modelNameWidth() int {
+	w := 0
+	for _, e := range m.models {
+		w = max(w, cells.Cells(modelName(e)))
+	}
+	return w
+}
+
 // pickerBlock fits the list and its air into the body's rows. The air comes off
 // first, the trailing blank before the leading one, because a list that fills
 // the body is more use than a blank row. A list still longer than the body
@@ -395,6 +431,15 @@ func (m *model) pickerBlock(width, budget int, list [][]segment.Seg, sel int) []
 // width. The selected row keeps the focus ground across the whole width, with
 // the accent name; the hint stays dim on both.
 func (m *model) pickerRow(width int, entry commandEntry, selected bool) []segment.Seg {
+	return rowWithHint(width, entry.Name, entry.Hint, pickerNameWidth(), selected)
+}
+
+// rowWithHint paints one row of any list the frame shows: the inset, the name
+// in a column nameWidth cells wide, the hint where that column puts it, and the
+// row's ground to the content width. The selected row takes the focus ground
+// and the accent name. Every list shares this painter, so a row looks the same
+// whatever opened it.
+func rowWithHint(width int, name, hint string, nameWidth int, selected bool) []segment.Seg {
 	bg := th.Palette.RailBG
 	nameFG := th.Palette.RailText
 	if selected {
@@ -403,11 +448,11 @@ func (m *model) pickerRow(width int, entry commandEntry, selected bool) []segmen
 	}
 	segs := []segment.Seg{
 		{Text: strings.Repeat(" ", pickerInset), FG: bg, BG: bg},
-		{Text: padTo(entry.Name, pickerNameWidth()), FG: nameFG, BG: bg},
+		{Text: padTo(name, nameWidth), FG: nameFG, BG: bg},
 	}
-	if entry.Hint != "" {
+	if hint != "" {
 		segs = append(segs, segment.Seg{
-			Text: strings.Repeat(" ", pickerGap) + entry.Hint,
+			Text: strings.Repeat(" ", pickerGap) + hint,
 			FG:   th.Palette.RailDim,
 			BG:   bg,
 		})

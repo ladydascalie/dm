@@ -100,6 +100,20 @@ type localer interface {
 	Local(ctx context.Context, cmdline string) (string, error)
 }
 
+// modeler is a loop that can name the model it calls and switch it mid
+// session. The switch lasts as long as the session: nothing here writes a
+// config.
+type modeler interface {
+	Model() string
+	SetModel(id string)
+}
+
+// keyer is a loop with a provider key. /model reads the catalog with it, and a
+// loop with no key cannot fetch one.
+type keyer interface {
+	Key() string
+}
+
 // reportToolNotes writes the tool surface's complaints once, where a startup
 // line belongs. A note nobody prints is a failure nobody sees.
 func reportToolNotes(w io.Writer, c chat) {
@@ -168,6 +182,17 @@ type model struct {
 	resumeSel  int
 	// resumeQuit says esc leaves sin, because the picker is the startup door.
 	resumeQuit bool
+
+	// models is the catalog this session read, and modelOpen is the model
+	// picker while it is open with modelSel the row it has selected. The rows
+	// outlive the list, so a second /model costs no request. catalogPath and
+	// catalog are the read's two seams: the cache file a test points at its own
+	// directory, and the fetcher it answers with.
+	models      []sin.ModelEntry
+	modelOpen   bool
+	modelSel    int
+	catalogPath string
+	catalog     sin.ModelFetcher
 
 	// pick is the command picker's selected row, an index into the rows the
 	// filter keeps. pickQuery is the query it was chosen for, so a changed
@@ -357,7 +382,7 @@ func newModel(session string) *model {
 	if session == "" {
 		session = "main"
 	}
-	return &model{cols: 80, rows: 24, session: session}
+	return &model{cols: 80, rows: 24, session: session, catalogPath: sin.ModelsCachePath()}
 }
 
 // shortModel drops the vendor prefix: a header is not a catalogue entry.
@@ -438,11 +463,37 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		}
 	}
 
+	// The model picker owns the keys a list needs, after the panel and the
+	// session picker: one list at a time, and the session's own door first.
+	if m.modelOpen {
+		rows := m.modelMatches()
+		sel := m.modelSelOf(rows)
+		switch k.Name {
+		case "up":
+			if sel > 0 {
+				m.modelSel = sel - 1
+			}
+			return nil
+		case "down":
+			if sel < len(rows)-1 {
+				m.modelSel = sel + 1
+			}
+			return nil
+		case "enter":
+			m.pickModel()
+			return nil
+		case "esc":
+			m.closeModel()
+			return nil
+		}
+	}
+
 	// The picker is open while the line is a command being typed. It owns the
 	// three keys a list needs; everything else is the prompt's, so typing, the
 	// backspace that closes it and the esc that clears the line all behave as
-	// they do without it.
-	if !m.resumeOpen && m.pickerOpen() {
+	// they do without it. One list at a time: the model picker's line is its
+	// filter, so a slash typed there narrows the catalog and opens no commands.
+	if !m.resumeOpen && !m.modelOpen && m.pickerOpen() {
 		rows := m.settlePick()
 		switch k.Name {
 		case "up":
@@ -844,6 +895,8 @@ func (m *model) apply(msg any) {
 		m.applyClipboard(v)
 	case routeTable:
 		m.applyRoute(v)
+	case modelCatalog:
+		m.applyCatalog(v)
 	}
 }
 
@@ -1046,6 +1099,7 @@ var commandTable = []commandEntry{
 	{Name: "/timeline", Hint: "show the session's timetable"},
 	{Name: "/keybindings", Hint: "show the keys the frame answers"},
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
+	{Name: "/model", Hint: "switch the session's model"},
 	{Name: "/route", Hint: "show the hosts this model could route to"},
 	{Name: "/route-floor", Hint: "set the context floor: 500k, 1m, 250000 or off", Arg: true},
 }
@@ -1108,6 +1162,8 @@ func (m *model) command(text string) []tui.Cmd {
 		m.showKeybindings()
 	case "/fold":
 		return m.fold()
+	case "/model":
+		return m.openModel()
 	case "/route":
 		return m.showRoute()
 	case "/route-floor":
