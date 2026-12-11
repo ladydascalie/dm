@@ -1225,13 +1225,26 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	return out
 }
 
-// statusTools are the tools whose result carries a harness-written exit status
-// line, and the only ones the body's strip reads. bash appends one on every
-// run, clean and failed. run and code append one when the command returned
-// non-zero. Every other tool returns its content and no status: a line like
-// that in their result is the content itself, and the operator is there to read
-// it.
+// statusTools decides both where a status is painted and whether it is read:
+// these are the tools whose result carries a harness-written exit status line.
+// bash appends one on every run, clean and failed. run and code append one when
+// the command returned non-zero. Every other tool returns its content and no
+// status: a line like that in their result is the content itself, the body
+// paints it, and no state or meta is read from it.
 var statusTools = map[string]bool{"bash": true, "run": true, "code": true}
+
+// statusOf is the one predicate for whether a result carries a harness status,
+// and what that status is: ok says the tool is one that writes a status line
+// and the result ends with one, read through exitStatus. A tool outside
+// statusTools answers false whatever its content says, so its own last line can
+// never be read as a status. The lowercase is read here once, so no caller
+// lowercases again.
+func statusOf(name, result string) (code int, ok bool) {
+	if !statusTools[strings.ToLower(name)] {
+		return 0, false
+	}
+	return exitStatus(result)
+}
 
 // bodyText is a result as the body paints it: the harness's exit status line is
 // taken off the tools that write one, so the status costs no row and skews no
@@ -1242,10 +1255,7 @@ var statusTools = map[string]bool{"bash": true, "run": true, "code": true}
 // appends its error line before the status, so the error line is what the
 // operator is left to read. blockMeta is the only place the status appears.
 func bodyText(name, result string) string {
-	if !statusTools[strings.ToLower(name)] {
-		return result
-	}
-	if _, ok := exitStatus(result); !ok {
+	if _, ok := statusOf(name, result); !ok {
 		return result
 	}
 	text := strings.TrimRight(result, "\n")
@@ -1348,7 +1358,7 @@ func blockStateInk(c blockCall) theme.RGB {
 // can begin with those bytes, and a tool that always reports a status never
 // produces the shape.
 func (c blockCall) failed() bool {
-	code, hasStatus := exitStatus(c.result)
+	code, hasStatus := statusOf(c.name, c.result)
 	if hasStatus {
 		return code != 0
 	}
@@ -1415,7 +1425,7 @@ func (m *model) blockMeta(c blockCall) string {
 	}
 	outcome := th.States["done"].Glyph
 	if c.failed() {
-		if code, ok := exitStatus(c.result); ok {
+		if code, ok := statusOf(c.name, c.result); ok {
 			outcome = fmt.Sprintf("exit %d", code)
 		} else {
 			outcome = "error"

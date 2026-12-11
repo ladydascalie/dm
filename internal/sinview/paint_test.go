@@ -1298,6 +1298,87 @@ func TestBodyPaintsTheOutputNotTheStatus(t *testing.T) {
 	}
 }
 
+// TestStatusReadsOnlyWhereTheHarnessWroteIt pins the read side of the scope: a
+// tool that appends no status is never failed by its content, so a
+// status-shaped last line in it paints done with a tick and the line stays in
+// the body. One predicate, statusOf, answers both this and the strip.
+func TestStatusReadsOnlyWhereTheHarnessWroteIt(t *testing.T) {
+	done := th.States["done"].Colour
+	tick := "✓"
+
+	// The reviewer's counter-example: a dm pane read whose pane text ends
+	// with the line. Done ink, a tick, the line in the body.
+	rows := blockRowsAt(60, "dm", `{"action":"pane-read"}`, "pane one\nexit: 2\n")
+	if rows[0][0].FG != done {
+		t.Errorf("the dm block paints %v, want the done ink", rows[0][0].FG)
+	}
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, tick) {
+		t.Errorf("the dm meta reads %q, want the tick", meta)
+	}
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); !strings.Contains(got, "exit: 2") {
+		t.Errorf("the dm body ends %q, want the pane's own line", got)
+	}
+
+	// A box_watch whose message ends with the line: the gutter's ink and the
+	// body, the pair round four left out.
+	rows = blockRowsAt(60, "box_watch", `{"prefix":"lane/"}`, "wake\nexit: 2\n")
+	if rows[0][0].FG != done {
+		t.Errorf("the box_watch gutter paints %v, want the done ink", rows[0][0].FG)
+	}
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, tick) {
+		t.Errorf("the box_watch meta reads %q, want the tick", meta)
+	}
+	if got := strings.TrimRight(plainRow(rows[len(rows)-2]), " "); !strings.Contains(got, "exit: 2") {
+		t.Errorf("the box_watch body ends %q, want the message's last line", got)
+	}
+
+	// An ask whose answer ends with the line.
+	rows = blockRowsAt(60, "ask", `{"question":"which?"}`, "the second\nexit: 3\n")
+	if rows[0][0].FG != done {
+		t.Errorf("the ask block paints %v, want the done ink", rows[0][0].FG)
+	}
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, tick) {
+		t.Errorf("the ask meta reads %q, want the tick", meta)
+	}
+
+	// A name the table has not met.
+	rows = blockRowsAt(60, "unknown_tool_v9", `{"query":"x"}`, "out\nexit: 4\n")
+	if rows[0][0].FG != done {
+		t.Errorf("the unknown tool paints %v, want the done ink", rows[0][0].FG)
+	}
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, tick) {
+		t.Errorf("the unknown tool's meta reads %q, want the tick", meta)
+	}
+
+	// The tools that do write a status keep reading it: bash, run and code
+	// with a non-zero status paint the error ink and the exit meta.
+	err := th.States["error"].Colour
+	for _, c := range []struct{ name, args, result, want string }{
+		{"bash", `{"command":"x"}`, "down\nexit: 4\n", "exit 4"},
+		{"run", `{"script":"print('x')"}`, "partial\nexit: 5\n", "exit 5"},
+		{"code", `{"script":"1"}`, "partial\nexit: 6\n", "exit 6"},
+	} {
+		rows := blockRowsAt(60, c.name, c.args, c.result)
+		if rows[0][0].FG != err {
+			t.Errorf("%s paints %v, want the error ink", c.name, rows[0][0].FG)
+		}
+		if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, c.want) {
+			t.Errorf("%s's meta reads %q, want %q", c.name, meta, c.want)
+		}
+	}
+
+	// A bash result whose only content is one line beginning "error: " still
+	// paints the error ink: bash is in the map, the line has no exit status,
+	// and the refusal rule reads it.
+	rows = blockRowsAt(60, "bash", `{"command":""}`, "error: command is empty")
+	if rows[0][0].FG != err {
+		t.Errorf("the refused bash paints %v, want the error ink", rows[0][0].FG)
+	}
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, "error") {
+		t.Errorf("the refused bash's meta reads %q, want the error outcome", meta)
+	}
+}
+
 // TestBodyStripFollowsTheTool pins the strip's scope: only the tools that
 // append a status line are stripped, so a status-shaped line in any other
 // tool's content is the content itself and the operator reads it.
