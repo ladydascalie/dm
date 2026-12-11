@@ -298,8 +298,10 @@ func TestToolBlockSurfacesTheTint(t *testing.T) {
 		t.Fatal("the block tint is the rail ground: a call would not read as its own surface")
 	}
 	for y, row := range blockRowsAt(40, "bash", `{"command":"ls"}`, "ok") {
-		if len(row) != 2 {
-			t.Errorf("row %d is %d segments, want the panel's edge and body", y, len(row))
+		// The title row is the edge, the name and the outcome; every other
+		// row is the edge and the body. All of them carry the tint.
+		if len(row) != 2 && len(row) != 3 {
+			t.Errorf("row %d is %d segments, want the panel's edge and its runs", y, len(row))
 		}
 		if got := segment.SegCells(row); got != 40 {
 			t.Errorf("row %d is %d cells, want 40", y, got)
@@ -460,7 +462,8 @@ func TestToolBlockStateColour(t *testing.T) {
 			t.Errorf("a settled row's edge paints %v, want the done ink", row[0].FG)
 		}
 	}
-	// The title carries the same state as the edge, on both its runs.
+	// The title carries the same state as the edge, on its name run. The
+	// outcome flush right is the dim ink by design.
 	for _, r := range []struct {
 		rows [][]segment.Seg
 		want theme.RGB
@@ -469,9 +472,9 @@ func TestToolBlockStateColour(t *testing.T) {
 		if !strings.Contains(plainRow(title), "bash") {
 			t.Fatalf("the first row is not the title: %q", plainRow(title))
 		}
-		for _, seg := range title {
+		for _, seg := range title[:2] {
 			if seg.FG != r.want {
-				t.Errorf("the title paints %v, want the state %v", seg.FG, r.want)
+				t.Errorf("the title's name paints %v, want the state %v", seg.FG, r.want)
 			}
 		}
 	}
@@ -524,6 +527,192 @@ func TestToolBlockSurvivesANarrowPane(t *testing.T) {
 	// Below four cells the block paints nothing at all, as it always has.
 	if rows := blockRowsAt(3, "bash", `{"command":"ls"}`, "ok"); len(rows) != 0 {
 		t.Errorf("a three-cell pane painted %d rows, want none", len(rows))
+	}
+}
+
+// blockTitleMeta is a title row's outcome text: the dim run flush right.
+func blockTitleMeta(t *testing.T, row []segment.Seg) string {
+	t.Helper()
+	if len(row) < 3 {
+		t.Fatalf("the title has no outcome run: %q", plainRow(row))
+	}
+	if row[2].FG != th.Palette.RailDim {
+		t.Errorf("the outcome paints %+v, want the dim ink", row[2].FG)
+	}
+	return strings.TrimRight(row[2].Text, " ")
+}
+
+// blockRowsDated paints one settled call whose stamps the panel can read: the
+// call went out at start and the result landed span later.
+func blockRowsDated(width int, name, args, result string, start time.Time, span time.Duration) [][]segment.Seg {
+	return newModel("main").blockRows(width, blockCall{
+		name: name, args: args, result: result, found: true,
+		start: start, end: start.Add(span),
+	})
+}
+
+// TestToolTitleNamesTheOutcome pins the meta: a settled call's title ends with
+// its duration and size and names no running state, a failed bash block reads
+// its exit status, and the failure paints the error ink on the gutter and the
+// name.
+func TestToolTitleNamesTheOutcome(t *testing.T) {
+	start := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	rows := blockRowsDated(40, "read", `{"path":"a.go"}`, "package sinview\n", start, 400*time.Millisecond)
+	title := plainRow(rows[0])
+	if !strings.Contains(title, "read") {
+		t.Fatalf("the title does not name the tool: %q", title)
+	}
+	meta := blockTitleMeta(t, rows[0])
+	if meta != "✓ 0.4s 16 B" {
+		t.Errorf("the settled meta reads %q, want a tick, the duration and the size", meta)
+	}
+	if strings.Contains(title, "running") {
+		t.Errorf("the settled title names a running state: %q", title)
+	}
+
+	// A failure reads the exit registry.bash appends, not a tick, and the
+	// error ink reaches the gutter and the name.
+	rows = blockRowsAt(40, "bash", `{"command":"false"}`, "sh: false: not found\nexit: 1\n")
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, "exit 1 ") {
+		t.Errorf("the failed meta reads %q, want the exit status", meta)
+	}
+	if rows[0][0].FG != th.States["error"].Colour || rows[0][1].FG != th.States["error"].Colour {
+		t.Errorf("the failed title paints %v and %v, want the error ink on the gutter and the name",
+			rows[0][0].FG, rows[0][1].FG)
+	}
+
+	// A zero exit is done: the tick stands and the ink is done's.
+	rows = blockRowsAt(40, "bash", `{"command":"true"}`, "exit: 0\n")
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, "✓ ") {
+		t.Errorf("the settled meta reads %q, want the tick", meta)
+	}
+	if rows[0][0].FG != th.States["done"].Colour {
+		t.Errorf("the settled gutter paints %v, want the done ink", rows[0][0].FG)
+	}
+}
+
+// TestToolTitleRunningKeepsTheWorkingInk pins the block still out: the meta is
+// the running line alone, on the working colour, and no duration or size rides
+// beside it.
+func TestToolTitleRunningKeepsTheWorkingInk(t *testing.T) {
+	m := newModel("main")
+	m.now = time.Date(2025, 1, 2, 3, 4, 47, 0, time.UTC)
+	rows := m.blockRows(40, blockCall{
+		name: "bash", args: `{"command":"sleep 90"}`,
+		start: time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC),
+	})
+	meta := blockTitleMeta(t, rows[0])
+	if meta != "running for 42s" {
+		t.Errorf("the running meta reads %q, want the running line", meta)
+	}
+	if rows[0][0].FG != th.States["working"].Colour || rows[0][1].FG != th.States["working"].Colour {
+		t.Errorf("the running title paints %v and %v, want the working ink", rows[0][0].FG, rows[0][1].FG)
+	}
+}
+
+// TestToolTitleElidesTheMeta pins the narrow pane: the outcome gives way before
+// the name does, so the name is the last thing to leave the row.
+func TestToolTitleElidesTheMeta(t *testing.T) {
+	start := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	// The body and the span make the meta wide: "exit 1 1.2s 92 B" wants 16
+	// cells, more than half of either width, so it has to give ground.
+	body := "out " + strings.Repeat("x", 88) + "\nexit: 1\n"
+	for _, width := range []int{20, 30} {
+		rows := blockRowsDated(width, "bash", `{"command":"ls"}`, body, start, 1200*time.Millisecond)
+		title := plainRow(rows[0])
+		if got := segment.SegCells(rows[0]); got != width {
+			t.Errorf("%d: the title is %d cells, want %d", width, got, width)
+		}
+		if !strings.HasPrefix(title, blockGutterGlyph()+"  bash") {
+			t.Errorf("%d: the title does not name the tool: %q", width, title)
+		}
+		meta := blockTitleMeta(t, rows[0])
+		if !strings.Contains(meta, th.Glyphs.ElideMark()) {
+			t.Errorf("%d: the meta %q is not elided, the name should have given way first", width, meta)
+		}
+		// Half the content width is the ceiling the brief gives the meta, and
+		// the tick's own mark is the smallest honest outcome.
+		if want := max(width/2, 1); cells.Cells(meta) > want {
+			t.Errorf("%d: the meta runs %q at %d cells, wider than its %d-cell ceiling", width, meta, cells.Cells(meta), want)
+		}
+	}
+
+	// A pane too narrow for a name and any meta drops the meta whole.
+	rows := blockRowsAt(10, "bash", "", "ok")
+	if got := segment.SegCells(rows[0]); got != 10 {
+		t.Errorf("the narrow title is %d cells, want 10", got)
+	}
+	if len(rows[0]) != 2 {
+		t.Errorf("the narrow title is %d segments, want the edge and the name alone", len(rows[0]))
+	}
+}
+
+// TestToolTitleOutcomeReachesTheFrame pins the meta through the real path: the
+// rows read from the log carry the result's stamp, so a settled block's title
+// ends with the tick and the size, and a call still out reads the running line.
+func TestToolTitleOutcomeReachesTheFrame(t *testing.T) {
+	start := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	log := fakeLog(t, "main",
+		sin.Record{Kind: "msg", TS: start.Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "assistant", ToolCalls: []sin.ToolCall{call("c1", "read", `{"path":"a.go"}`)}}},
+		sin.Record{Kind: "msg", TS: start.Add(400 * time.Millisecond).Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "tool", ToolCallID: "c1", Content: "package sinview\n"}},
+	)
+	m := modelFor(t, log, 60, 20)
+	m.now = start
+	view := m.view()
+	if !strings.Contains(view, "✓ 0.4s 16 B") {
+		t.Fatalf("the settled block does not name its duration and size:\n%s", view)
+	}
+	if strings.Contains(view, "running") {
+		t.Errorf("the settled block names a running state:\n%s", view)
+	}
+
+	// A call the log has not answered keeps the running line on the title.
+	pending := fakeLog(t, "main",
+		sin.Record{Kind: "msg", TS: start.Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "assistant", ToolCalls: []sin.ToolCall{call("c2", "bash", `{"command":"sleep 90"}`)}}},
+	)
+	m = modelFor(t, pending, 60, 20)
+	m.now = time.Date(2025, 1, 2, 3, 4, 47, 0, time.UTC)
+	if view := m.view(); !strings.Contains(view, "running for 42s") {
+		t.Errorf("the waiting block does not name its age:\n%s", view)
+	}
+}
+
+// TestToolBlockSteadyWhenSettled pins the cache key: the age rides it only while
+// a call is out, so a settled block's rows do not rebuild every second.
+func TestToolBlockSteadyWhenSettled(t *testing.T) {
+	start := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	log := fakeLog(t, "main",
+		sin.Record{Kind: "msg", TS: start.Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "assistant", ToolCalls: []sin.ToolCall{call("c1", "read", `{"path":"a.go"}`)}}},
+		sin.Record{Kind: "msg", TS: start.Add(400 * time.Millisecond).Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "tool", ToolCallID: "c1", Content: "package sinview\n"}},
+	)
+	m := modelFor(t, log, 60, 20)
+	m.now = start
+	m.transcript(60)
+	before := m.cacheKey
+	m.now = start.Add(5 * time.Second)
+	m.transcript(60)
+	if m.cacheKey != before {
+		t.Errorf("a settled block moved the cache key: %+v, want %+v", m.cacheKey, before)
+	}
+
+	// A call still out moves the key once a second, so its age still repaints.
+	open := fakeLog(t, "main",
+		sin.Record{Kind: "msg", TS: start.Format(time.RFC3339Nano),
+			Msg: &sin.Message{Role: "assistant", ToolCalls: []sin.ToolCall{call("c2", "bash", `{"command":"sleep 90"}`)}}},
+	)
+	m = modelFor(t, open, 60, 20)
+	m.now = start
+	m.transcript(60)
+	before = m.cacheKey
+	m.now = start.Add(3 * time.Second)
+	m.transcript(60)
+	if m.cacheKey == before {
+		t.Error("a waiting block kept its cache key: its age would never move")
 	}
 }
 

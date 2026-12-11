@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -652,10 +653,22 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 		return nil
 	}
 
+	// stamped reads a record's start as the panel measures it. A stamp the
+	// parser rejects is no stamp: the block says "running" and invents nothing.
+	stamped := func(r sin.Record) time.Time {
+		at, err := time.Parse(time.RFC3339Nano, r.TS)
+		if err != nil {
+			return time.Time{}
+		}
+		return at
+	}
+
 	// Tool results are their own records; the call is on the assistant message
 	// before them. Index them first so a call and its result draw as one
-	// block, in the order the loop ran them.
-	results := map[string]string{}
+	// block, in the order the loop ran them. Each result keeps the stamp the log
+	// wrote it with, because that instant is when the call landed, and the
+	// title's duration is the two stamps apart.
+	results := map[string]blockResult{}
 	called := map[string]bool{}
 	for _, r := range recs {
 		if r.Kind != "msg" || r.Msg == nil {
@@ -667,18 +680,8 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 				called[call.ID] = true
 			}
 		case "tool":
-			results[r.Msg.ToolCallID] = r.Msg.Content
+			results[r.Msg.ToolCallID] = blockResult{content: r.Msg.Content, at: stamped(r)}
 		}
-	}
-
-	// stamped reads a record's start as the panel measures it. A stamp the
-	// parser rejects is no stamp: the block says "running" and invents nothing.
-	stamped := func(r sin.Record) time.Time {
-		at, err := time.Parse(time.RFC3339Nano, r.TS)
-		if err != nil {
-			return time.Time{}
-		}
-		return at
 	}
 
 	for _, r := range recs {
@@ -744,12 +747,14 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 				}
 				for _, call := range r.Msg.ToolCalls {
 					space()
+					got := results[call.ID]
 					rows = append(rows, m.blockRows(width, blockCall{
 						name:   call.Function.Name,
 						args:   call.Function.Arguments,
-						result: results[call.ID],
+						result: got.content,
 						found:  hasResult(results, call.ID),
 						start:  stamped(r),
+						end:    got.at,
 					})...)
 					blank = false
 					space()
@@ -775,7 +780,7 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 
 // hasResult says whether the log holds a result for one call. An empty result
 // is a result: the tool ran and said nothing, which the block names.
-func hasResult(results map[string]string, id string) bool {
+func hasResult(results map[string]blockResult, id string) bool {
 	_, ok := results[id]
 	return ok
 }
@@ -1143,6 +1148,18 @@ type blockCall struct {
 	// Zero when the stamp is missing or rejected, and then the panel says
 	// "running" alone rather than inventing an age.
 	start time.Time
+	// end is when the result landed, read from the tool record's stamp. Zero
+	// when the log holds no result for the call, and then there is no duration
+	// to name.
+	end time.Time
+}
+
+// blockResult is one tool record as the panel reads it: what the tool printed,
+// and the instant the log wrote it, which is when the call landed. The pair
+// rides the map the transcript indexes, so a call and its result stay one read.
+type blockResult struct {
+	content string
+	at      time.Time
 }
 
 // blockRows draws one tool call as a panel: the tool's name on the first row,
@@ -1171,10 +1188,11 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 		return m.textRows("⊕ skill "+toolSummary(c.args), width, th.Palette.RailDim)
 	}
 	// The edge and the title carry the call's state; the title's run is one
-	// cell further in than the edge's.
-	edge := blockStateInk(c.found)
+	// cell further in than the edge's. The title also carries the outcome, so a
+	// settled call reads its duration and size without a row of its own.
+	edge := blockStateInk(c)
 	inner := max(width-blockOverhead, 1)
-	out := [][]segment.Seg{m.blockTitle(width, c.name, edge)}
+	out := [][]segment.Seg{m.blockTitle(width, c, edge)}
 	summary := blockInks{body: th.Palette.RailDim, edge: edge}
 	for _, line := range summaryBody(toolSummary(c.args), inner) {
 		out = append(out, m.blockDimLine(width, line, summary))
@@ -1208,14 +1226,93 @@ func blockBodyInk(name string) theme.RGB {
 	return th.Palette.RailText
 }
 
-// blockStateInk is the colour of the call's edge and its title: a call that has
-// its result is done, and a call still out is working. Failure is not read here:
-// it is the exit status's business, and this painter does not guess it.
-func blockStateInk(found bool) theme.RGB {
-	if found {
-		return th.States["done"].Colour
+// blockStateInk is the colour of the call's edge and its name: a call still out
+// is working, a call whose result carries a non-zero exit is an error, and every
+// other answered call is done. The exit status is the only evidence of failure
+// the log holds, so it is the only thing read here.
+func blockStateInk(c blockCall) theme.RGB {
+	switch {
+	case !c.found:
+		return th.States["working"].Colour
+	case c.failed():
+		return th.States["error"].Colour
 	}
-	return th.States["working"].Colour
+	return th.States["done"].Colour
+}
+
+// failed says the call's result carries a non-zero exit status.
+func (c blockCall) failed() bool {
+	code, ok := exitStatus(c.result)
+	return ok && code != 0
+}
+
+// span is how long the call took: the assistant message's stamp to the result's.
+// Zero when either stamp is missing, and then the title names no duration
+// rather than inventing one.
+func (c blockCall) span() time.Duration {
+	if !c.found || c.start.IsZero() || c.end.IsZero() {
+		return 0
+	}
+	if d := c.end.Sub(c.start); d > 0 {
+		return d
+	}
+	return 0
+}
+
+// blockMinSpan is the shortest duration the title names. A call that came back
+// under a tenth of a second has no whole tenth to report, and "0.0s" reads as a
+// stuck counter; the tick and the size say enough on their own.
+const blockMinSpan = 100 * time.Millisecond
+
+// blockDuration is how long a call ran, in the units runningLine already picks:
+// seconds under a minute, minutes under an hour, and hours with their minutes
+// above.
+func blockDuration(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	default:
+		return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+	}
+}
+
+// exitStatus reads the status registry.bash appends to a failed result. The line
+// is appended last, so only the last line is read: a command whose own output
+// happens to say "exit: 1" is not the call's status. A result the output cap cut
+// before the line reads as no status at all.
+func exitStatus(result string) (int, bool) {
+	text := strings.TrimRight(result, "\n")
+	last := text[strings.LastIndexByte(text, '\n')+1:]
+	rest, ok := strings.CutPrefix(last, "exit: ")
+	if !ok {
+		return 0, false
+	}
+	code, err := strconv.Atoi(strings.TrimSpace(rest))
+	if err != nil {
+		return 0, false
+	}
+	return code, true
+}
+
+// blockMeta is the call's outcome on its title row: the outcome, then the
+// duration, then the size. A settled call reads a tick, and a failed one reads
+// its exit status instead. A call still out has no outcome and no size, so its
+// meta is the running line alone.
+func (m *model) blockMeta(c blockCall) string {
+	if !c.found {
+		return runningLine(c.start, m.clock())
+	}
+	outcome := th.States["done"].Glyph
+	if code, ok := exitStatus(c.result); ok && code != 0 {
+		outcome = fmt.Sprintf("exit %d", code)
+	}
+	parts := []string{outcome}
+	if d := c.span(); d >= blockMinSpan {
+		parts = append(parts, blockDuration(d))
+	}
+	return strings.Join(append(parts, sizeBytes(len(c.result))), " ")
 }
 
 // ageKey is a waiting call's age in whole seconds, kept non-zero so it can never
@@ -1356,11 +1453,47 @@ func sizeBytes(n int) string {
 }
 
 // blockTitle is the panel's first row: the tool's name in the call's state ink,
-// riding the surface rather than sitting on a border above it.
-func (m *model) blockTitle(width int, name string, edge theme.RGB) []segment.Seg {
-	name = sanitize(name, max(width-blockOverhead, 1))
-	return m.blockRow(width, name, blockInks{body: edge, edge: edge})
+// riding the surface rather than sitting on a border above it, and the call's
+// outcome flush right in the dim ink. The row is built the way rowWithHint builds
+// a picker row: two runs and a stretch of the surface between them.
+//
+// The name is what identifies the row, so it is the last thing to give way. The
+// meta is elided from its tail at half the content width, and dropped whole when
+// the row has no room for a name and any meta at all. A name wider than the room
+// it keeps is cut at the edge, as it always was.
+func (m *model) blockTitle(width int, c blockCall, edge theme.RGB) []segment.Seg {
+	width = max(width, 0)
+	if width == 0 {
+		return nil
+	}
+	room := max(width-blockOverhead, 0)
+	name := sanitize(c.name, max(room, 1))
+	left := cells.Cells(name)
+
+	// A name that fills the room leaves the meta nowhere to go.
+	var meta string
+	if meta = m.blockMeta(c); left < room && meta != "" {
+		meta = segment.Elide(meta, max(room/2, 1), th.Glyphs.ElideMark())
+	}
+	meta = cells.Clip(meta, room-left-blockTitleGap)
+	if meta == "" {
+		return m.blockRow(width, cells.Clip(name, room), blockInks{body: edge, edge: edge})
+	}
+	// The name run opens with the pad and the meta run closes with the other
+	// one, and the gap takes exactly the cells the name leaves of the inner
+	// width, so the three runs total the content width.
+	gap := max(room-left-cells.Cells(meta), 0)
+	return []segment.Seg{
+		{Text: th.Glyphs.WorkspaceBar, FG: edge, BG: blockBG()},
+		{Text: strings.Repeat(" ", blockPad) + name + strings.Repeat(" ", gap),
+			FG: edge, BG: blockBG()},
+		{Text: meta + strings.Repeat(" ", blockPad), FG: th.Palette.RailDim, BG: blockBG()},
+	}
 }
+
+// blockTitleGap is the fewest cells of surface between a call's name and its
+// outcome, so the two never run together into one word.
+const blockTitleGap = 1
 
 // blockBG is the panel's surface: the rail ground lifted toward the palette's
 // green, so a call reads as its own surface against an answer. The amount is
