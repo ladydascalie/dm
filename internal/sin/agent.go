@@ -3,6 +3,7 @@ package sin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,11 +34,18 @@ type Agent struct {
 	notes   []string
 	limit   int
 	rounds  int
+	// floor is the routing floor this session was built with, kept for a
+	// session with no router to report and for a setter to move.
+	floor   int
 	git     Git
 	resumed bool
 	// q is what the key path adds to while the turn runs: steers read after a
 	// tool batch, follow-ups read when the model asks for no tools.
 	q queue
+	// route is the last pick this session recorded: the model and floor it was
+	// decided under, and the host. A turn that decides the same pick writes no
+	// second record, so the transcript carries one line per decision.
+	route routePick
 	// gates counts the gates this turn has asked. A gate is not a tool call, so
 	// it has no id of its own; the counter is what makes two gates in one turn
 	// distinct without pretending either is a tool call.
@@ -192,6 +200,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 	// cache. It answers for whichever model the client names, because a model
 	// switch keeps the session and its router. A keyless run has nothing to
 	// ask with, so it routes nothing rather than fetching into a refusal.
+	a.floor = cfg.RouteFloor
 	if cfg.Key != "" {
 		a.client.Router = &Router{Key: cfg.Key, Floor: cfg.RouteFloor}
 	}
@@ -248,6 +257,70 @@ func (a *Agent) SetModel(id string) { a.client.Model = id }
 // Key is the provider key, for the catalog request and nothing else.
 func (a *Agent) Key() string { return a.client.Key }
 
+// RouteFloor is the context floor this session routs on. A session with no
+// router reports the configured floor, so a view can show it either way.
+func (a *Agent) RouteFloor() int {
+	if r, ok := a.client.Router.(*Router); ok {
+		return r.Floor
+	}
+	return a.floor
+}
+
+// SetRouteFloor moves the session's context floor and drops the ranking cache
+// for every model, so the next call ranks against the new floor. A session with
+// no router has nothing to move and refuses: the floor is a routing knob, and
+// a keyless run routes nothing.
+func (a *Agent) SetRouteFloor(floor int) error {
+	r, ok := a.client.Router.(*Router)
+	if !ok {
+		return errors.New("this session has no router: it runs without a key")
+	}
+	r.SetFloor(floor)
+	a.floor = floor
+	return nil
+}
+
+// Route asks the router for the current host table, so a view or a pipe can
+// print it without waiting for a turn.
+func (a *Agent) Route(ctx context.Context) RouteTable {
+	r, ok := a.client.Router.(*Router)
+	if !ok {
+		return RouteTable{Model: a.client.Model, Floor: a.floor, Err: errors.New("this session has no router: it runs without a key")}
+	}
+	return r.Route(ctx, a.client.Model)
+}
+
+// routePick is one recorded decision: what the request was pinned to, under
+// which model and floor. It is the identity that decides whether a turn writes
+// a new record.
+type routePick struct {
+	model string
+	floor int
+	slug  string
+}
+
+// noteRoute decides the pick for this turn and records it when it changed. A
+// failed lookup writes nothing: a failure is not a decision, and the turn goes
+// on unpinned. It returns the failure for a caller that wants to say so; the
+// loop itself only records.
+func (a *Agent) noteRoute(ctx context.Context) RouteTable {
+	r, ok := a.client.Router.(*Router)
+	if !ok {
+		return RouteTable{}
+	}
+	table := r.Route(ctx, a.client.Model)
+	if table.Err != nil || !table.Pinned() {
+		return table
+	}
+	pick := routePick{model: table.Model, floor: table.Floor, slug: table.Rows[0].Slug}
+	if pick == a.route {
+		return table
+	}
+	a.route = pick
+	_ = a.log.route(table)
+	return table
+}
+
 // Close releases the tool surface's connections. A session that ends without
 // it leaves an MCP server process running.
 func (a *Agent) Close() { a.tools.closeMCP() }
@@ -294,6 +367,11 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		a.report(Turn{Kind: "user"})
 	}
 	a.hooks.Status(StateWorking, firstLine(input))
+
+	// The routing decision is recorded once per model and floor, before the
+	// first call, so the transcript carries the pick the turn was pinned to. A
+	// failed lookup records nothing and the turn goes on unpinned.
+	a.noteRoute(ctx)
 
 	// The gate counter is the turn's: a fresh turn asks its own gates from one,
 	// so an id reads as the turn's second boundary rather than as the lane's

@@ -6,7 +6,7 @@ var observeCommands = []cliCommand{
 	// Observe: read a pane or the tree without touching it.
 	{
 		name:    "sin",
-		args:    "[--once] [--resume] [--rounds N] [-p text] [--prompt|--stats|--config|--tools|--skills|--mcp] [--mcp-call <server> <tool> <json>]",
+		args:    "[--once] [--resume] [--rounds N] [-p text] [--prompt|--stats|--config|--tools|--skills|--mcp|--routes] [--mcp-call <server> <tool> <json>]",
 		summary: "open a live conversation over a fresh sin session log, or answer one headless switch",
 		flags: []cliFlag{
 			{"s", "name", "session name; without it the run starts a fresh log"},
@@ -20,6 +20,7 @@ var observeCommands = []cliCommand{
 			{"tools", "", "list every registered tool, its exposure and its origin"},
 			{"skills", "", "list every discovered skill as advertised or hidden"},
 			{"mcp", "", "list sin's MCP servers and their exposure, secrets redacted"},
+			{"routes", "", "print the host table for the current model: the pick, its prices, context, tok/s and latency"},
 			{"mcp-call", "", "connect one server, call one tool and print its text; no model and no key"},
 		},
 		example: `dm sin -p 'what changed today?'`,

@@ -448,6 +448,11 @@ func parseRouteFloor(raw string) (int, bool) {
 	return int(tokens), true
 }
 
+// ParseRouteFloor is parseRouteFloor for a caller outside the package: the
+// session's /route-floor parses a typed value with the same grammar the file
+// and the environment use, so the three doors cannot drift apart.
+func ParseRouteFloor(raw string) (int, bool) { return parseRouteFloor(raw) }
+
 // RouteFloorLabel is the context floor as the guard spells it: 500k, 1m,
 // or off when nothing is floored.
 func RouteFloorLabel(floor int) string {

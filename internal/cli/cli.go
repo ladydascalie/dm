@@ -76,6 +76,7 @@ type cmdFlags struct {
 	toolsPrint   bool
 	skillsPrint  bool
 	mcpPrint     bool
+	routesPrint  bool
 	mcpCall      bool
 	print        bool
 	uninstall    bool
@@ -479,6 +480,8 @@ func (c *cmdFlags) registerSin(name, desc string) bool {
 		c.fs.BoolVar(&c.mcpPrint, "mcp", false, desc)
 	case "mcp-call":
 		c.fs.BoolVar(&c.mcpCall, "mcp-call", false, desc)
+	case "routes":
+		c.fs.BoolVar(&c.routesPrint, "routes", false, desc)
 	default:
 		return false
 	}

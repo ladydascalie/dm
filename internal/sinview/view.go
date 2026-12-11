@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -41,6 +42,15 @@ type promptter interface {
 // operator's door only: nothing calls it but the /fold command.
 type folder interface {
 	Fold(ctx context.Context) error
+}
+
+// router is a loop that can say where its calls are pinned and move the floor
+// under them. A loop with no key has no router, so /route and /route-floor say
+// so rather than pretending.
+type router interface {
+	Route(ctx context.Context) sin.RouteTable
+	SetRouteFloor(floor int) error
+	RouteFloor() int
 }
 
 // closer is a loop that owns resources: the agent's MCP connections. The view
@@ -765,6 +775,8 @@ func (m *model) apply(msg any) {
 		m.applyNotice(v)
 	case clipboardRead:
 		m.applyClipboard(v)
+	case routeTable:
+		m.applyRoute(v)
 	}
 }
 
@@ -948,6 +960,8 @@ var commandTable = []commandEntry{
 	{Name: "/timeline", Hint: "show the session's timetable"},
 	{Name: "/keybindings", Hint: "show the keys the frame answers"},
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
+	{Name: "/route", Hint: "show the hosts this model could route to"},
+	{Name: "/route-floor", Hint: "set the context floor: 500k, 1m, 250000 or off", Arg: true},
 }
 
 // commandAliases are the names that dispatch a table entry without listing it.
@@ -1008,8 +1022,81 @@ func (m *model) command(text string) []tui.Cmd {
 		m.showKeybindings()
 	case "/fold":
 		return m.fold()
+	case "/route":
+		return m.showRoute()
+	case "/route-floor":
+		m.setRouteFloor(arg)
 	}
 	return nil
+}
+
+// showRoute puts the host table over the transcript: every host, the pick
+// first, marked when it clears the floors, with context, in, cache, out,
+// blended, tok/s and latency. The fetch runs on its own goroutine, so a slow
+// endpoint list never freezes the frame; the answer opens the panel, and a
+// failure opens the same panel with its one notice line instead of an empty
+// table.
+func (m *model) showRoute() []tui.Cmd {
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return nil
+	}
+	r, ok := m.agent.(router)
+	if !ok {
+		m.notice, m.noticeErr = "this session has no router: it runs without a key", true
+		return nil
+	}
+	m.notice, m.noticeErr = "route: reading the host list", false
+	return []tui.Cmd{{Read: func() any {
+		return routeTable{model: m.modelID, table: r.Route(context.Background())}
+	}}}
+}
+
+// applyRoute opens the panel the fetch answered with. A failure is one notice
+// line inside the header, so the panel still opens and the operator reads what
+// went wrong rather than an empty table.
+func (m *model) applyRoute(t routeTable) {
+	var b strings.Builder
+	t.table.Render(&b)
+	lines := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
+	header := "route  pgup/pgdown scroll  any key closes"
+	if t.table.Err != nil {
+		header = "route  a failed lookup  any key closes"
+	}
+	m.openPanel(append([]string{header}, lines...))
+	m.notice, m.noticeErr = "", false
+}
+
+// setRouteFloor moves the session's floor and drops the ranking cache, so the
+// next call ranks against the new floor. A bad value is refused in the notice
+// line with the accepted spellings, the same grammar the config file parses.
+func (m *model) setRouteFloor(arg string) {
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return
+	}
+	r, ok := m.agent.(router)
+	if !ok {
+		m.notice, m.noticeErr = "this session has no router: it runs without a key", true
+		return
+	}
+	floor, ok := sin.ParseRouteFloor(arg)
+	if !ok {
+		m.notice, m.noticeErr = "route floor wants 500k, 1m, 250000 or off, got "+strconv.Quote(arg), true
+		return
+	}
+	if err := r.SetRouteFloor(floor); err != nil {
+		m.notice, m.noticeErr = "route floor: "+err.Error(), true
+		return
+	}
+	m.notice, m.noticeErr = "route floor "+sin.RouteFloorLabel(floor)+", cache cleared", false
+}
+
+// routeTable is what the fetch hands back to the loop: the model it was read
+// for and the table itself.
+type routeTable struct {
+	model string
+	table sin.RouteTable
 }
 
 // fold rewrites the conversation into a summary at the operator's word. It is

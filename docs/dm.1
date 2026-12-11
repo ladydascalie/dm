@@ -209,7 +209,7 @@ focus the previous window
 .br
 \fB--s name\fP session name
 .TP
-\fBdm sin [--once] [--resume] [--rounds N] [-p text] [--prompt|--stats|--config|--tools|--skills|--mcp] [--mcp-call <server> <tool> <json>]\fP
+\fBdm sin [--once] [--resume] [--rounds N] [-p text] [--prompt|--stats|--config|--tools|--skills|--mcp|--routes] [--mcp-call <server> <tool> <json>]\fP
 open a live conversation over a fresh sin session log, or answer one headless switch
 .br
 \fB--s name\fP session name; without it the run starts a fresh log
@@ -233,6 +233,8 @@ open a live conversation over a fresh sin session log, or answer one headless sw
 \fB--skills\fP list every discovered skill as advertised or hidden
 .br
 \fB--mcp\fP list sin's MCP servers and their exposure, secrets redacted
+.br
+\fB--routes\fP print the host table for the current model: the pick, its prices, context, tok/s and latency
 .br
 \fB--mcp-call\fP connect one server, call one tool and print its text; no model and no key
 .br

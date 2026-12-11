@@ -494,6 +494,21 @@ func gateLine(r sin.Record) string {
 	return line
 }
 
+// routeLine renders one route record as the transcript's dim line. The record
+// keeps the whole table in its body, so the line is built from the pick the
+// record names rather than from the live router, and a replay draws what the
+// turn was actually pinned to.
+func routeLine(r sin.Record) string {
+	var t sin.RouteTable
+	if r.Body == "" || json.Unmarshal([]byte(r.Body), &t) != nil {
+		return "route: " + r.Note
+	}
+	if line := t.Line(); line != "" {
+		return line
+	}
+	return "route: " + r.Note
+}
+
 // gateBlock reads how much more a Continue bought from the question the record
 // kept: "Continue for 24 more" at the round boundary, and the same shape in
 // tokens at the cap. A question this gate no longer asks gives no size, and the
@@ -590,6 +605,10 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 			// The boundary is one dim line, so a replay shows why the turn ran
 			// on or stopped.
 			line(gateLine(r), th.Palette.RailDim)
+		case "route":
+			// A routing decision is one dim line, written when the pick changes
+			// and not once a turn: the header stays identity only.
+			line(routeLine(r), th.Palette.RailDim)
 		case "think":
 			if !m.showThink {
 				continue

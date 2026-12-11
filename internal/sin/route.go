@@ -69,23 +69,23 @@ const routeOpenRouterURL = "https://openrouter.ai"
 // eligible.
 type RouteHost struct {
 	// Slug is the provider the request is pinned by.
-	Slug string
+	Slug string `json:"slug"`
 	// Name is the host as an operator reads it.
-	Name          string
-	ContextLength int
+	Name          string `json:"name"`
+	ContextLength int    `json:"context"`
 	// Prompt, CacheRead and Completion are dollars per token.
-	Prompt     float64
-	CacheRead  float64
-	Completion float64
+	Prompt     float64 `json:"prompt"`
+	CacheRead  float64 `json:"cache_read"`
+	Completion float64 `json:"completion"`
 	// Blended is dollars per token at the account's measured mix.
-	Blended      float64
-	Quantization string
+	Blended      float64 `json:"blended"`
+	Quantization string  `json:"quantization,omitempty"`
 	// Uptime is a percentage, nil when unmeasured.
-	Uptime *float64
+	Uptime *float64 `json:"uptime,omitempty"`
 	// Throughput is p50 tok/s, nil when unmeasured.
-	Throughput *float64
+	Throughput *float64 `json:"throughput,omitempty"`
 	// Latency is p50 milliseconds, nil when unmeasured.
-	Latency *float64
+	Latency *float64 `json:"latency,omitempty"`
 }
 
 // Router ranks the hosts of one model. It caches one endpoint list per model,
@@ -245,13 +245,210 @@ func (r *Router) Order(ctx context.Context, model string) (slugs []string, rows 
 	if err != nil {
 		return nil, nil, err
 	}
+	// One floor for the whole stage walk, so a floor that moves mid-loop cannot
+	// rank the first stage under one floor and the second under another.
+	floor := r.floorValue()
 	for _, minTPS := range routeStages {
-		ranked := Rank(rows, r.Floor, minTPS, routeMaxHosts)
+		ranked := Rank(rows, floor, minTPS, routeMaxHosts)
 		if len(ranked) > 0 {
 			return slugsOf(ranked), rows, nil
 		}
 	}
 	return nil, rows, nil
+}
+
+// SetFloor moves the context floor and drops every cached endpoint list, so the
+// next lookup ranks against the new floor rather than a stale one. The rows are
+// the API's own reading, so a floor move says nothing about their age: only the
+// ranking changes.
+func (r *Router) SetFloor(floor int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Floor = floor
+	// The entries go, not the maps: a fetch already in flight writes its result
+	// back under this lock when it lands, and a nil map would panic on that
+	// write. The rows themselves are floor-independent, so one that lands late
+	// is still a true reading; it just gets ranked again.
+	clear(r.cache)
+}
+
+// floorValue is the floor as it stands now, read under the lock a setter takes.
+// Construction may set Floor directly; only a running session may move it, and
+// that move is what this lock covers.
+func (r *Router) floorValue() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.Floor
+}
+
+// Eligible says whether one row clears the floor and the first throughput stage
+// at the router's floor. A host that clears none of the stages is not eligible,
+// and the table marks it plainly. It reads the row the table shows, so the mark
+// and the pinned order cannot disagree.
+func Eligible(row RouteHost, floor int) bool {
+	return eligible(row, floor, RouteMinThroughput)
+}
+
+// RouteTable is the host table one model reads as: what the lookup returned and
+// why the router picked what it did. A failed lookup carries the error and no
+// rows, so a caller prints the failure rather than an empty table dressed as a
+// result.
+type RouteTable struct {
+	Model string
+	Floor int
+	// Order is the slugs the request is pinned to, in order. Empty means the
+	// request goes out unpinned, which the table says.
+	Order []string
+	// Rows is every host the endpoint list carried, best first: the pinned
+	// hosts, then the ones a floor or a throughput stage kept out.
+	Rows []RouteHost
+	Err  error
+}
+
+// Pinned reports whether the request carries an order.
+func (t RouteTable) Pinned() bool { return len(t.Order) > 0 }
+
+// Hits reports whether the lookup found any host at all.
+func (t RouteTable) Hits() int { return len(t.Rows) }
+
+// Route reads one model's host table for the operator: every endpoint, ranked,
+// the pinned order first. A failed lookup returns the error and no rows.
+func (r *Router) Route(ctx context.Context, model string) RouteTable {
+	table := RouteTable{Model: model, Floor: r.floorValue()}
+	slugs, rows, err := r.Order(ctx, model)
+	if err != nil {
+		table.Err = err
+		return table
+	}
+	table.Order = slugs
+	table.Rows = rankedRows(slugs, rows)
+	return table
+}
+
+// rankedRows puts the pinned hosts first, in the order the request names them,
+// then every other host the lookup found, cheapest first, so a table that
+// scrolls shows the pick before the field. One row per slug: an endpoint list
+// can carry two entries for one provider, and the table has one row to give.
+func rankedRows(order []string, rows []RouteHost) []RouteHost {
+	cheapest := make(map[string]RouteHost, len(rows))
+	for _, row := range rows {
+		if have, ok := cheapest[row.Slug]; !ok || row.Blended < have.Blended {
+			cheapest[row.Slug] = row
+		}
+	}
+	seen := make(map[string]bool, len(rows))
+	out := make([]RouteHost, 0, len(cheapest))
+	for _, slug := range order {
+		row, ok := cheapest[slug]
+		if !ok || seen[slug] {
+			continue
+		}
+		seen[slug] = true
+		out = append(out, row)
+	}
+	rest := make([]RouteHost, 0, len(cheapest))
+	for slug, row := range cheapest {
+		if !seen[slug] {
+			rest = append(rest, row)
+		}
+	}
+	sort.Slice(rest, func(i, j int) bool {
+		a, b := rest[i], rest[j]
+		return cmp.Or(
+			cmp.Compare(a.Blended, b.Blended),
+			cmp.Compare(a.Name, b.Name),
+		) < 0
+	})
+	return append(out, rest...)
+}
+
+// Render writes the table one row per host: the pick's name, the floors it had
+// to clear, and the numbers an operator compares. A failed lookup writes its
+// one line and no table, because an empty table would read as a model with no
+// hosts. The caller decides how wide the name column is; a long name is cut
+// rather than wrapped, so one host is one row.
+func (t RouteTable) Render(w io.Writer) {
+	if t.Err != nil {
+		fmt.Fprintf(w, "route %s: %v\n", t.Model, t.Err)
+		return
+	}
+	pick := "-"
+	if t.Pinned() {
+		pick = t.Rows[0].Name
+	}
+	fmt.Fprintf(w, "route %s  floor %s  pinned %s\n", t.Model, RouteFloorLabel(t.Floor), pick)
+	if len(t.Rows) == 0 {
+		fmt.Fprintln(w, "  no hosts: the endpoint list named none")
+		return
+	}
+	name := 0
+	for _, row := range t.Rows {
+		name = max(name, len(row.Name))
+	}
+	name = min(name, routeTableNameWidth)
+	fmt.Fprintf(w, "  %s %s %8s %8s %8s %9s %8s %6s %6s\n",
+		pad(" ", 1), pad("host", name), "ctx", "in", "cache", "out", "blended", "tok/s", "lat")
+	for _, row := range t.Rows {
+		mark := " "
+		if Eligible(row, t.Floor) {
+			mark = "*"
+		}
+		fmt.Fprintf(w, "  %s %s %8s %8s %8s %9s %8s %6s %6s\n",
+			mark,
+			pad(clipName(row.Name, name), name),
+			ContextSize(row.ContextLength),
+			PricePerMillion(row.Prompt),
+			PricePerMillion(row.CacheRead),
+			PricePerMillion(row.Completion),
+			PricePerMillion(row.Blended),
+			Throughput(row.Throughput),
+			Latency(row.Latency),
+		)
+	}
+	fmt.Fprintf(w, "  %s clears the %s floor and %d tok/s\n", "*", RouteFloorLabel(t.Floor), int(RouteMinThroughput))
+}
+
+// routeTableNameWidth caps the host column so a long provider name does not push
+// the numbers off a pane.
+const routeTableNameWidth = 22
+
+// pad right-pads s to n cells with spaces. It is a width, not a rune count: the
+// clamp upstream keeps it to bytes an ASCII name uses.
+func pad(s string, n int) string {
+	if len(s) >= n {
+		return s
+	}
+	return s + strings.Repeat(" ", n-len(s))
+}
+
+// clipName cuts a long host name, so one host stays one row.
+func clipName(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	if n <= 1 {
+		return s[:n]
+	}
+	return s[:n-1] + "…"
+}
+
+// RouteLine is one routing decision as the transcript's dim line: the pick and
+// the numbers that made it, in the guard's own spelling. It returns "" when the
+// pick names no host, so a failure prints nothing rather than a half line.
+func (t RouteTable) Line() string {
+	if t.Err != nil || !t.Pinned() {
+		return ""
+	}
+	pick := t.Rows[0]
+	return fmt.Sprintf("route: %s, %s/M in, %s/M cache, %s/M out, %s/M blended, %s ctx, %s tok/s",
+		pick.Name,
+		PricePerMillion(pick.Prompt),
+		PricePerMillion(pick.CacheRead),
+		PricePerMillion(pick.Completion),
+		PricePerMillion(pick.Blended),
+		ContextSize(pick.ContextLength),
+		Throughput(pick.Throughput),
+	)
 }
 
 // Rank is the ranking as arithmetic, and nothing else. One row per slug, the
