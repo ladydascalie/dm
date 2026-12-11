@@ -1250,7 +1250,9 @@ func (m *model) blockFoot(width int, edge theme.RGB) []segment.Seg {
 // load was meant to serve. The title clips the name rather than wrapping it, so
 // the one-row promise holds at every width the block paints at.
 func (m *model) skillRows(width int, c blockCall) [][]segment.Seg {
-	name := "skill"
+	// The mark rides the name, so it takes the state ink the name takes and
+	// clips with it: the painted title reads "⊕ skill <name>".
+	name := skillMark + " skill"
 	if short := toolSummary(c.args); short != "" {
 		name += " " + short
 	}
@@ -1265,6 +1267,10 @@ func (m *model) skillRows(width int, c blockCall) [][]segment.Seg {
 	out = append(out, m.blockFoot(width, blockStateInk(c)))
 	return out
 }
+
+// skillMark is the mark a skill load paints before its name, the same mark the
+// transcript's tool-load line carries.
+const skillMark = "⊕"
 
 // blockInkRank is the two inks a tool's block paints its content in, ranked by
 // what the output is for. One table, read once per block, so the summary and the

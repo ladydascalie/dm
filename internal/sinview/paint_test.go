@@ -484,16 +484,18 @@ func TestSkillReadIsOneLine(t *testing.T) {
 		}
 		text := strings.TrimRight(plainRow(rows[0]), " ")
 		// The title clips the name rather than wrapping it, so a narrow
-		// pane holds the tool's name and as much of the skill's as fits.
-		if !strings.HasPrefix(strings.TrimPrefix(text, blockGutterGlyph()+"  "), "skill") {
-			t.Errorf("%d: the line does not name the tool: %q", width, text)
+		// pane holds the mark, the tool's name, and as much of the skill's
+		// as fits. The mark survives at the narrowest width that paints any
+		// name at all.
+		if !strings.HasPrefix(strings.TrimPrefix(text, blockGutterGlyph()+"  "), skillMark+" skill") {
+			t.Errorf("%d: the line does not carry the mark and the tool's name: %q", width, text)
 		}
 		if strings.Contains(text, "step") {
 			t.Errorf("%d: the body reached the turn: %q", width, text)
 		}
 	}
-	// The name reads whole where the row holds it.
-	if rows := blockRowsAt(40, "skill", `{"name":"dungeon"}`, body); !strings.Contains(plainRow(rows[0]), "skill dungeon") {
+	// The name reads whole where the row holds it, mark included.
+	if rows := blockRowsAt(40, "skill", `{"name":"dungeon"}`, body); !strings.Contains(plainRow(rows[0]), skillMark+" skill dungeon") {
 		t.Errorf("the line does not name the skill: %q", plainRow(rows[0]))
 	}
 	// The size meta sits flush right through the meta every block uses.
@@ -504,6 +506,33 @@ func TestSkillReadIsOneLine(t *testing.T) {
 	// An unnamed skill still names the tool and keeps the shape.
 	if rows := blockRowsAt(40, "skill", "{}", body); len(rows) != 2 || !strings.Contains(plainRow(rows[0]), "skill") {
 		t.Errorf("an unnamed skill is %q", plainRow(rows[0]))
+	}
+}
+
+// TestSkillMarkSurvivesTheNarrowPane pins the mark's cells: the mark rides the
+// name, so it is painted wherever any name is painted at all, from six columns
+// up. Below that the row has no room for a name, and the mark gives way with
+// it. Every row stays exactly the content width.
+func TestSkillMarkSurvivesTheNarrowPane(t *testing.T) {
+	for width := 4; width <= 20; width++ {
+		rows := blockRowsAt(width, "skill", `{"name":"dungeon"}`, "instructions")
+		if len(rows) != 2 {
+			t.Fatalf("%d: a skill read is %d rows, want the title and the foot", width, len(rows))
+		}
+		for y, row := range rows {
+			if got := segment.SegCells(row); got != width {
+				t.Errorf("%d row %d: %d cells, want %d", width, y, got, width)
+			}
+		}
+		text := strings.TrimRight(plainRow(rows[0]), " ")
+		// Six columns is the first width that paints one cell of name.
+		hasName := width-blockOverhead >= cells.Cells(skillMark)
+		if hasName && !strings.Contains(text, skillMark) {
+			t.Errorf("%d: the title %q paints a name without the mark", width, text)
+		}
+		if !hasName && strings.Contains(text, skillMark) {
+			t.Errorf("%d: the title %q paints a name the row cannot hold", width, text)
+		}
 	}
 }
 
@@ -730,15 +759,15 @@ func TestSkillLoadPaintsAFailure(t *testing.T) {
 		t.Fatalf("a failed load is %d rows, want the title and the foot", len(rows))
 	}
 	for y, row := range rows {
-		// The error ink reaches the gutter and the name: the title's first
-		// two runs are the gutter and the name.
+		// The error ink reaches the gutter, the mark and the name: the
+		// title's first two runs are the gutter and the mark-plus-name.
 		if row[0].FG != err || row[1].FG != err {
 			t.Errorf("a failed load row %d paints %v and %v, want the error ink", y, row[0].FG, row[1].FG)
 		}
 	}
 	text := plainRow(rows[0])
-	if !strings.Contains(text, "skill nope") {
-		t.Errorf("the failed line does not name the load: %q", text)
+	if !strings.Contains(text, skillMark+" skill nope") {
+		t.Errorf("the failed line does not name the load with its mark: %q", text)
 	}
 	if got := segment.SegCells(rows[0]); got != 40 {
 		t.Errorf("the failed line is %d cells, want 40", got)
