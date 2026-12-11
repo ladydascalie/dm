@@ -1190,11 +1190,7 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 		return nil
 	}
 	if c.name == "skill" {
-		ink := th.Palette.RailDim
-		if c.found && c.failed() {
-			ink = th.States["error"].Colour
-		}
-		return m.textRows("⊕ skill "+toolSummary(c.args), width, ink)
+		return m.skillRows(width, c)
 	}
 	// The edge and the title carry the call's state; the title's run is one
 	// cell further in than the edge's. The title also carries the outcome, so a
@@ -1203,7 +1199,8 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	inner := max(width-blockOverhead, 1)
 	out := [][]segment.Seg{m.blockTitle(width, c, edge)}
 	summaryText := toolSummary(c.args)
-	summary := blockInks{body: th.Palette.RailDim, edge: edge}
+	rank := blockRank(c.name)
+	summary := blockInks{body: rank.summary, edge: edge}
 	for _, line := range summaryBody(summaryText, inner, m.toolSummaryRows(summaryText)) {
 		out = append(out, m.blockDimLine(width, line, summary))
 	}
@@ -1214,26 +1211,127 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	case strings.TrimSpace(c.result) == "":
 		body = []string{"(no output)"}
 	default:
-		body = toolBody(c.result, inner, m.toolLines())
+		body = toolBody(bodyText(c.name, c.result), inner, m.toolLines())
 	}
-	ink := blockInks{body: blockBodyInk(c.name), edge: edge}
+	ink := blockInks{body: rank.body, edge: edge}
 	for _, line := range body {
 		out = append(out, m.blockLine(width, line, ink))
 	}
+	// The foot closes the panel: the tint across the width, the gutter on it
+	// in the call's state ink, and nothing else. Two stacked calls then read
+	// as two panels with the ground row between them, not as one panel with a
+	// hole.
+	out = append(out, m.blockFoot(width, edge))
 	return out
 }
 
-// blockBodyInk is the ink a tool's body rows paint, ranked by what the output is
-// for. A tool whose output is the answer paints in the body's ink. A tool whose
-// output the operator usually already knows, and whose command is what they came
-// for, paints dim. An unknown name keeps the body's ink, so a tool this table
-// has not met is never dimmed by default.
-func blockBodyInk(name string) theme.RGB {
+// statusTools decides both where a status is painted and whether it is read:
+// these are the tools whose result carries a harness-written exit status line.
+// bash appends one on every run, clean and failed. run and code append one when
+// the command returned non-zero. Every other tool returns its content and no
+// status: a line like that in their result is the content itself, the body
+// paints it, and no state or meta is read from it.
+var statusTools = map[string]bool{"bash": true, "run": true, "code": true}
+
+// statusOf is the one predicate for whether a result carries a harness status,
+// and what that status is: ok says the tool is one that writes a status line
+// and the result ends with one, read through exitStatus. A tool outside
+// statusTools answers false whatever its content says, so its own last line can
+// never be read as a status. The lowercase is read here once, so no caller
+// lowercases again.
+func statusOf(name, result string) (code int, ok bool) {
+	if !statusTools[strings.ToLower(name)] {
+		return 0, false
+	}
+	return exitStatus(result)
+}
+
+// bodyText is a result as the body paints it: the harness's exit status line is
+// taken off the tools that write one, so the status costs no row and skews no
+// count, and the content of every other tool passes whole. The line is read
+// with exitStatus, so the two can never disagree about the shape: a trailing
+// line beginning "exit: " whose remainder is an integer is the status, and
+// anything else is the command's own output and stays. The exec-failure branch
+// appends its error line before the status, so the error line is what the
+// operator is left to read. blockMeta is the only place the status appears.
+func bodyText(name, result string) string {
+	if _, ok := statusOf(name, result); !ok {
+		return result
+	}
+	text := strings.TrimRight(result, "\n")
+	if i := strings.LastIndexByte(text, '\n'); i >= 0 {
+		return text[:i]
+	}
+	return ""
+}
+
+// blockFoot is the panel's last row: the tint across the content width, the
+// gutter on it in the call's state ink, and nothing else. The block is frameless
+// by design, so the foot is a row of the panel and not a frame: the panel
+// visibly ends, and the ground row after it reads as the gap between two tinted
+// panels.
+func (m *model) blockFoot(width int, edge theme.RGB) []segment.Seg {
+	width = max(width, 0)
+	if width == 0 {
+		return nil
+	}
+	bg := blockBG()
+	return []segment.Seg{
+		{Text: th.Glyphs.WorkspaceBar, FG: edge, BG: bg},
+		{Text: strings.Repeat(" ", width-blockGutter), FG: edge, BG: bg},
+	}
+}
+
+// skillRows is a skill load as a block of one row: the block title, then the
+// foot. The gutter and the name carry the call's state ink on the block tint,
+// the name run reads "⊕ skill <name>", and the outcome sits flush right through
+// the same blockMeta every other block uses. The summary and the body stay off:
+// a skill's result is instructions, and a panel of them would bury the turn the
+// load was meant to serve. The title clips the name rather than wrapping it, so
+// the one-row promise holds at every width the block paints at.
+func (m *model) skillRows(width int, c blockCall) [][]segment.Seg {
+	// The mark rides the name, so it takes the state ink the name takes and
+	// clips with it: the painted title reads "⊕ skill <name>".
+	name := skillMark + " skill"
+	if short := toolSummary(c.args); short != "" {
+		name += " " + short
+	}
+	out := [][]segment.Seg{m.blockTitle(width, blockCall{
+		name:   name,
+		args:   c.args,
+		result: c.result,
+		found:  c.found,
+		start:  c.start,
+		end:    c.end,
+	}, blockStateInk(c))}
+	out = append(out, m.blockFoot(width, blockStateInk(c)))
+	return out
+}
+
+// skillMark is the mark a skill load paints before its name, the same mark the
+// transcript's tool-load line carries.
+const skillMark = "⊕"
+
+// blockInkRank is the two inks a tool's block paints its content in, ranked by
+// what the output is for. One table, read once per block, so the summary and the
+// body can never drift apart.
+type blockInkRank struct {
+	summary theme.RGB
+	body    theme.RGB
+}
+
+// blockRank reads the ranking for one tool's name. For bash, write and edit the
+// command is the artefact and the dump is context, so the summary paints
+// RailHeader, brighter than the body's RailDim. For read, code, ask and any mcp
+// call the output is the answer, so the summary paints RailDim and the body
+// RailText. An unknown name keeps the answer ranking, because a new tool's
+// output is more likely the answer than noise.
+func blockRank(name string) blockInkRank {
 	switch strings.ToLower(name) {
 	case "bash", "write", "edit":
-		return th.Palette.RailDim
+		return blockInkRank{summary: th.Palette.RailHeader, body: th.Palette.RailDim}
 	}
-	return th.Palette.RailText
+	return blockInkRank{summary: th.Palette.RailDim, body: th.Palette.RailText}
 }
 
 // blockStateInk is the colour of the call's edge and its name: a call still out
@@ -1251,20 +1349,20 @@ func blockStateInk(c blockCall) theme.RGB {
 }
 
 // failed says the call went wrong. Two shapes say so, and the shape of the
-// result decides which rule reads it: a result that carries an exit line is the
-// command's own business, and a non-zero status is the failure. A result with no
-// exit line whose first line starts with "error: " is the tool refusing, the
-// prefix every tool in internal/sin returns for its own failures. A command's
-// output can also hold an "error:" line, so the prefix is read only where a
-// refusal would be: the first line, of a result no exit line rules the
-// command's own.
+// result decides which rule reads it. A result that carries an exit line is a
+// command's own business: bash appends its status on every run, clean and
+// failed, so its result always ends with the fact, and a non-zero status is the
+// failure. Every other tool reports its own refusal as one line beginning
+// "error: ", so that is the fallback: one line, no exit line, the prefix. A
+// result with more lines and no exit line is not a refusal: a command's output
+// can begin with those bytes, and a tool that always reports a status never
+// produces the shape.
 func (c blockCall) failed() bool {
-	code, hasStatus := exitStatus(c.result)
+	code, hasStatus := statusOf(c.name, c.result)
 	if hasStatus {
 		return code != 0
 	}
-	first, _, _ := strings.Cut(c.result, "\n")
-	return strings.HasPrefix(first, "error: ")
+	return strings.HasPrefix(c.result, "error: ") && !strings.Contains(c.result, "\n")
 }
 
 // span is how long the call took: the assistant message's stamp to the result's.
@@ -1327,7 +1425,7 @@ func (m *model) blockMeta(c blockCall) string {
 	}
 	outcome := th.States["done"].Glyph
 	if c.failed() {
-		if code, ok := exitStatus(c.result); ok {
+		if code, ok := statusOf(c.name, c.result); ok {
 			outcome = fmt.Sprintf("exit %d", code)
 		} else {
 			outcome = "error"
@@ -1435,13 +1533,25 @@ func toolBody(result string, width, maxLines int) []string {
 // names the rows it left out, so a long command says how much of it is off
 // screen. The caller picks the cap: a script earns more rows than a one line
 // command, so a here-doc is shown as the lines the operator wrote.
+//
+// A script's lines are expanded and wrapped at column 0, not at the block's
+// inset: a tab in a Makefile recipe means the next tab stop from the start of
+// its own line, and measuring it from the inset would flatten the recipe the
+// operator needs to copy back. The expanded line lands at blockInset as one
+// unit, so its relative indentation survives. A single line summary keeps the
+// inset column, because a tab there is alignment against the terminal and not a
+// script's structure.
 func summaryBody(summary string, width, maxLines int) []string {
 	if strings.TrimSpace(summary) == "" {
 		return nil
 	}
 	var out []string
-	for _, line := range strings.Split(summary, "\n") {
-		out = append(out, wrapLineAt(line, max(1, width), blockInset)...)
+	for i, line := range strings.Split(summary, "\n") {
+		if i == 0 {
+			out = append(out, wrapLineAt(line, max(1, width), blockInset)...)
+			continue
+		}
+		out = append(out, wrapLineAt(line, max(1, width), 0)...)
 	}
 	if len(out) > maxLines {
 		more := len(out) - maxLines

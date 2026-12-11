@@ -542,19 +542,26 @@ func (r *registry) bash(ctx context.Context, raw json.RawMessage) string {
 	}
 
 	out, code, err := r.sh.Exec(ctx, a.Command)
+	// The status line is appended on every path, clean and failed alike, so a
+	// result from this tool always ends with the fact of whether the command
+	// completed. The transcript's painter reads that line and nothing else to
+	// rank the block's state, so a result that does not end with it would be
+	// read by the refusal rule instead, and a command whose own output begins
+	// with "error: " would paint as a failure.
 	if err != nil {
+		// The exec layer's own failure: the command may have printed and died
+		// at the door. The status is not zero, because the command did not
+		// complete.
 		if out == "" {
-			return "error: " + err.Error()
+			return "error: " + err.Error() + "\nexit: 1"
 		}
-		return clip(out+"\nerror: "+err.Error(), 32*1024)
+		return clip(out+"\nerror: "+err.Error()+"\nexit: 1", 32*1024)
 	}
 	out = strings.TrimRight(out, "\n")
 	if strings.TrimSpace(out) == "" {
 		out = "(no output)"
 	}
-	if code != 0 {
-		out += fmt.Sprintf("\nexit: %d", code)
-	}
+	out += fmt.Sprintf("\nexit: %d", code)
 	return clip(out, 32*1024)
 }
 

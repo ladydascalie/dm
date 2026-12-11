@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // testRegistry builds a registry with no dm, so tools run as children.
@@ -428,4 +430,60 @@ func TestAskRefusesAQuestionWithoutChoices(t *testing.T) {
 	if ask.calls != 0 {
 		t.Fatalf("the asker ran %d times, want none: a refused ask must not wake the operator", ask.calls)
 	}
+}
+
+// TestBashAlwaysAppendsItsStatus pins the fact the transcript's painter depends
+// on: a result from bash ends with an exit status line on every path, so the
+// painter can read the command's completion from the result and needs to guess
+// nothing. A clean run appends "exit: 0", a non-zero run its own status, and an
+// exec-layer failure appends a non-zero status after the error line.
+func TestBashAlwaysAppendsItsStatus(t *testing.T) {
+	r := testRegistry(t.TempDir())
+
+	// A clean run whose own output begins with "error: ": the exit line must
+	// still land, so the painter reads a clean run and not a refusal.
+	out := r.run(context.Background(), "bash", `{"command":"echo 'error: connection refused'"}`)
+	if !strings.HasSuffix(out, "exit: 0") {
+		t.Fatalf("a clean run ends %q, want the exit: 0 line", out[strings.LastIndexByte(out, '\n')+1:])
+	}
+	if got := exitStatusPaintShape(out); got != 0 {
+		t.Errorf("the clean run's status reads %d, want 0", got)
+	}
+
+	// A command that completes with a non-zero status keeps its own number.
+	out = r.run(context.Background(), "bash", `{"command":"sh -c 'echo down; exit 7'"}`)
+	if !strings.HasSuffix(out, "exit: 7") {
+		t.Fatalf("a failed command ends %q, want its own status", out[strings.LastIndexByte(out, '\n')+1:])
+	}
+	if got := exitStatusPaintShape(out); got != 7 {
+		t.Errorf("the failed command's status reads %d, want 7", got)
+	}
+
+	// The exec layer's own failure: the runner returns an error and no
+	// output, so the branch returns the error line and a non-zero status. A
+	// dead context is the deterministic way in: the command never ran.
+	dead, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	time.Sleep(2 * time.Millisecond)
+	out = r.run(dead, "bash", `{"command":"echo hi"}`)
+	if !strings.HasPrefix(out, "error: ") {
+		t.Fatalf("the exec failure said %q, want the error line", out)
+	}
+	if got := exitStatusPaintShape(out); got == -1 || got == 0 {
+		t.Errorf("the exec failure ends with status %d, want a non-zero exit line", got)
+	}
+}
+
+// exitStatusPaintShape reads the status the way the transcript's painter does:
+// the last line only, so a command whose own output says "exit: 0" mid-stream
+// is not the status. It mirrors internal/sinview's exitStatus, because the
+// painter depends on the shape this test pins.
+func exitStatusPaintShape(result string) int {
+	text := strings.TrimRight(result, "\n")
+	last := text[strings.LastIndexByte(text, '\n')+1:]
+	var code int
+	if _, err := fmt.Sscanf(last, "exit: %d", &code); err != nil {
+		return -1
+	}
+	return code
 }
