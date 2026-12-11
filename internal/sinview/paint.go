@@ -1190,7 +1190,11 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 		return nil
 	}
 	if c.name == "skill" {
-		return m.textRows("⊕ skill "+toolSummary(c.args), width, th.Palette.RailDim)
+		ink := th.Palette.RailDim
+		if c.found && c.failed() {
+			ink = th.States["error"].Colour
+		}
+		return m.textRows("⊕ skill "+toolSummary(c.args), width, ink)
 	}
 	// The edge and the title carry the call's state; the title's run is one
 	// cell further in than the edge's. The title also carries the outcome, so a
@@ -1233,9 +1237,9 @@ func blockBodyInk(name string) theme.RGB {
 }
 
 // blockStateInk is the colour of the call's edge and its name: a call still out
-// is working, a call whose result carries a non-zero exit is an error, and every
-// other answered call is done. The exit status is the only evidence of failure
-// the log holds, so it is the only thing read here.
+// is working, a failed call is an error, and every other answered call is done.
+// failed reads the shape of the result, not a search of it, so a command whose
+// own output mentions an error is still its command's business.
 func blockStateInk(c blockCall) theme.RGB {
 	switch {
 	case !c.found:
@@ -1246,10 +1250,21 @@ func blockStateInk(c blockCall) theme.RGB {
 	return th.States["done"].Colour
 }
 
-// failed says the call's result carries a non-zero exit status.
+// failed says the call went wrong. Two shapes say so, and the shape of the
+// result decides which rule reads it: a result that carries an exit line is the
+// command's own business, and a non-zero status is the failure. A result with no
+// exit line whose first line starts with "error: " is the tool refusing, the
+// prefix every tool in internal/sin returns for its own failures. A command's
+// output can also hold an "error:" line, so the prefix is read only where a
+// refusal would be: the first line, of a result no exit line rules the
+// command's own.
 func (c blockCall) failed() bool {
-	code, ok := exitStatus(c.result)
-	return ok && code != 0
+	code, hasStatus := exitStatus(c.result)
+	if hasStatus {
+		return code != 0
+	}
+	first, _, _ := strings.Cut(c.result, "\n")
+	return strings.HasPrefix(first, "error: ")
 }
 
 // span is how long the call took: the assistant message's stamp to the result's.
@@ -1311,8 +1326,12 @@ func (m *model) blockMeta(c blockCall) string {
 		return runningLine(c.start, m.clock())
 	}
 	outcome := th.States["done"].Glyph
-	if code, ok := exitStatus(c.result); ok && code != 0 {
-		outcome = fmt.Sprintf("exit %d", code)
+	if c.failed() {
+		if code, ok := exitStatus(c.result); ok {
+			outcome = fmt.Sprintf("exit %d", code)
+		} else {
+			outcome = "error"
+		}
 	}
 	parts := []string{outcome}
 	if d := c.span(); d >= blockMinSpan {

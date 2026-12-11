@@ -608,6 +608,82 @@ func TestToolBlockStateColour(t *testing.T) {
 	}
 }
 
+// TestToolBlockPaintsAFailure pins the failure ink: a tool that refused reads
+// the error colour on the gutter and the name, with exit-like meta instead of a
+// tick, while a command whose own output merely mentions an error still reads
+// done. The shape of the result decides, not a search of it.
+func TestToolBlockPaintsAFailure(t *testing.T) {
+	err := th.States["error"].Colour
+	done := th.States["done"].Colour
+
+	// A tool's own refusal: first line "error: ", no exit line. The meta reads
+	// "error", the way an exit reads "exit N".
+	rows := blockRowsAt(40, "read", `{"path":"nope.go"}`, "error: open nope.go: no such file or directory")
+	if rows[0][0].FG != err || rows[0][1].FG != err {
+		t.Errorf("the refused title paints %v and %v, want the error ink on the gutter and the name", rows[0][0].FG, rows[0][1].FG)
+	}
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, "error ") {
+		t.Errorf("the refused meta reads %q, want the error outcome", meta)
+	}
+	for y, row := range rows {
+		if row[0].FG != err {
+			t.Errorf("the refused row %d paints %v, want the error ink", y, row[0].FG)
+		}
+	}
+
+	// A command's own output can hold an "error:" line: the exit line rules
+	// the result, and a zero status is done.
+	rows = blockRowsAt(40, "bash", `{"command":"x"}`, "warning\nerror: line inside\nexit: 0\n")
+	if rows[0][0].FG != done {
+		t.Errorf("a zero exit paints %v, want the done ink", rows[0][0].FG)
+	}
+	if meta := blockTitleMeta(t, rows[0]); !strings.HasPrefix(meta, "✓ ") {
+		t.Errorf("a zero exit meta reads %q, want the tick", meta)
+	}
+
+	// The refusal prefix is read only on the first line, of a result no exit
+	// line rules.
+	rows = blockRowsAt(40, "bash", `{"command":"x"}`, "error: cannot run it")
+	if rows[0][0].FG != err {
+		t.Errorf("the refused bash title paints %v, want the error ink", rows[0][0].FG)
+	}
+	// An "error:" line under the first line is the command's output.
+	rows = blockRowsAt(40, "bash", `{"command":"x"}`, "first line\nerror: later\n")
+	if rows[0][0].FG != done {
+		t.Errorf("a later error line paints %v, want the done ink", rows[0][0].FG)
+	}
+}
+
+// TestSkillLoadPaintsAFailure pins the skill line's failure: a failed load
+// paints the error ink on its one row, and a good load keeps the dim one. The
+// row's shape, its ⊕ mark and its rail ground, is not this test's to change.
+func TestSkillLoadPaintsAFailure(t *testing.T) {
+	err := th.States["error"].Colour
+	dim := th.Palette.RailDim
+	rows := blockRowsAt(40, "skill", `{"name":"dungeon"}`, "instructions")
+	if len(rows) != 1 {
+		t.Fatalf("a good load is %d rows, want one", len(rows))
+	}
+	if rows[0][0].FG != dim {
+		t.Errorf("a good load paints %v, want the dim ink", rows[0][0].FG)
+	}
+
+	rows = blockRowsAt(40, "skill", `{"name":"nope"}`, `error: no skill named "nope"`)
+	if len(rows) != 1 {
+		t.Fatalf("a failed load is %d rows, want one", len(rows))
+	}
+	if rows[0][0].FG != err {
+		t.Errorf("a failed load paints %v, want the error ink", rows[0][0].FG)
+	}
+	text := plainRow(rows[0])
+	if !strings.Contains(text, "⊕ skill nope") {
+		t.Errorf("the failed line does not name the load: %q", text)
+	}
+	if got := segment.SegCells(rows[0]); got != 40 {
+		t.Errorf("the failed line is %d cells, want 40", got)
+	}
+}
+
 // TestToolBlockFillsTheContentWidth pins every row of a block to exactly the
 // content width, at the widths a pane really takes, so the tint reaches the last
 // cell and the renderer never leaves a hole beside a row.
