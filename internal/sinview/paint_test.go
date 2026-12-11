@@ -244,16 +244,16 @@ func TestToolBlockSummaryWrapsTheCommand(t *testing.T) {
 			t.Fatalf("%d: the command wraps to nothing", width)
 		}
 		var painted []string
-		for _, row := range rows[1 : len(rows)-1] {
+		for _, row := range rows[1 : len(rows)-2] {
 			// The row is the edge and the body: the summary's ink is the
 			// body's run, one cell in. A bash command outranks its dump, so
-			// the summary paints RailHeader.
+			// the summary paints RailHeader. The block's last row is its foot.
 			if got := row[len(row)-1].FG; got != th.Palette.RailHeader {
 				t.Errorf("%d: a summary row is not the header ink: %+v", width, got)
 			}
 			painted = append(painted, strings.TrimRight(panelText(t, row), " "))
 		}
-		if got := rows[len(rows)-1][len(rows[len(rows)-1])-1].FG; got != blockRank("bash").body {
+		if got := rows[len(rows)-2][len(rows[len(rows)-2])-1].FG; got != blockRank("bash").body {
 			t.Errorf("%d: the body row is not in the tool's ink: %v", width, got)
 		}
 		shown := want
@@ -296,10 +296,8 @@ func TestToolBlockKeepsAScriptCommandWhole(t *testing.T) {
 	}
 	for _, width := range []int{40, 80} {
 		rows := blockRowsAt(width, "bash", string(wire), "ok")
-		// The summary is every row between the title and the body, and the
-		// script is five lines, under the cap of eight: title, five script
-		// lines, body.
-		if len(rows) != 2+5 {
+		// Title, five script lines, the body, the foot.
+		if len(rows) != 2+5+1 {
 			t.Fatalf("%d: the block is %d rows, want title, five script lines and the body", width, len(rows))
 		}
 		for y, line := range strings.Split(script, "\n") {
@@ -338,10 +336,11 @@ func TestToolBlockCollapsesASingleLineCommand(t *testing.T) {
 			t.Fatalf("%d: the command wraps to %d rows, want more than the cap", width, want)
 		}
 		// title, three summary rows, the cap row, the body.
-		if len(rows) != 2+toolSummaryLines+1 {
-			t.Fatalf("%d: the block is %d rows, want title, three summary rows, the cap row and the body", width, len(rows))
+		// title, three summary rows, the cap row, the body, the foot.
+		if len(rows) != 2+toolSummaryLines+2 {
+			t.Fatalf("%d: the block is %d rows, want title, three summary rows, the cap row, the body and the foot", width, len(rows))
 		}
-		last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " ")
+		last := strings.TrimRight(panelText(t, rows[len(rows)-3]), " ")
 		if wantRow := fmt.Sprintf("… %d more rows", want-toolSummaryLines); last != wantRow {
 			t.Errorf("%d: the cap row is %q, want %q", width, last, wantRow)
 		}
@@ -371,11 +370,11 @@ func TestToolBlockCapsAScriptAtEightRows(t *testing.T) {
 		if want <= toolScriptLines {
 			t.Fatalf("%d: the script wraps to %d rows, want more than the cap", width, want)
 		}
-		// title, the cap's eight rows, the cap row, the body.
-		if len(rows) != 2+toolScriptLines+1 {
-			t.Fatalf("%d: the block is %d rows, want title, eight summary rows, the cap row and the body", width, len(rows))
+		// title, the cap's eight rows, the cap row, the body, the foot.
+		if len(rows) != 2+toolScriptLines+2 {
+			t.Fatalf("%d: the block is %d rows, want title, eight summary rows, the cap row, the body and the foot", width, len(rows))
 		}
-		last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " ")
+		last := strings.TrimRight(panelText(t, rows[len(rows)-3]), " ")
 		if wantRow := fmt.Sprintf("… %d more rows", want-toolScriptLines); last != wantRow {
 			t.Errorf("%d: the cap row is %q, want %q", width, last, wantRow)
 		}
@@ -391,8 +390,8 @@ func TestToolBlockCollapsesRawJSON(t *testing.T) {
 		t.Fatalf("the raw JSON summary reads %q, want the folded %q", got, want)
 	}
 	rows := blockRowsAt(80, "unknown_tool", args, "ok")
-	if len(rows) != 3 { // title, one summary row, body
-		t.Fatalf("the block is %d rows, want title, one summary row and the body", len(rows))
+	if len(rows) != 4 { // title, one summary row, body, foot
+		t.Fatalf("the block is %d rows, want title, one summary row, the body and the foot", len(rows))
 	}
 	if got := strings.TrimRight(panelText(t, rows[1]), " "); got != collapse(args) {
 		t.Errorf("the raw JSON paints %q, want the folded %q", got, collapse(args))
@@ -404,8 +403,11 @@ func TestToolBlockCollapsesRawJSON(t *testing.T) {
 func TestToolBlockWithoutArgsKeepsItsShape(t *testing.T) {
 	for _, args := range []string{"", "  "} {
 		rows := blockRowsAt(40, "Read", args, "package sinview")
-		if len(rows) != 2 {
-			t.Fatalf("args %q: panel is %d rows, want the title and the body", args, len(rows))
+		if len(rows) != 3 {
+			t.Fatalf("args %q: panel is %d rows, want the title, the body and the foot", args, len(rows))
+		}
+		if got := strings.TrimRight(panelText(t, rows[2]), " "); got != "" {
+			t.Errorf("args %q: the foot row paints %q, want only the tint", args, got)
 		}
 		for y, row := range rows {
 			if got := segment.SegCells(row); got != 40 {
@@ -414,6 +416,10 @@ func TestToolBlockWithoutArgsKeepsItsShape(t *testing.T) {
 		}
 		if got := strings.TrimRight(panelText(t, rows[1]), " "); got != "package sinview" {
 			t.Errorf("args %q: the body row is %q", args, got)
+		}
+		// The foot closes the panel with the state ink on its gutter.
+		if rows[2][0].FG != th.States["done"].Colour {
+			t.Errorf("args %q: the foot's gutter paints %v, want the done ink", args, rows[2][0].FG)
 		}
 	}
 }
@@ -559,7 +565,7 @@ func TestToolBlockRanksTheInk(t *testing.T) {
 	if bashSummary != (theme.RGB{R: 166, G: 169, B: 189}) {
 		t.Errorf("the bash summary paints %v, want RailHeader", bashSummary)
 	}
-	for y, row := range bash[2:] {
+	for y, row := range bash[2 : len(bash)-1] {
 		if got := row[len(row)-1].FG; got != (theme.RGB{R: 143, G: 147, B: 168}) {
 			t.Errorf("the bash body row %d paints %v, want RailDim", y, got)
 		}
@@ -573,10 +579,18 @@ func TestToolBlockRanksTheInk(t *testing.T) {
 	if readSummary != (theme.RGB{R: 143, G: 147, B: 168}) {
 		t.Errorf("the read summary paints %v, want RailDim", readSummary)
 	}
-	for y, row := range read[2:] {
+	for y, row := range read[2 : len(read)-1] {
 		if got := row[len(row)-1].FG; got != (theme.RGB{R: 233, G: 234, B: 241}) {
 			t.Errorf("the read body row %d paints %v, want RailText", y, got)
 		}
+	}
+	// The foot ends the panel: the tint, the state gutter, nothing else.
+	foot := read[len(read)-1]
+	if foot[0].FG != th.States["done"].Colour {
+		t.Errorf("the foot's gutter paints %v, want the done ink", foot[0].FG)
+	}
+	if got := strings.TrimSpace(plainRow(foot[1:])); got != "" {
+		t.Errorf("the foot paints %q, want only the tint", got)
 	}
 }
 
@@ -948,21 +962,22 @@ func TestToolSummaryRowsFollowTheExpandFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Collapsed: title, eight script rows, the more-rows row, the body. Every
-	// script line is short of 85 cells, so each wraps to one row at 90.
+	// Collapsed: title, eight script rows, the more-rows row, the body, the
+	// foot. Every script line is short of 85 cells, so each wraps to one row
+	// at 90.
 	collapsed := blockRowsAt(90, "bash", string(wire), "ok")
-	if len(collapsed) != 2+toolScriptLines+1 {
-		t.Fatalf("the collapsed block is %d rows, want title, eight script rows, the cap row and the body", len(collapsed))
+	if len(collapsed) != 2+toolScriptLines+2 {
+		t.Fatalf("the collapsed block is %d rows, want title, eight script rows, the cap row, the body and the foot", len(collapsed))
 	}
-	last := strings.TrimRight(panelText(t, collapsed[len(collapsed)-2]), " ")
+	last := strings.TrimRight(panelText(t, collapsed[len(collapsed)-3]), " ")
 	if wantRow := fmt.Sprintf("… %d more rows", 15-toolScriptLines); last != wantRow {
 		t.Errorf("the cap row is %q, want %q", last, wantRow)
 	}
 
 	// Expanded: all fifteen lines, and no cap row.
 	expanded := blockRowsExpanded(90, "bash", string(wire), "ok")
-	if len(expanded) != 2+15 {
-		t.Fatalf("the expanded block is %d rows, want title, the fifteen script lines and the body", len(expanded))
+	if len(expanded) != 2+15+1 {
+		t.Fatalf("the expanded block is %d rows, want title, the fifteen script lines, the body and the foot", len(expanded))
 	}
 	for y, line := range lines {
 		if got := strings.TrimRight(panelText(t, expanded[y+1]), " "); got != line {
@@ -991,24 +1006,25 @@ func TestToolSummaryRowsFollowTheExpandFlag(t *testing.T) {
 		if expand {
 			continue // the flag lifts this cap too; its own test pins the shape
 		}
-		if len(rows) != 2+toolSummaryLines+1 {
-			t.Fatalf("the one line block is %d rows, want title, three summary rows, the cap row and the body", len(rows))
+		// title, three summary rows, the cap row, the body, the foot.
+		if len(rows) != 2+toolSummaryLines+2 {
+			t.Fatalf("the one line block is %d rows, want title, three summary rows, the cap row, the body and the foot", len(rows))
 		}
-		if last := strings.TrimRight(panelText(t, rows[len(rows)-2]), " "); !strings.HasPrefix(last, "… ") {
+		if last := strings.TrimRight(panelText(t, rows[len(rows)-3]), " "); !strings.HasPrefix(last, "… ") {
 			t.Errorf("the one line cap row is %q, want the more-rows line", last)
 		}
 	}
 	// With the flag, the one line command is whole: every wrapped row of the
 	// fold, and no cap row. The fold breaks at the space, so "echo" leads.
 	expanded = blockRowsExpanded(90, "bash", `{"command":"`+cmd+`"}`, "ok")
-	wantRows := len(summaryBody(collapse(cmd), 90-blockOverhead, 1<<20))
+	wantRows := len(summaryBody(collapse(cmd), 90-blockOverhead, 1<<20)) + 1 // the foot
 	if len(expanded) != 2+wantRows {
 		t.Fatalf("the expanded one line block is %d rows, want title, the summary's %d wrapped rows and the body", len(expanded), wantRows)
 	}
 	if first := strings.TrimRight(panelText(t, expanded[1]), " "); first != "echo" {
 		t.Errorf("the expanded summary leads %q, want echo", first)
 	}
-	if last := strings.TrimRight(panelText(t, expanded[len(expanded)-2]), " "); !strings.HasPrefix(last, "dm/") && last != collapse(cmd) {
+	if last := strings.TrimRight(panelText(t, expanded[len(expanded)-3]), " "); !strings.HasPrefix(last, "dm/") && last != collapse(cmd) {
 		t.Errorf("the expanded summary ends %q, want the command's tail", last)
 	}
 }
@@ -1021,21 +1037,114 @@ func TestToolBodyLiftsWithTheFlag(t *testing.T) {
 		fmt.Fprintf(&many, "line %d\n", i)
 	}
 	collapsed := blockRowsAt(90, "read", `{"path":"a.go"}`, many.String())
-	// Title, summary, the body's twelve lines, the cap row.
-	if len(collapsed) != 1+1+toolBodyLines+1 {
-		t.Fatalf("the collapsed block is %d rows, want title, one summary row, the body's %d and the cap row", len(collapsed), toolBodyLines)
+	// Title, summary, the body's twelve lines, the cap row, the foot.
+	if len(collapsed) != 1+1+toolBodyLines+2 {
+		t.Fatalf("the collapsed block is %d rows, want title, one summary row, the body's %d, the cap row and the foot", len(collapsed), toolBodyLines)
 	}
-	if last := strings.TrimRight(panelText(t, collapsed[len(collapsed)-1]), " "); !strings.HasPrefix(last, "… ") {
+	if last := strings.TrimRight(panelText(t, collapsed[len(collapsed)-2]), " "); !strings.HasPrefix(last, "… ") {
 		t.Errorf("the body cap row is %q, want the more-lines line", last)
 	}
 
 	expanded := blockRowsExpanded(90, "read", `{"path":"a.go"}`, many.String())
-	// Title, summary, the thirty body lines.
-	if len(expanded) != 2+30 {
-		t.Fatalf("the expanded block is %d rows, want title, one summary row and the thirty body lines", len(expanded))
+	// Title, summary, the thirty body lines, the foot.
+	if len(expanded) != 2+30+1 {
+		t.Fatalf("the expanded block is %d rows, want title, one summary row, the thirty body lines and the foot", len(expanded))
 	}
-	if last := strings.TrimRight(panelText(t, expanded[len(expanded)-1]), " "); last != "line 29" {
+	if last := strings.TrimRight(panelText(t, expanded[len(expanded)-2]), " "); last != "line 29" {
 		t.Errorf("the expanded body ends %q, want line 29", last)
+	}
+}
+
+// TestToolBlockFootClosesThePanel pins the seam: two stacked calls each end on
+// a tinted foot row, with exactly one ground row between a block's foot and the
+// next block's title, so the pair reads as two panels and not as one panel with
+// a hole. A running block's foot carries the working ink, and a skill line
+// paints no foot.
+func TestToolBlockFootClosesThePanel(t *testing.T) {
+	log := fakeLog(t, "main",
+		userRecord("go"),
+		assistantRecord("", call("c1", "bash", `{"command":"git status --short"}`)),
+		toolResult("c1", "bash", " M paint.go\n"),
+		assistantRecord("", call("c2", "bash", `{"command":"git diff --stat"}`)),
+		toolResult("c2", "bash", " paint.go | 2 +\n"),
+	)
+	m := modelFor(t, log, 40, 30)
+	l := m.layoutOf()
+	grid := testutilGrid(t, m)
+	tint := blockBG()
+	done := th.States["done"].Colour
+
+	panels := 0
+	footRows := 0
+	for y := l.bodyTop; y < l.bodyTop+l.bodyRows; y++ {
+		tinted := 0
+		for x := l.margin; x < l.margin+l.width; x++ {
+			if sameRGB(grid.Cell(x, y).Style.Bg, tint) {
+				tinted++
+			}
+		}
+		if tinted == 0 {
+			continue
+		}
+		panels++
+		// Every tinted row is edge to edge: the tint reaches the last cell.
+		if tinted != l.width {
+			t.Errorf("row %d: %d of %d cells are on the tint, want edge to edge", y, tinted, l.width)
+		}
+		// A foot row is a tinted row whose only text is the gutter.
+		var text strings.Builder
+		for x := l.margin; x < l.margin+l.width; x++ {
+			text.WriteString(grid.Cell(x, y).Content)
+		}
+		if strings.TrimSpace(strings.TrimPrefix(text.String(), blockGutterGlyph())) == "" {
+			footRows++
+			if got := grid.Cell(l.margin, y).Style.Fg; !sameRGB(got, done) {
+				t.Errorf("the foot row %d paints %v, want the done ink", y, got)
+			}
+		}
+	}
+	if footRows != 2 {
+		t.Fatalf("%d tinted rows carry a foot, want one per block", footRows)
+	}
+	if panels < 2*2 {
+		t.Fatalf("%d tinted rows, want two panels of title and rows plus feet", panels)
+	}
+
+	// Exactly one ground row sits between the first foot and the second title.
+	groundRows := 0
+	for y := l.bodyTop; y < l.bodyTop+l.bodyRows; y++ {
+		if sameRGB(grid.Cell(l.margin, y).Style.Bg, tint) {
+			groundRows = 0
+			continue
+		}
+		groundRows++
+	}
+	if groundRows != 1 {
+		t.Errorf("the longest ground run after a foot is %d rows, want the one gap row", groundRows)
+	}
+
+	// A block still holds its width at the pane's sizes, foot included.
+	for _, width := range []int{20, 40, 80} {
+		rows := blockRowsAt(width, "bash", `{"command":"ls"}`, "ok")
+		foot := rows[len(rows)-1]
+		if got := segment.SegCells(foot); got != width {
+			t.Errorf("%d: the foot is %d cells, want %d", width, got, width)
+		}
+		if len(foot) != 2 || foot[0].Text != blockGutterGlyph() {
+			t.Errorf("%d: the foot is %d segments, want the gutter and the tint", width, len(foot))
+		}
+	}
+
+	// A running block's foot carries the working ink.
+	waiting := blockRowsWaiting(40, "bash", `{"command":"sleep 5"}`)
+	if foot := waiting[len(waiting)-1]; foot[0].FG != th.States["working"].Colour {
+		t.Errorf("a running foot paints %v, want the working ink", foot[0].FG)
+	}
+
+	// A skill line still paints no foot.
+	skill := blockRowsAt(40, "skill", `{"name":"dungeon"}`, "instructions")
+	if len(skill) != 1 {
+		t.Fatalf("a skill read is %d rows, want the one line", len(skill))
 	}
 }
 

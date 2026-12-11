@@ -1221,7 +1221,29 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	for _, line := range body {
 		out = append(out, m.blockLine(width, line, ink))
 	}
+	// The foot closes the panel: the tint across the width, the gutter on it
+	// in the call's state ink, and nothing else. Two stacked calls then read
+	// as two panels with the ground row between them, not as one panel with a
+	// hole.
+	out = append(out, m.blockFoot(width, edge))
 	return out
+}
+
+// blockFoot is the panel's last row: the tint across the content width, the
+// gutter on it in the call's state ink, and nothing else. The block is frameless
+// by design, so the foot is a row of the panel and not a frame: the panel
+// visibly ends, and the ground row after it reads as the gap between two tinted
+// panels.
+func (m *model) blockFoot(width int, edge theme.RGB) []segment.Seg {
+	width = max(width, 0)
+	if width == 0 {
+		return nil
+	}
+	bg := blockBG()
+	return []segment.Seg{
+		{Text: th.Glyphs.WorkspaceBar, FG: edge, BG: bg},
+		{Text: strings.Repeat(" ", width-blockGutter), FG: edge, BG: bg},
+	}
 }
 
 // blockInkRank is the two inks a tool's block paints its content in, ranked by
