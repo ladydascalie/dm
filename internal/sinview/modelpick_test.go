@@ -1110,3 +1110,148 @@ func TestModelListClearsImages(t *testing.T) {
 		t.Error("ctrl+x closed the session list")
 	}
 }
+
+// TestModelHeldNoticePerReason pins the sentence a refused catalog answer
+// carries, one case per reason the gate can give. A reason the operator can end
+// keeps the promise that the next /model opens the rows already read; a reason
+// no /model can mend says only what is wrong. The rows are kept either way,
+// because a fetch already spent is never thrown away.
+func TestModelHeldNoticePerReason(t *testing.T) {
+	const promise = "; the catalog is held, /model again"
+	cases := []struct {
+		name      string
+		reason    string
+		clearable bool
+		set       func(m *model, stub *modelStub)
+	}{
+		{
+			name:      "a turn in flight",
+			reason:    "busy: finish or esc first",
+			clearable: true,
+			set:       func(m *model, _ *modelStub) { m.busy = true },
+		},
+		{
+			name:      "a panel",
+			reason:    "a panel is open: any key closes it",
+			clearable: true,
+			set:       func(m *model, _ *modelStub) { m.panel = []string{"route"} },
+		},
+		{
+			name:      "the session list",
+			reason:    "the session list is open: esc first",
+			clearable: true,
+			set:       func(m *model, _ *modelStub) { m.resumeOpen = true },
+		},
+		{
+			name:   "no session",
+			reason: "no session open",
+			set:    func(m *model, _ *modelStub) { m.agent = nil },
+		},
+		{
+			name:   "no model surface",
+			reason: "this session cannot switch models",
+			set:    func(m *model, _ *modelStub) { m.agent = plainLoop{} },
+		},
+		{
+			name:   "no key",
+			reason: "this session has no key: the model catalog needs one",
+			set:    func(m *model, stub *modelStub) { m.agent = keylessLoop{stub: stub} },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, stub := modelPicker(t)
+			tc.set(m, stub)
+			m.notice = ""
+			m.apply(modelCatalog{models: modelFixture()})
+
+			want := tc.reason
+			if tc.clearable {
+				want += promise
+			}
+			if m.notice != want {
+				t.Fatalf("notice = %q, want %q", m.notice, want)
+			}
+			if !m.noticeErr {
+				t.Errorf("the refusal is not an error notice: %q", m.notice)
+			}
+			if m.modelOpen {
+				t.Error("a refused answer opened the list")
+			}
+			// The rows survive in both kinds of refusal, so no request is spent
+			// twice.
+			if got := len(m.models); got != len(modelFixture()) {
+				t.Errorf("the answer kept %d rows, want the catalog's %d", got, len(modelFixture()))
+			}
+			// The promise is only made where it can be kept.
+			if promised := strings.Contains(m.notice, "/model again"); promised != tc.clearable {
+				t.Errorf("the promise is %v, want %v: %q", promised, tc.clearable, m.notice)
+			}
+		})
+	}
+}
+
+// TestModelHeldPromiseIsKept pins the other half of a clearable refusal: after
+// the operator ends the condition, the promised /model opens the held rows and
+// spends no second fetch.
+func TestModelHeldPromiseIsKept(t *testing.T) {
+	for _, clear := range []struct {
+		name  string
+		set   func(m *model)
+		clear func(m *model)
+	}{
+		{"a turn in flight", func(m *model) { m.busy = true }, func(m *model) { m.busy = false }},
+		{"a panel", func(m *model) { m.panel = []string{"route"} }, func(m *model) { m.panel = nil }},
+		{"the session list", func(m *model) { m.resumeOpen = true }, func(m *model) { m.resumeOpen = false }},
+	} {
+		t.Run(clear.name, func(t *testing.T) {
+			m, stub := modelPicker(t)
+			clear.set(m)
+			m.apply(modelCatalog{models: modelFixture()})
+			if !strings.Contains(m.notice, "/model again") {
+				t.Fatalf("the refusal made no promise: %q", m.notice)
+			}
+			clear.clear(m)
+			before := stub.fetches
+			if cmds := m.command("/model"); len(cmds) != 0 {
+				t.Fatalf("the promised /model asked for %d commands, want the held rows", len(cmds))
+			}
+			if stub.fetches != before {
+				t.Fatalf("the promised /model fetched %d times", stub.fetches-before)
+			}
+			if !m.modelOpen {
+				t.Fatalf("the promised /model opened no list: %q", m.notice)
+			}
+			if got := len(m.modelMatches()); got != len(modelFixture()) {
+				t.Errorf("the list holds %d rows, want the catalog's %d", got, len(modelFixture()))
+			}
+		})
+	}
+}
+
+// TestModelPermanentRefusalMakesNoPromise pins the finding itself: a session
+// with no key that a catalog answer lands on is told only what is wrong, so the
+// operator is not sent to a command that cannot deliver.
+func TestModelPermanentRefusalMakesNoPromise(t *testing.T) {
+	m, stub := modelPicker(t)
+	m.agent = keylessLoop{stub: stub}
+	m.apply(modelCatalog{models: modelFixture()})
+	if !strings.Contains(m.notice, "no key") {
+		t.Fatalf("notice = %q, want the key named", m.notice)
+	}
+	if strings.Contains(m.notice, "held") || strings.Contains(m.notice, "/model again") {
+		t.Fatalf("notice = %q, want no promise a keyless session cannot keep", m.notice)
+	}
+	// Following the notice is honest: the same plain refusal, and the rows stay
+	// for a session that gets its key back.
+	m.notice = ""
+	if cmds := m.command("/model"); len(cmds) != 0 {
+		t.Fatalf("the keyless /model asked for %d commands", len(cmds))
+	}
+	if m.notice != "this session has no key: the model catalog needs one" {
+		t.Fatalf("notice = %q, want the plain refusal", m.notice)
+	}
+	if got := len(m.models); got != len(modelFixture()) {
+		t.Errorf("the held rows are %d, want the catalog's %d", got, len(modelFixture()))
+	}
+}

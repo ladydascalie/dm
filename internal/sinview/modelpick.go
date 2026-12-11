@@ -22,12 +22,32 @@ type modelCatalog struct {
 	err    error
 }
 
+// pickRefusal is why a door into the model list was refused. reason is the
+// sentence the notice carries. clearable says the operator can end the
+// condition and the next /model will open the list: a turn in flight, an open
+// panel, an open session list. A refusal that is not clearable names something
+// no /model can mend, so promising another one would be a lie.
+type pickRefusal struct {
+	reason    string
+	clearable bool
+}
+
+// heldNotice is the notice a refused catalog answer carries. A clearable reason
+// keeps the promise that the next /model opens the rows already read; a
+// permanent one says only what is wrong.
+func (r pickRefusal) heldNotice() string {
+	if r.clearable {
+		return r.reason + "; the catalog is held, /model again"
+	}
+	return r.reason
+}
+
 // openModel is /model. The catalog is a request, so it is read off the key
 // path: the answer opens the list and the frame paints meanwhile. A session
 // that cannot name a key or switch a model says so and opens nothing.
 func (m *model) openModel() []tui.Cmd {
-	if ok, why := m.canPickModel(); !ok {
-		m.notice, m.noticeErr = why, true
+	if refusal, ok := m.canPickModel(); !ok {
+		m.notice, m.noticeErr = refusal.reason, true
 		return nil
 	}
 	// The rows this session already read are the ones a second /model opens. A
@@ -67,26 +87,30 @@ func (m *model) openModel() []tui.Cmd {
 // with no model surface has nothing to switch. A loop with no key cannot read
 // the catalog, so it is refused here and not after the rows check: a session
 // that holds rows from an earlier open has no road to the list without one.
-func (m *model) canPickModel() (bool, string) {
+//
+// Each refusal says whether the operator can end it, because the answer a
+// catalog read brings back repeats the reason and only a clearable one may
+// promise the next /model.
+func (m *model) canPickModel() (pickRefusal, bool) {
 	if m.agent == nil {
-		return false, "no session open"
+		return pickRefusal{reason: "no session open"}, false
 	}
 	if _, ok := m.agent.(modeler); !ok {
-		return false, "this session cannot switch models"
+		return pickRefusal{reason: "this session cannot switch models"}, false
 	}
 	if k, ok := m.agent.(keyer); !ok || k.Key() == "" {
-		return false, "this session has no key: the model catalog needs one"
+		return pickRefusal{reason: "this session has no key: the model catalog needs one"}, false
 	}
 	if m.busy {
-		return false, "busy: finish or esc first"
+		return pickRefusal{reason: "busy: finish or esc first", clearable: true}, false
 	}
 	if why := m.frameBusy(); why != "" {
-		return false, why
+		return pickRefusal{reason: why, clearable: true}, false
 	}
 	if m.resumeOpen {
-		return false, "the session list is open: esc first"
+		return pickRefusal{reason: "the session list is open: esc first", clearable: true}, false
 	}
-	return true, ""
+	return pickRefusal{}, true
 }
 
 // frameBusy is why no list may open over what the frame shows, or empty when
@@ -105,19 +129,23 @@ func (m *model) frameBusy() string {
 //
 // The gate is asked before the rows are touched, so an answer landing mid-turn
 // leaves whatever an earlier open holds exactly as it was. When the session
-// holds nothing yet the answer is kept anyway: the switch is refused mid-turn,
-// so the list waits for a later /model instead of the request being spent
-// twice. The notice says so, and names that /model.
+// holds nothing yet the answer is kept anyway, in both kinds of refusal,
+// because a fetch already spent is never thrown away.
+//
+// The notice repeats the refusal and adds the promise only when a later /model
+// can clear it. A panel or a turn is the operator's to end; no session, no
+// model surface and no key are not, and a promise there would send them to a
+// command that cannot deliver.
 func (m *model) applyCatalog(c modelCatalog) {
 	if c.err != nil {
 		m.notice, m.noticeErr = "model: "+c.err.Error(), true
 		return
 	}
-	if ok, why := m.canPickModel(); !ok {
+	if refusal, ok := m.canPickModel(); !ok {
 		if len(m.models) == 0 {
 			m.models = c.models
 		}
-		m.notice, m.noticeErr = why+"; the catalog is held, /model again", true
+		m.notice, m.noticeErr = refusal.heldNotice(), true
 		return
 	}
 	m.models = c.models
@@ -236,8 +264,8 @@ func (m *model) syncModel() {
 // The gate is the same one the typed command asks, so enter cannot switch under
 // a turn the typed line would have refused.
 func (m *model) pickModel() {
-	if ok, why := m.canPickModel(); !ok {
-		m.notice, m.noticeErr = why, true
+	if refusal, ok := m.canPickModel(); !ok {
+		m.notice, m.noticeErr = refusal.reason, true
 		return
 	}
 	rows := m.modelMatches()
