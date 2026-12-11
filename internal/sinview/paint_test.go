@@ -246,13 +246,14 @@ func TestToolBlockSummaryWrapsTheCommand(t *testing.T) {
 		var painted []string
 		for _, row := range rows[1 : len(rows)-1] {
 			// The row is the edge and the body: the summary's ink is the
-			// body's run, one cell in.
-			if got := row[len(row)-1].FG; got != th.Palette.RailDim {
-				t.Errorf("%d: a summary row is not dim: %+v", width, got)
+			// body's run, one cell in. A bash command outranks its dump, so
+			// the summary paints RailHeader.
+			if got := row[len(row)-1].FG; got != th.Palette.RailHeader {
+				t.Errorf("%d: a summary row is not the header ink: %+v", width, got)
 			}
 			painted = append(painted, strings.TrimRight(panelText(t, row), " "))
 		}
-		if got := rows[len(rows)-1][len(rows[len(rows)-1])-1].FG; got != blockBodyInk("bash") {
+		if got := rows[len(rows)-1][len(rows[len(rows)-1])-1].FG; got != blockRank("bash").body {
 			t.Errorf("%d: the body row is not in the tool's ink: %v", width, got)
 		}
 		shown := want
@@ -522,46 +523,59 @@ func TestToolBlockStartsWithTheEdge(t *testing.T) {
 	}
 }
 
-// TestToolBlockRanksTheInk pins the body ink by what a tool's output is for: the
-// tools whose output is the answer paint in the body's ink, the tools whose
-// output the operator already knows paint dim, and a tool this build has not met
-// keeps the body's ink. The args summary is dim for every tool.
+// TestToolBlockRanksTheInk pins the ranking by what a tool's output is for. The
+// values are exact RGB, so a future palette shift cannot silently re-invert the
+// order: on the block tint RailText is 11.65:1, RailHeader 6.01:1 and RailDim
+// 4.60:1, so a command must outshine its own dump and an answer must outshine
+// its command.
 func TestToolBlockRanksTheInk(t *testing.T) {
-	answer := []string{"read", "code", "ask", "mcp__svc__lookup", "tool_search", "unknown_tool_v9"}
-	context := []string{"bash", "write", "edit", "BASH"}
-	for _, name := range answer {
-		if got := blockBodyInk(name); got != th.Palette.RailText {
-			t.Errorf("%s paints its body in %v, want the body's ink", name, got)
+	// The command ranking: the summary is the artefact, the dump is context.
+	for _, name := range []string{"bash", "write", "edit", "BASH"} {
+		rank := blockRank(name)
+		if rank.summary != (theme.RGB{R: 166, G: 169, B: 189}) { // RailHeader
+			t.Errorf("%s paints its summary in %v, want RailHeader", name, rank.summary)
+		}
+		if rank.body != (theme.RGB{R: 143, G: 147, B: 168}) { // RailDim
+			t.Errorf("%s paints its body in %v, want RailDim", name, rank.body)
 		}
 	}
-	for _, name := range context {
-		if got := blockBodyInk(name); got != th.Palette.RailDim {
-			t.Errorf("%s paints its body in %v, want the dim ink", name, got)
+	// The answer ranking: the dump is the answer, the command is context. An
+	// unknown name keeps it, so a new tool is never demoted by default.
+	for _, name := range []string{"read", "code", "ask", "mcp__svc__lookup", "tool_search", "unknown_tool_v9", ""} {
+		rank := blockRank(name)
+		if rank.summary != (theme.RGB{R: 143, G: 147, B: 168}) { // RailDim
+			t.Errorf("%s paints its summary in %v, want RailDim", name, rank.summary)
 		}
-	}
-	if blockBodyInk("") != th.Palette.RailText {
-		t.Error("a nameless tool paints dim: a new tool is dimmed by default")
+		if rank.body != (theme.RGB{R: 233, G: 234, B: 241}) { // RailText
+			t.Errorf("%s paints its body in %v, want RailText", name, rank.body)
+		}
 	}
 
-	// The painted rows say the same: a bash body is dim, a read body is not,
-	// and every block's summary is dim.
-	for _, c := range []struct {
-		name string
-		want theme.RGB
-	}{
-		{"bash", th.Palette.RailDim},
-		{"read", th.Palette.RailText},
-	} {
-		rows := blockRowsAt(40, c.name, `{"command":"ls","path":"a.go"}`, "ok")
-		body := rows[len(rows)-1]
-		if got := body[len(body)-1].FG; got != c.want {
-			t.Errorf("%s: the body row paints %v, want %v", c.name, got, c.want)
+	// The painted rows say the same, and the ranking is a real order: the
+	// summary of a bash block outshines every body row of it, and the body of
+	// a read block outshines the summary row.
+	bash := blockRowsAt(40, "bash", `{"command":"ls","path":"a.go"}`, "line one\nline two\n")
+	bashSummary := bash[1][len(bash[1])-1].FG
+	if bashSummary != (theme.RGB{R: 166, G: 169, B: 189}) {
+		t.Errorf("the bash summary paints %v, want RailHeader", bashSummary)
+	}
+	for y, row := range bash[2:] {
+		if got := row[len(row)-1].FG; got != (theme.RGB{R: 143, G: 147, B: 168}) {
+			t.Errorf("the bash body row %d paints %v, want RailDim", y, got)
 		}
-		if len(rows) > 2 {
-			summary := rows[1]
-			if got := summary[len(summary)-1].FG; got != th.Palette.RailDim {
-				t.Errorf("%s: the summary row paints %v, want the dim ink", c.name, got)
-			}
+		if got := bashSummary; got == (theme.RGB{R: 143, G: 147, B: 168}) {
+			t.Errorf("the bash summary ties its dump at row %d", y)
+		}
+	}
+
+	read := blockRowsAt(40, "read", `{"path":"a.go"}`, "line one\nline two\n")
+	readSummary := read[1][len(read[1])-1].FG
+	if readSummary != (theme.RGB{R: 143, G: 147, B: 168}) {
+		t.Errorf("the read summary paints %v, want RailDim", readSummary)
+	}
+	for y, row := range read[2:] {
+		if got := row[len(row)-1].FG; got != (theme.RGB{R: 233, G: 234, B: 241}) {
+			t.Errorf("the read body row %d paints %v, want RailText", y, got)
 		}
 	}
 }

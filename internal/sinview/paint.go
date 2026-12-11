@@ -1203,7 +1203,8 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	inner := max(width-blockOverhead, 1)
 	out := [][]segment.Seg{m.blockTitle(width, c, edge)}
 	summaryText := toolSummary(c.args)
-	summary := blockInks{body: th.Palette.RailDim, edge: edge}
+	rank := blockRank(c.name)
+	summary := blockInks{body: rank.summary, edge: edge}
 	for _, line := range summaryBody(summaryText, inner, m.toolSummaryRows(summaryText)) {
 		out = append(out, m.blockDimLine(width, line, summary))
 	}
@@ -1216,24 +1217,33 @@ func (m *model) blockRows(width int, c blockCall) [][]segment.Seg {
 	default:
 		body = toolBody(c.result, inner, m.toolLines())
 	}
-	ink := blockInks{body: blockBodyInk(c.name), edge: edge}
+	ink := blockInks{body: rank.body, edge: edge}
 	for _, line := range body {
 		out = append(out, m.blockLine(width, line, ink))
 	}
 	return out
 }
 
-// blockBodyInk is the ink a tool's body rows paint, ranked by what the output is
-// for. A tool whose output is the answer paints in the body's ink. A tool whose
-// output the operator usually already knows, and whose command is what they came
-// for, paints dim. An unknown name keeps the body's ink, so a tool this table
-// has not met is never dimmed by default.
-func blockBodyInk(name string) theme.RGB {
+// blockInkRank is the two inks a tool's block paints its content in, ranked by
+// what the output is for. One table, read once per block, so the summary and the
+// body can never drift apart.
+type blockInkRank struct {
+	summary theme.RGB
+	body    theme.RGB
+}
+
+// blockRank reads the ranking for one tool's name. For bash, write and edit the
+// command is the artefact and the dump is context, so the summary paints
+// RailHeader, brighter than the body's RailDim. For read, code, ask and any mcp
+// call the output is the answer, so the summary paints RailDim and the body
+// RailText. An unknown name keeps the answer ranking, because a new tool's
+// output is more likely the answer than noise.
+func blockRank(name string) blockInkRank {
 	switch strings.ToLower(name) {
 	case "bash", "write", "edit":
-		return th.Palette.RailDim
+		return blockInkRank{summary: th.Palette.RailHeader, body: th.Palette.RailDim}
 	}
-	return th.Palette.RailText
+	return blockInkRank{summary: th.Palette.RailDim, body: th.Palette.RailText}
 }
 
 // blockStateInk is the colour of the call's edge and its name: a call still out
