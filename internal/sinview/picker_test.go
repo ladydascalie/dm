@@ -46,10 +46,18 @@ func bodyLines(m *model) []string {
 	return out
 }
 
-// contentOf is one body line with the layout's margins trimmed off.
+// contentOf is one body line with the layout's margins trimmed off. It counts
+// cells and not bytes, because a body row can hold a multi-byte glyph: the
+// session list marks the open log, and ▸ is three bytes in one cell.
 func contentOf(m *model, line string) string {
 	l := m.layoutOf()
-	return line[l.margin : l.margin+l.width]
+	rest := line
+	for skip := l.margin; skip > 0; skip-- {
+		g, w := cells.FirstCluster(rest)
+		rest = rest[len(g):]
+		skip -= w - 1
+	}
+	return cells.Clip(rest, l.width)
 }
 
 // transcriptTail is the last row the transcript paints, without its padding.

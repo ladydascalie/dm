@@ -598,3 +598,56 @@ func TestSessionFileRecordReplays(t *testing.T) {
 		t.Fatalf("file record = %+v, want the path and hash", recs[1])
 	}
 }
+
+// TestReadSessionTailCutsAtARecordBoundary proves the tail reader keeps whole
+// records: the record the byte cut lands inside is dropped, so a preview never
+// paints half a line. It also proves the reader writes nothing: a log the
+// operator has not chosen is not one this run may append to.
+func TestReadSessionTailCutsAtARecordBoundary(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "log.jsonl")
+	var b strings.Builder
+	for i := 1; i <= 50; i++ {
+		fmt.Fprintf(&b, "{\"kind\":\"msg\",\"seq\":%d,\"msg\":{\"role\":\"user\",\"content\":\"line %d\"}}\n", i, i)
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A size that lands in the middle of a record, not on its newline.
+	recs := ReadSessionTail(path, before.Size()/2+7)
+	if len(recs) == 0 {
+		t.Fatal("the tail read no record")
+	}
+	for _, r := range recs {
+		if r.Msg == nil || r.Msg.Content == "" {
+			t.Fatalf("the tail holds a cut record: %+v", r)
+		}
+	}
+	if last := recs[len(recs)-1].Msg.Content; last != "line 50" {
+		t.Fatalf("the tail ends at %q, want the newest record", last)
+	}
+	if len(recs) >= 50 {
+		t.Fatalf("the tail read all %d records, so the size did not bound it", len(recs))
+	}
+
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Size() != before.Size() {
+		t.Fatalf("the reader changed the log: %d bytes became %d", before.Size(), after.Size())
+	}
+}
+
+// TestReadSessionTailToleratesAMissingLog proves the reader answers a missing
+// path with nothing: a list whose selected row has no file yet still paints.
+func TestReadSessionTailToleratesAMissingLog(t *testing.T) {
+	if recs := ReadSessionTail(filepath.Join(t.TempDir(), "gone.jsonl"), 1024); len(recs) != 0 {
+		t.Fatalf("a missing log answered %d records", len(recs))
+	}
+}

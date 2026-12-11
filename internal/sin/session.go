@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -197,14 +198,7 @@ func (s *Session) load() error {
 		b = b[:cut]
 	}
 
-	for _, line := range bytes.Split(b, []byte("\n")) {
-		if len(line) == 0 {
-			continue
-		}
-		var r Record
-		if err := json.Unmarshal(line, &r); err != nil {
-			continue
-		}
+	for _, r := range parseRecords(b) {
 		if r.Seq > s.seq {
 			s.seq = r.Seq
 		}
@@ -228,6 +222,57 @@ func (s *Session) load() error {
 		s.recs = append(s.recs, r)
 	}
 	return nil
+}
+
+// parseRecords reads a log's lines into records. A line the parser rejects is
+// skipped: a torn tail is one line, not a lost conversation. A session's own
+// replay and a door that only reads a log share this, so a preview says what
+// the resumed session would say.
+func parseRecords(b []byte) []Record {
+	var out []Record
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var r Record
+		if err := json.Unmarshal(line, &r); err != nil {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// ReadSessionTail reads the last size bytes of a log and returns their records.
+// A door that previews a log must not read a 50 MB conversation on every
+// keystroke, and the tail is what a preview shows: the recent turns. The record
+// the cut lands in is dropped, because half a record is no record.
+//
+// It never opens the log for writing. A log the operator has not chosen is not
+// one this run may append to, so OpenSession is wrong for a preview.
+func ReadSessionTail(path string, size int64) []Record {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	off := max(info.Size()-size, 0)
+	b, err := io.ReadAll(io.NewSectionReader(f, off, info.Size()-off))
+	if err != nil {
+		return nil
+	}
+	if off > 0 {
+		i := bytes.IndexByte(b, '\n')
+		if i < 0 {
+			return nil
+		}
+		b = b[i+1:]
+	}
+	return parseRecords(b)
 }
 
 func (s *Session) append(msg Message) error {
