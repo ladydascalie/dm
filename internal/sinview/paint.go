@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -1343,26 +1342,106 @@ func (m *model) blockRow(width int, text string, fg theme.RGB) []segment.Seg {
 	}}
 }
 
-// headerRow names the session, the workspace and the model. The bill stays in
-// the footer, the row that holds what changes every turn. The workspace is
-// named because a view started in the wrong directory looks exactly like the
-// right one otherwise, and its tools are rooted in it.
+// headerFloor is the cells the left half keeps before the bill gives way. A
+// header with no name says nothing about where the view runs, which is the one
+// reason the name is there at all, so the bill elides into its own tail instead
+// of crowding the name off a narrow pane.
+const headerFloor = 8
+
+// headerRow is the frame's identity and its bill: the workspace's base name,
+// then the model, on the left; the measured bill flush right. The base name is
+// the working directory's last path element, because that is the part worth
+// reading; when the pane is too narrow for the whole name it is cut from the
+// head, so the end of the name is what survives and two checkouts whose names
+// differ at the end still read apart. The session is not named: the screen is
+// one conversation, so its name is the one fact the header can do without, and
+// the bill is the fact that moves every turn.
 func (m *model) headerRow(l layout) []segment.Seg {
-	where := " · " + m.session
-	if m.session == "" {
-		// The startup picker has no session yet; naming it "resume" says what
-		// the screen is waiting for.
-		where = " · resume"
+	model := shortModel(m.modelID)
+	name, sep := "", ""
+	if m.workspace != "" {
+		// filepath.Base drops a trailing separator, so a path written with one
+		// still paints the directory's own name.
+		name, sep = filepath.Base(m.workspace), " · "
 	}
-	if ws := workspaceLabel(m.workspace); ws != "" {
-		where += " · " + ws
+	var right []segment.Seg
+	if bill := m.meter(); bill != "" {
+		right = append(right, segment.Seg{Text: bill, FG: m.meterFG(), BG: th.Palette.RailBG})
 	}
-	where += " · " + shortModel(m.modelID)
-	left := []segment.Seg{
-		{Text: "sin", FG: th.Palette.RailHeader, BG: th.Palette.RailBG, Bold: true},
-		{Text: where, FG: th.Palette.RailDim, BG: th.Palette.RailBG},
+	// The bill gives way down to one cell so the left half keeps its floor: a
+	// narrow pane still names where the view runs.
+	right = trimRight(right, max(l.width-headerFloor-1, 1))
+	left := headerLeft(name, sep, model, l.width-segment.SegCells(right)-1)
+	return m.row(l, spread(left, right, l.width))
+}
+
+// headerLeft is the header's left half in the room the bill leaves: the base
+// name, then the model. The name is the half that says where the view runs, so
+// it is served first and cut from the head when the pane is narrow, which keeps
+// the end of the name. The model follows only when the whole name fits, because
+// a model clipped to two cells is not a name an operator can use.
+func headerLeft(name, sep, model string, room int) []segment.Seg {
+	if room < 1 {
+		return nil
 	}
-	return m.row(l, spread(left, nil, l.width))
+	if name == "" {
+		return []segment.Seg{{Text: cells.Clip(model, room), FG: th.Palette.RailDim, BG: th.Palette.RailBG}}
+	}
+	nameSeg := func(text string) segment.Seg {
+		return segment.Seg{Text: text, FG: th.Palette.RailHeader, BG: th.Palette.RailBG, Bold: true}
+	}
+	modelSeg := func(text string) segment.Seg {
+		return segment.Seg{Text: sep + text, FG: th.Palette.RailDim, BG: th.Palette.RailBG}
+	}
+	// The whole name and the whole model, when the row holds both.
+	if rest := room - cells.Cells(name) - cells.Cells(sep); rest >= cells.Cells(model) {
+		return []segment.Seg{nameSeg(name), modelSeg(model)}
+	}
+	// The whole name alone, with as much model as the rest of the row buys.
+	if rest := room - cells.Cells(name) - cells.Cells(sep); rest > 0 {
+		return []segment.Seg{nameSeg(name), modelSeg(cells.Clip(model, rest))}
+	}
+	return []segment.Seg{nameSeg(cells.ClipTail(name, room))}
+}
+
+// billSep is the separator the bill's fields are joined by. The bill is built
+// from fields: the measured prompt, the session cost, the open turn's cost, its
+// round count and the share of the window.
+const billSep = " · "
+
+// trimRight cuts a run from its head so it fits budget cells, marking the cut
+// with the elide mark. A run that already fits is untouched.
+//
+// The cut lands on a field boundary, never inside one. A bill cut mid-number
+// paints a fragment like "$0.42000…" with no unit beside it, and a cut just past
+// a separator leaves the separator leading the run, so the row reads
+// "dm · mod · $0.42000". So the fold keeps the last whole fields that fit and
+// drops the rest: a folded bill is a whole field or fields, or it is absent.
+func trimRight(segs []segment.Seg, budget int) []segment.Seg {
+	if segment.SegCells(segs) <= budget {
+		return segs
+	}
+	// The bill is one run of plain text, so its fields are a split of its
+	// string.
+	var text string
+	for _, seg := range segs {
+		text += seg.Text
+	}
+	fields := strings.Split(text, billSep)
+	// The mark and its space lead, and whole fields follow: "… · 1% of 1M" or
+	// "… $0.42000". One shape, whether or not the cut landed on a boundary.
+	lead := th.Glyphs.ElideMark() + " "
+	for kept := len(fields) - 1; kept >= 1; kept-- {
+		form := lead + strings.Join(fields[len(fields)-kept:], billSep)
+		if cells.Cells(form) > budget {
+			continue
+		}
+		out := append([]segment.Seg{}, segs...)
+		out[0].Text = form
+		return out[:1]
+	}
+	// No whole field fits: the bill is absent rather than a fragment of one.
+	return nil
 }
 
 // The meter's two warnings, as a share of the model's window. Amber says the
@@ -1389,27 +1468,9 @@ func (m *model) meterFG() theme.RGB {
 	return th.Palette.RailDim
 }
 
-// workspaceLabel is the working directory as the operator reads it: home
-// written as ~. The header's spread elides the tail when it does not fit.
-func workspaceLabel(path string) string {
-	if path == "" {
-		return ""
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return path
-	}
-	if rest, ok := strings.CutPrefix(path, home+string(filepath.Separator)); ok {
-		return "~" + string(filepath.Separator) + rest
-	}
-	if path == home {
-		return "~"
-	}
-	return path
-}
-
 // meter is the measured bill, read from the same snapshot the rows are built
-// from. The footer paints last, so the body's own read has warmed the cache.
+// from. The header paints the bill first, and reading it builds the transcript,
+// so the body's own read hits the cache this one warmed.
 func (m *model) meter() string {
 	if m.log == nil {
 		return ""
@@ -1418,20 +1479,75 @@ func (m *model) meter() string {
 	return m.bill
 }
 
+// ruleLead is the rule glyphs before the busy caption: enough that the row
+// reads as a rule that has started, short enough to leave the caption its
+// label. It gives way first when the pane is narrow.
+const ruleLead = 6
+
 // ruleRow is the horizontal rule above the prompt. It is the dim grey for a
 // message to the model, because the rule is chrome. It is the warn amber for a
 // command, because the mode is the widest mark the frame has and the bar that
 // separates the input from the content should say so too.
+//
+// While a turn runs the row sets the spinner and its label into the rule. The
+// spinner belongs on the row the frame always paints, so the busy mark is
+// steady there instead of arriving and leaving with a status line. An idle rule
+// is one unbroken run of glyphs, as it has always been.
 func (m *model) ruleRow(l layout) []segment.Seg {
 	fg := th.Palette.RailDim
 	if isLocalLine(m.prompt) {
 		fg = warnInk()
 	}
-	return m.row(l, []segment.Seg{{
-		Text: strings.Repeat(th.Glyphs.BorderHorizontal, l.width),
-		FG:   fg,
-		BG:   th.Palette.RailBG,
-	}})
+	rule := func(n int) string {
+		return strings.Repeat(th.Glyphs.BorderHorizontal, max(n, 0))
+	}
+	caption, head := m.ruleCaption(l.width)
+	if caption == "" {
+		return m.row(l, []segment.Seg{{Text: rule(l.width), FG: fg, BG: th.Palette.RailBG}})
+	}
+	return m.row(l, []segment.Seg{
+		{Text: rule(head), FG: fg, BG: th.Palette.RailBG},
+		{Text: caption, FG: th.States["working"].Colour, BG: th.Palette.RailBG},
+		{Text: rule(l.width - head - cells.Cells(caption)), FG: fg, BG: th.Palette.RailBG},
+	})
+}
+
+// ruleCaption is the busy mark as the rule paints it, and the rule glyphs that
+// lead it. The mark is a space, the spinner frame, the label, then a space. It
+// is empty when no turn is running, and empty when the row cannot hold the
+// spinner with one glyph of rule on either side, because a rule that reads as
+// no rule at all is worse than no busy mark.
+//
+// The lead is ruleLead while the row has room, and shrinks before the label
+// does. A label wider than what is left is clipped, then dropped whole, so the
+// row never paints past the pane and never loses the rule it is.
+func (m *model) ruleCaption(width int) (caption string, head int) {
+	if !m.busy {
+		return "", 0
+	}
+	label := m.busyLabel()
+	bare := " " + spinnerFrames[m.spin%len(spinnerFrames)] + " "
+	// The two spaces around the spinner's row, and the one after it. Two more
+	// cells are the rule's own, one each side.
+	if cells.Cells(bare)+3 > width {
+		return "", 0
+	}
+	// fit clips the label to what the row holds once the lead, the trailing
+	// space and the cells of rule are paid for. A clipped label may end on the
+	// space the cut landed in, so the cut is trimmed.
+	fit := func(room int) string {
+		return strings.TrimRight(cells.Clip(label, room), " ")
+	}
+	room := width - ruleLead - cells.Cells(bare) - 2
+	if room >= 1 {
+		return bare + fit(room) + " ", ruleLead
+	}
+	// No room for a lead: keep one glyph each side and clip the label to fit.
+	room = width - cells.Cells(bare) - 3
+	if room < 1 {
+		return bare, min(ruleLead, width-cells.Cells(bare)-1)
+	}
+	return bare + fit(room) + " ", 1
 }
 
 // promptMaxRows caps the prompt block. A line with more rows than this keeps
@@ -1713,8 +1829,12 @@ func (m *model) stripRow(l layout) []segment.Seg {
 	return m.row(l, segs)
 }
 
-// footerRow is the status pinned right: a notice, the busy spinner, or the
-// bill. No key hint is here: /keybindings lists the keys on demand.
+// footerRow is the row that speaks only when it has something to say: a notice,
+// the scroll position, the picker's keys, or the busy mark when the rule has no
+// row to carry it. The bill lives on the header and the busy mark lives in the
+// rule, so an idle frame paints plain ground here and the chrome stays off the
+// operator's eye. The layout keeps the row either way, so nothing jumps when the
+// footer has a word to add.
 func (m *model) footerRow(l layout) []segment.Seg {
 	// Only the picker wears a bar: its keys are the only ones live behind it,
 	// and it has no command line to reach /keybindings from.
@@ -1726,9 +1846,12 @@ func (m *model) footerRow(l layout) []segment.Seg {
 			{Keys: []string{"esc"}, Label: "quit"},
 		}
 	}
+	if len(hints) == 0 && m.notice == "" && m.scrollLabel() == "" && !m.busyHere(l) {
+		return m.row(l, m.ground(l.width))
+	}
 	bar := hintbar.Bar{
 		Hints: hints,
-		Right: m.statusSegs(),
+		Right: m.statusSegs(l),
 	}
 	segs := segment.ClipSegs(bar.Segments(l.width, th), l.width)
 	if pad := l.width - segment.SegCells(segs); pad > 0 {
@@ -1741,37 +1864,90 @@ func (m *model) footerRow(l layout) []segment.Seg {
 	return m.row(l, segs)
 }
 
-// statusSegs is the footer's right side: what the last action said, the turn in
-// flight, or the measured bill, then the scroll position while the operator is
-// away from the tail.
-func (m *model) statusSegs() []segment.Seg {
-	var segs []segment.Seg
-	switch {
-	case m.notice != "":
+// busyLabel is the word the busy mark carries: the run's own label, or the
+// fallback when the run named none.
+func (m *model) busyLabel() string {
+	if m.label == "" {
+		return "thinking"
+	}
+	return m.label
+}
+
+// busyHere reports whether the footer is the frame's only home for the busy
+// mark. The rule is the mark's primary home, but layoutOf drops the rule on a
+// frame too short and ruleCaption refuses it on a row too narrow, and a turn
+// that runs with no mark anywhere reads as a hung program. So the mark falls
+// back to the footer in exactly the case where the rule cannot paint it: when
+// there is no rule row, or when the rule has no caption to paint. The rule keeps
+// the mark whenever it can carry one, so the fallback never doubles it.
+func (m *model) busyHere(l layout) bool {
+	if !m.busy {
+		return false
+	}
+	caption, _ := m.ruleCaption(l.width)
+	return l.rule < 0 || caption == ""
+}
+
+// statusSegs is the footer's right side: what the last action said, then the
+// busy mark while it has nowhere else to go, then the scroll position while the
+// operator is away from the tail. The bill is not here: it is the header's.
+//
+// The mark is reserved its cells before the notice is given any. hintbar gives
+// the right-hand runs the cells the hints leave and clips them from the head, so
+// a mark appended after a long notice is the run that disappears, and a turn
+// that paints no mark reads as a hung program. A clipped notice still reads as a
+// notice, so the notice yields: that is the only order that keeps the mark on
+// every frame the rule cannot carry it.
+func (m *model) statusSegs(l layout) []segment.Seg {
+	spacer := segment.Seg{Text: "  ", FG: th.Palette.RailBG, BG: th.Palette.RailBG}
+	spacerCells := segment.SegCells([]segment.Seg{spacer})
+
+	// The mark first, clipped only by the whole row: it survives every notice.
+	var mark []segment.Seg
+	if m.busyHere(l) {
+		text := spinnerFrames[m.spin%len(spinnerFrames)] + " " + m.busyLabel()
+		mark = segment.ClipSegs([]segment.Seg{
+			{Text: text, FG: th.States["working"].Colour, BG: th.Palette.RailBG},
+		}, max(l.width, 0))
+	}
+	var scroll []segment.Seg
+	if label := m.scrollLabel(); label != "" {
+		scroll = []segment.Seg{{Text: label, FG: th.Palette.BarAccent, BG: th.Palette.RailBG}}
+	}
+
+	// What the notice may spend: the row, less the mark, the scroll position and
+	// the gaps that separate them.
+	room := max(l.width, 0) - segment.SegCells(mark) - segment.SegCells(scroll)
+	if len(mark) > 0 && len(scroll) > 0 {
+		room -= spacerCells
+	}
+	if len(mark) > 0 || len(scroll) > 0 {
+		room -= spacerCells
+	}
+	var notice []segment.Seg
+	if m.notice != "" && room > 0 {
 		fg := th.Palette.RailDim
 		if m.noticeErr {
 			fg = th.States["error"].Colour
 		}
-		segs = []segment.Seg{{Text: sanitize(m.notice, 0), FG: fg, BG: th.Palette.RailBG}}
-	case m.busy:
-		label := m.label
-		if label == "" {
-			label = "thinking"
-		}
-		text := spinnerFrames[m.spin%len(spinnerFrames)] + " " + label
-		segs = []segment.Seg{{Text: text, FG: th.States["working"].Colour, BG: th.Palette.RailBG}}
-	default:
-		if meter := m.meter(); meter != "" {
-			segs = []segment.Seg{{Text: meter, FG: m.meterFG(), BG: th.Palette.RailBG}}
-		}
+		notice = segment.ClipSegs([]segment.Seg{
+			{Text: sanitize(m.notice, 0), FG: fg, BG: th.Palette.RailBG},
+		}, room)
 	}
-	if label := m.scrollLabel(); label != "" {
+
+	segs := append([]segment.Seg{}, notice...)
+	for _, group := range [][]segment.Seg{mark, scroll} {
+		if len(group) == 0 {
+			continue
+		}
 		if len(segs) > 0 {
-			segs = append(segs, segment.Seg{Text: "  ", FG: th.Palette.RailBG, BG: th.Palette.RailBG})
+			segs = append(segs, spacer)
 		}
-		segs = append(segs, segment.Seg{Text: label, FG: th.Palette.BarAccent, BG: th.Palette.RailBG})
+		segs = append(segs, group...)
 	}
-	return segs
+	// The row is the pane's: a run that still overflows is cut here, never left
+	// to push the row past the edge.
+	return segment.ClipSegs(segs, max(l.width, 0))
 }
 
 // scrollLabel is how far up the transcript the operator has gone, as a share of

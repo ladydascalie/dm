@@ -486,8 +486,79 @@ func TestRunPrintsOneFrame(t *testing.T) {
 			t.Errorf("row %d is %d cells, want 60", i, got)
 		}
 	}
-	if !strings.Contains(view, "sin · work · ") {
-		t.Errorf("frame does not name the session:\n%s", view)
+	// The header names the workspace and the model, never the session. The
+	// check is on the session's own run, not a substring of the row: a checkout
+	// called sin-* or work legitimately paints that word.
+	if headerNamesSession(view, "work") {
+		t.Errorf("frame names the session:\n%s", view)
+	}
+}
+
+// headerNamesSession reports whether a painted frame's header names id as the
+// session. The header carries the workspace's base name and the model, so a
+// substring search for the id or for "sin" trips on a checkout legitimately
+// named sin-* or a model whose vendor is main.
+//
+// The header's shape is the whole check: the row is `<workspace> · <model>`,
+// with the model's short name last. A session id is not painted at all, so the
+// absence is read off the row's own shape rather than by looking for a word that
+// may legally be a directory or a vendor. Anything between the name and the
+// model would be the session this checks for.
+func headerNamesSession(frame, id string) bool {
+	if id == "" {
+		return false
+	}
+	header := ""
+	for _, line := range strings.Split(frame, "\n") {
+		if row := strings.TrimSpace(line); row != "" {
+			header = row
+			break
+		}
+	}
+	if header == "" {
+		return false
+	}
+	runs := strings.Split(header, "·")
+	if len(runs) <= 2 {
+		// The shape is `<name> · <model>`, or the model alone. No room for a
+		// session, so none is painted.
+		return false
+	}
+	for _, run := range runs[1 : len(runs)-1] {
+		if strings.TrimSpace(run) == id {
+			return true
+		}
+	}
+	return false
+}
+
+// TestHeaderNamesSessionSeesOnlyASession pins the helper the absence checks use.
+// The header is `<workspace> · <model>`, so a checkout named sin-* or a model
+// whose vendor is main must not read as a session, and a row that really does
+// carry one must be caught. Without this, the three absence checks could pass by
+// the helper returning false for everything.
+func TestHeaderNamesSessionSeesOnlyASession(t *testing.T) {
+	for _, tc := range []struct {
+		frame string
+		want  bool
+	}{
+		{" dm · model\n", false},
+		{" sin · main\n", false},
+		{" work · main\n", false},
+		{" model\n", false},
+		{"\n\n dm · model\n", false},
+		{" dm · work · model\n", true},
+		{" sin · work · model\n", true},
+	} {
+		if got := headerNamesSession(tc.frame, "work"); got != tc.want {
+			t.Errorf("headerNamesSession(%q) = %v, want %v", tc.frame, got, tc.want)
+		}
+	}
+	// And a real frame from a real model names no session.
+	m := modelFor(t, fakeLog(t, "work", userRecord("go")), 80, 20)
+	m.workspace = "/home/b/Code/sin"
+	if headerNamesSession(m.view(), "work") {
+		t.Fatalf("a checkout named sin trips the check:\n%s", m.view())
 	}
 }
 

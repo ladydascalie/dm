@@ -15,6 +15,16 @@ import (
 	"dm/internal/sin"
 )
 
+// contains reports whether a list holds name.
+func contains(names []string, name string) bool {
+	for _, got := range names {
+		if got == name {
+			return true
+		}
+	}
+	return false
+}
+
 // sinHome points sin at a temp home, config and state, and writes one
 // config.kdl body. No key is reachable, so a door that prints cannot be said to
 // have printed because a real credential was found.
@@ -153,7 +163,8 @@ func TestRunMissingKeyKeepsItsBehaviour(t *testing.T) {
 }
 
 // TestRunValidFileStillAnswers proves a good file reaches the doors unchanged:
-// the report and the frame print and leave 0.
+// the report prints the settings the file set, the one-frame path paints a
+// header carrying the model that same file named, and both leave 0.
 func TestRunValidFileStillAnswers(t *testing.T) {
 	sinHome(t, "model \"someone/else\"\nturn-limit 1500\n")
 
@@ -169,19 +180,82 @@ func TestRunValidFileStillAnswers(t *testing.T) {
 		t.Fatalf("--config printed:\n%s", out.String())
 	}
 
+	// The frame must carry the model the file named, not merely end in silence:
+	// a path that printed nothing at all would satisfy an absence check.
 	out.Reset()
 	if code := Run(t.Context(), Options{Once: true, Width: 40, Height: 8, Session: "work", Out: &out}); code != 0 {
 		t.Fatalf("--once left %d", code)
 	}
-	if !strings.Contains(out.String(), "sin · work") {
-		t.Fatalf("--once printed no frame:\n%s", out.String())
+	if got := out.String(); !strings.Contains(got, shortModel("someone/else")) {
+		t.Fatalf("--once painted no header naming the model:\n%s", got)
+	}
+	// The header names no session, checked on the session's own run rather than
+	// on a substring of the row, which the model or the workspace can trip.
+	if headerNamesSession(out.String(), "work") {
+		t.Fatalf("--once named the session:\n%s", out.String())
+	}
+}
+
+// TestRunContinuesTheSessionItNames pins the guard the header can no longer
+// give: the header names no session, so a run's choice of log is read from the
+// files it opened. A run with -s main opens main.jsonl and appends to it rather
+// than minting a fresh log, which is the door that keeps a conversation.
+func TestRunContinuesTheSessionItNames(t *testing.T) {
+	sinHome(t, "")
+	work := t.TempDir()
+	t.Chdir(work)
+
+	sessions, err := sin.SessionRoot(filepath.Join(os.Getenv("XDG_STATE_HOME"), "sin"), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sessions, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	named := filepath.Join(sessions, "main.jsonl")
+	first := `{"kind":"msg","ts":"2025-01-02T03:04:05Z","seq":1,"msg":{"role":"user","content":"earlier"}}` + "\n"
+	if err := os.WriteFile(named, []byte(first), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	if code := Run(t.Context(), Options{Once: true, Width: 40, Height: 8, Session: "main", Out: &out, ErrOut: &errOut}); code != 0 {
+		t.Fatalf("-s main left %d: %s", code, errOut.String())
+	}
+
+	// The file the run named still holds what it held, and no other log was
+	// minted beside it.
+	got, err := os.ReadFile(named)
+	if err != nil {
+		t.Fatalf("the named log is gone: %v", err)
+	}
+	if !strings.Contains(string(got), "earlier") {
+		t.Fatalf("main.jsonl no longer holds its record:\n%s", got)
+	}
+	entries, err := os.ReadDir(sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := 0
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".jsonl") {
+			logs++
+		}
+	}
+	if logs != 1 {
+		t.Fatalf("the root holds %d logs, want the named one alone", logs)
+	}
+
+	// And the run read that log rather than an empty one: the record it
+	// replayed is painted in the frame.
+	if !strings.Contains(out.String(), "earlier") {
+		t.Fatalf("-s main did not replay main.jsonl:\n%s", out.String())
 	}
 }
 
 // TestRunMintsAFreshLogWhenNoSessionIsNamed pins the default door: a run with no
 // Session continues nothing, so each run writes a log of its own under the
-// workspace root, the frame names it, and a named run still opens the name it
-// was given.
+// workspace root, and a named run still opens the name it was given.
 func TestRunMintsAFreshLogWhenNoSessionIsNamed(t *testing.T) {
 	sinHome(t, "")
 	work := t.TempDir()
@@ -200,66 +274,69 @@ func TestRunMintsAFreshLogWhenNoSessionIsNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var frames []string
 	for i := 0; i < 2; i++ {
 		var out, errOut bytes.Buffer
 		if code := Run(t.Context(), Options{Once: true, Width: 40, Height: 8, Out: &out, ErrOut: &errOut}); code != 0 {
 			t.Fatalf("--once left %d: %s", code, errOut.String())
 		}
-		frames = append(frames, out.String())
+		// The frame names no session, so it is painted and dropped: the logs
+		// this test reads are on disk.
 	}
 
-	opened := make([]string, 0, len(frames))
-	for _, frame := range frames {
-		id := frameSession(t, frame)
-		if id == "main" {
-			t.Fatalf("a run with no session continued main:\n%s", frame)
-		}
-		opened = append(opened, id)
-	}
-	if opened[0] == opened[1] {
-		t.Fatalf("two runs shared the log %q", opened[0])
-	}
-	// The workspace holds the fixture and the two fresh logs, and nothing else.
+	// The header names no session, so the log each run minted is read from the
+	// workspace root: the file a run opened is the evidence, and the fixture on
+	// disk is the log a run that wrongly continued "main" would have touched.
 	entries, err := os.ReadDir(sessions)
 	if err != nil {
 		t.Fatal(err)
 	}
-	logs := 0
+	var logs []string
 	for _, e := range entries {
 		if !e.IsDir() && strings.HasSuffix(e.Name(), ".jsonl") {
-			logs++
+			logs = append(logs, strings.TrimSuffix(e.Name(), ".jsonl"))
 		}
 	}
-	if logs != 3 {
-		t.Fatalf("the root holds %d logs, want main plus two fresh ones", logs)
+	if len(logs) != 3 {
+		t.Fatalf("the root holds %d logs, want main plus two fresh ones: %v", len(logs), logs)
+	}
+	if !contains(logs, "main") {
+		t.Fatalf("the fixture main is gone: %v", logs)
+	}
+	// Each run minted a log of its own, so two fresh ids sit beside main, and
+	// the fixture still holds only its own record.
+	fresh := 0
+	for _, id := range logs {
+		if id != "main" {
+			fresh++
+		}
+	}
+	if fresh != 2 {
+		t.Fatalf("the root holds %d fresh logs, want 2: %v", fresh, logs)
+	}
+	fixture, err := os.ReadFile(filepath.Join(sessions, "main.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(fixture), "\n"); got != 1 {
+		t.Fatalf("a run with no session appended to main: %d records, want the fixture's 1:\n%s", got, fixture)
 	}
 
-	// A named run still opens what it names.
+	// A named run still opens what it names, and leaves it a record plumper.
 	var out bytes.Buffer
 	if code := Run(t.Context(), Options{Once: true, Width: 40, Height: 8, Session: "main", Out: &out}); code != 0 {
 		t.Fatalf("-s main left %d", code)
 	}
-	if got := frameSession(t, out.String()); got != "main" {
-		t.Fatalf("-s main opened %q", got)
+	after, err := os.ReadFile(filepath.Join(sessions, "main.jsonl"))
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-// frameSession reads the session out of a painted frame's header, which reads
-// `sin · <session> · <workspace> · <model>`.
-func frameSession(t *testing.T, frame string) string {
-	t.Helper()
-	for _, line := range strings.Split(frame, "\n") {
-		row := strings.TrimSpace(line)
-		if !strings.HasPrefix(row, "sin · ") {
-			continue
-		}
-		if parts := strings.Split(row, " · "); len(parts) >= 3 {
-			return parts[1]
-		}
+	if string(after) != string(fixture) {
+		t.Fatalf("-s main wrote a fresh log instead of continuing main:\n%s", after)
 	}
-	t.Fatalf("the frame names no session:\n%s", frame)
-	return ""
+	// And it replayed the fixture, which is what the frame carries.
+	if !strings.Contains(out.String(), "earlier") {
+		t.Fatalf("-s main did not replay main:\n%s", out.String())
+	}
 }
 
 // TestRunRefusesBeforeTheFrame proves the guard sits above the branch that picks

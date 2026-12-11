@@ -156,7 +156,7 @@ func TestSinHeadlessFlags(t *testing.T) {
 			// frame and the header says which log it read.
 			name: "once still prints one frame",
 			args: []string{"sin", "--once", "--s", "main"},
-			want: []string{"sin · main · "},
+			want: []string{"· deepseek-v4.1-flash-1017"},
 		},
 	}
 
@@ -298,9 +298,9 @@ func TestSinStatsRefusesAnEmptyWorkspace(t *testing.T) {
 }
 
 // TestSinFreshByDefault pins the door that named this change: dm sin with no -s
-// starts a log of its own instead of continuing the last one. Two runs in a
-// row leave two logs, neither of them named main, and the frame names the log
-// it opened.
+// starts a log of its own instead of continuing the last one. Two runs in a row
+// leave two logs under the workspace root, neither of them named main. The
+// frame names no session any more, so the logs on disk are the evidence.
 func TestSinFreshByDefault(t *testing.T) {
 	work, sinDir := sinWork(t)
 	sessions, err := sin.SessionRoot(sinDir, work)
@@ -311,13 +311,14 @@ func TestSinFreshByDefault(t *testing.T) {
 	// log the frames name, and it is not the log --stats answers with.
 	before := logsIn(t, sessions)
 
-	var frames []string
+	// The frames name no session, so they are painted and dropped: the logs on
+	// disk are what this test reads.
 	for i := 0; i < 2; i++ {
-		frames = append(frames, testutil.CaptureStdout(t, func() {
+		testutil.CaptureStdout(t, func() {
 			if err := Run([]string{"sin", "--once"}); err != nil {
 				t.Fatalf("dm sin --once: %v", err)
 			}
-		}))
+		})
 	}
 
 	after := logsIn(t, sessions)
@@ -325,47 +326,63 @@ func TestSinFreshByDefault(t *testing.T) {
 		t.Fatalf("two runs left %d new logs, want 2: %v", len(after)-len(before), after)
 	}
 
-	// Each frame names the log its own run minted, and the two runs minted
-	// two different ones.
-	opened := make([]string, 0, 2)
-	for _, frame := range frames {
-		id := frameSession(t, frame)
-		if id == "main" || id == "" {
-			t.Fatalf("a run with no -s opened %q", id)
-		}
-		opened = append(opened, id)
-	}
-	if opened[0] == opened[1] {
-		t.Fatalf("two runs shared the log %q", opened[0])
-	}
-
 	// A named session is still continued, so the fresh default does not take
-	// the addressed door away.
+	// the addressed door away. The header names no session, so the log on disk
+	// is the evidence: main is still the one log it was, and still the newest
+	// read --stats answers with.
 	work2 := testutil.CaptureStdout(t, func() {
 		if err := Run([]string{"sin", "--once", "-s", "main"}); err != nil {
 			t.Fatalf("dm sin --once -s main: %v", err)
 		}
 	})
-	if got := frameSession(t, work2); got != "main" {
-		t.Fatalf("-s main opened %q", got)
+	if got := logsIn(t, sessions); len(got) != len(after) {
+		t.Fatalf("-s main minted a log of its own: %v, want no new log", got)
+	}
+	if !contains(after, "main") {
+		t.Fatalf("the workspace root lost main: %v", after)
+	}
+	if headerNamesSession(work2, "main") {
+		t.Fatalf("-s main named its session in the header:\n%s", work2)
 	}
 }
 
-// frameSession reads the session name out of a painted frame: the header reads
-// `sin · <session> · <workspace> · <model>`.
-func frameSession(t *testing.T, frame string) string {
-	t.Helper()
+// headerNamesSession reports whether a painted frame's header names id as the
+// session. The header carries the workspace's base name and the model, so a
+// substring search for the id trips on a checkout legitimately named sin-* or a
+// model whose vendor is main. The row's shape is `<workspace> · <model>`, so a
+// session id would be an extra run between them.
+func headerNamesSession(frame, id string) bool {
+	if id == "" {
+		return false
+	}
 	for _, line := range strings.Split(frame, "\n") {
 		row := strings.TrimSpace(line)
-		if !strings.HasPrefix(row, "sin · ") {
+		if row == "" {
 			continue
 		}
-		if parts := strings.Split(row, " · "); len(parts) >= 3 {
-			return parts[1]
+		runs := strings.Split(row, "·")
+		if len(runs) <= 2 {
+			return false
+		}
+		for _, run := range runs[1 : len(runs)-1] {
+			if strings.TrimSpace(run) == id {
+				return true
+			}
+		}
+		// The header is the first row with text on it, so one pass is enough.
+		return false
+	}
+	return false
+}
+
+// contains reports whether a list holds name.
+func contains(names []string, name string) bool {
+	for _, got := range names {
+		if got == name {
+			return true
 		}
 	}
-	t.Fatalf("the frame names no session:\n%s", frame)
-	return ""
+	return false
 }
 
 // logsIn is every session log a workspace root holds, by id.
