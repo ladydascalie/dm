@@ -158,6 +158,7 @@ func (s *server) snapshotLocked() *wire.Snapshot {
 		if ps := s.st.Panes[id]; ps != nil {
 			info.Name = ps.Name
 			info.Group = ps.Group
+			info.Owner = ps.Owner
 			info.Cols, info.Rows = ps.Cols, ps.Rows
 			if ps.Restarted {
 				info.Restart = true
@@ -242,6 +243,7 @@ func (s *server) fillPaneFactsLocked(info *wire.AllPane) {
 	if ps != nil {
 		info.Name = ps.Name
 		info.App = ps.App
+		info.Owner = ps.Owner
 		gi := s.gitFor(ps.Cwd)
 		info.Cwd = ps.Cwd
 		info.Root = gi.root

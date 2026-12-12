@@ -93,6 +93,10 @@ type PaneState struct {
 	// the default group, which holds every pane no split gave a group, so a
 	// state file written before groups existed loads with every pane in it.
 	Group string `json:"group,omitempty"`
+	// Owner is who owns a shelf pane, so a sweep can tell a live pane from an
+	// orphan. The value is free-form and sin owns its vocabulary: dm stores
+	// and echoes it, and does not interpret the string.
+	Owner string `json:"owner,omitempty"`
 }
 
 type State struct {
