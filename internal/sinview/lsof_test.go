@@ -105,3 +105,31 @@ func TestLsofSeesAHighDescriptor(t *testing.T) {
 		t.Fatal("a file held above fd 1024 read as not held; -d must not be passed")
 	}
 }
+
+// TestLsofMatchesThroughASymlink proves the comparison follows a symlink. macOS
+// is where this bites: /var and /tmp are symlinks into /private, t.TempDir()
+// hands out the unresolved form, and lsof reports the resolved one. Comparing
+// the raw strings there read a held file as not held, so the sweep would close a
+// live pane. This repo has a real macOS run in CI that caught exactly that; this
+// test pins the same shape on linux, where it can also run.
+func TestLsofMatchesThroughASymlink(t *testing.T) {
+	if _, err := exec.LookPath(lsofPath); err != nil {
+		t.Skipf("no lsof on this host: %v", err)
+	}
+	real := t.TempDir()
+	// A symlink to the directory, so the file is reachable by two names.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	name := filepath.Join(link, "held.jsonl")
+	pid := holdOpen(t, name)
+
+	// The symlinked path must match, and so must the resolved one: the code
+	// resolves both sides, so either spelling answers.
+	for _, want := range []string{name, filepath.Join(real, "held.jsonl")} {
+		if held, known := holdsFileViaLsof(pid, want); !held || !known {
+			t.Fatalf("a file held through a symlink read as held=%v known=%v for %q", held, known, want)
+		}
+	}
+}

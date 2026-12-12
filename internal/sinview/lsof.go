@@ -66,10 +66,7 @@ func holdsFileViaLsof(pid int, path string) (held, known bool) {
 		// Exit 1 is lsof's "nothing matched". Whether the process was visible
 		// at all is decided below, off its p line.
 	}
-	want := path
-	if abs, err := filepath.Abs(want); err == nil {
-		want = abs
-	}
+	want := resolveMatchPath(path)
 	seenPid, held := false, false
 	for _, line := range strings.Split(string(out), "\n") {
 		if line == "" {
@@ -83,7 +80,7 @@ func holdsFileViaLsof(pid int, path string) (held, known bool) {
 		case 'n':
 			// lsof writes " (deleted)" after a path whose file is gone; the log
 			// an owner holds is a live file, so strip it before comparing.
-			if name := strings.TrimSuffix(line[1:], " (deleted)"); name == want {
+			if resolveMatchPath(strings.TrimSuffix(line[1:], " (deleted)")) == want {
 				held = true
 			}
 		}
@@ -95,4 +92,21 @@ func holdsFileViaLsof(pid int, path string) (held, known bool) {
 		return false, false
 	}
 	return held, true
+}
+
+// resolveMatchPath puts a path into the form lsof prints, so the two can be
+// compared. lsof reports the real path: on macOS /var and /tmp are symlinks into
+// /private, and t.TempDir() hands out the unresolved form, so a raw string
+// compare reports "not held" for a file the owner really holds. That is the
+// unsafe direction, because the sweep would then close a live pane. A path that
+// cannot be resolved is used as given, which keeps the comparison exact for the
+// ordinary case.
+func resolveMatchPath(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	return p
 }
