@@ -11,7 +11,7 @@ The model is the layer data in `internal/arch/arch.go#Layers`. Top to bottom:
 that reads the model and the package graph, and no package imports it.
 
 A layer may import itself and the layers below it, never upward. The tree holds
-70 packages, 66 of them under `internal/`, and 232 import edges between them.
+72 packages, 67 of them under `internal/`, and 243 import edges between them.
 
 ```mermaid
 flowchart TD
@@ -29,7 +29,7 @@ no edge, because the model lets a tool read domain types and no tool does.
 
 | Layer | May import | Packages |
 | --- | --- | --- |
-| entry | entry, services, presentation, domain, leaf, tooling | `dm`, `cmd/dm-wasm`, `cmd/esctest-harness` |
+| entry | entry, services, presentation, domain, leaf, tooling | `dm`, `bench`, `cmd/dm-wasm`, `cmd/esctest-harness` |
 | services | services, presentation, domain, leaf | `internal/cli`, `internal/client`, `internal/dispatch`, `internal/dungeon`, `internal/fleet`, `internal/pane`, `internal/planweb`, `internal/proxy`, `internal/server`, `internal/transport`, `internal/viewer`, `internal/websession`, `internal/webui` |
 | presentation | presentation, domain, leaf | `internal/boxview`, `internal/clidoc`, `internal/configdoc`, `internal/devview`, `internal/esctest`, `internal/hintbar`, `internal/keymapview`, `internal/markdown`, `internal/palette`, `internal/panel`, `internal/planview`, `internal/rail`, `internal/segment`, `internal/shot`, `internal/sinview`, `internal/switcher`, `internal/testutil`, `internal/tui`, `internal/ui` |
 | domain | domain, leaf | `internal/ask`, `internal/box`, `internal/dev`, `internal/devenv`, `internal/form`, `internal/keymap`, `internal/layout`, `internal/layoutdoc`, `internal/notify`, `internal/osc`, `internal/plan`, `internal/provision`, `internal/secrets`, `internal/session`, `internal/sin`, `internal/theme`, `internal/vt`, `internal/wire` |
@@ -49,7 +49,9 @@ and the generated page counts every one.
 
 The entry layer is the composition root. `main.go`, `cmd/dm-wasm` and
 `cmd/esctest-harness` decide which process starts and which packages run inside
-it. `cmd/dm-wasm` is the browser build: it runs the client with a fake session
+it. `bench` is the soak rig: it starts a scratch session and measures it, so it
+is a program in the same sense, gated on `DM_BENCH` the way `internal/esctest`
+is gated on `DM_ESCTEST`. `cmd/dm-wasm` is the browser build: it runs the client with a fake session
 and nothing native. The installer links `dungeon` to the `dm` binary.
 `main.go#invokedAsPlan` reads `argv[0]` and sends that name to the plan group,
 so `dungeon up` and `dm plan up` are one path. Entry may import anything, so its
