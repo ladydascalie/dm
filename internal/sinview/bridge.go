@@ -529,8 +529,8 @@ type sweepRow struct {
 //
 // When the second condition cannot be checked at all, the owner counts as alive
 // and the pane is spared. That is the safe direction: a sweep that cannot prove
-// an owner is dead must not close its pane. It is also what keeps a host with no
-// /proc from closing every live pane it can see.
+// an owner is dead must not close its pane. holdsFile answers "cannot check" for
+// a host with no fd question to ask, and lsof missing from PATH is one such host.
 func ownerAlive(o owner) bool {
 	if o.pid <= 0 {
 		return false
@@ -546,40 +546,21 @@ func ownerAlive(o owner) bool {
 	return held
 }
 
-// procRoot is where the process filesystem is mounted. It is a variable so a
-// test can point it at a directory with no entries, which is what a host with
-// no /proc looks like for every pid.
+// procRoot is where the process filesystem is mounted. It lives here, untagged,
+// because a test on either platform compiles this file: the /proc answer is the
+// one that reads it, and darwin leaves it alone. A test points it at an empty
+// directory, which is what a host with no /proc looks like for every pid.
 var procRoot = "/proc"
 
-// holdsFile reports whether pid holds path open, and whether the question could
-// be answered at all. The read is /proc/<pid>/fd, which is the only portable
-// way to ask on Linux and simply does not exist elsewhere.
-func holdsFile(pid int, path string) (held, known bool) {
-	fdDir := filepath.Join(procRoot, strconv.Itoa(pid), "fd")
-	entries, err := os.ReadDir(fdDir)
-	if err != nil {
-		// No /proc, or a process whose fds this user may not read: the question
-		// is unanswerable here, and an unanswerable question spares the pane.
-		return false, false
-	}
-	want := path
-	if abs, err := filepath.Abs(want); err == nil {
-		want = abs
-	}
-	for _, e := range entries {
-		target, err := os.Readlink(filepath.Join(fdDir, e.Name()))
-		if err != nil {
-			continue
-		}
-		// readlink writes the word deleted after a path whose file is gone; the
-		// log an owner holds is a live file, so strip it before comparing.
-		target = strings.TrimSuffix(target, " (deleted)")
-		if target == want {
-			return true, true
-		}
-	}
-	return false, true
-}
+// holdsFile answers one question about a live pid: does it hold path open, and
+// could this host ask at all? The answer is a pair, (held, known), never a bool
+// on its own. known=false means the host could not ask, and ownerAlive reads
+// that as alive so the sweep spares the pane.
+//
+// The mechanism is chosen at build time, so only its own build carries it: the
+// /proc fd table on linux, lsof on darwin. It is a variable so a test can answer
+// for the host, which is how the safe direction stays pinned on every platform.
+var holdsFile = holdsFileOnHost
 
 // shelfScript writes the command to a script under the session state directory
 // and returns its path. The name is a hash, so it carries no comma and cannot
