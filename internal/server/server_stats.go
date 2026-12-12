@@ -31,7 +31,9 @@ import (
 // Nothing here dials a socket or writes one. A dial under s.mu is the stall
 // this seam exists to expose, so the answer is built from counters the server
 // already keeps and from /proc, and it is delivered through the client's
-// ordinary queue.
+// ordinary queue. The one /proc read and the goroutine count run before s.mu is
+// taken, so a forward never waits on them; the review measured 230 ms of forward
+// stall when that read sat inside the lock.
 
 // errStatsNotAsked refuses a conn that never opted in. A silent table for a
 // caller that did not ask would be a measurement nobody armed.
@@ -119,14 +121,19 @@ type statsReply struct {
 	Process  processStats  `json:"process"`
 	Totals   statsTotals   `json:"totals"`
 	Limits   statsLimits   `json:"limits"`
+	// BoxSaves counts the state.json writes the box made, and BoxSaveNanos the
+	// wall time they held s.mu for. A box post is one full state marshal plus one
+	// fsync under the global lock, and every other counter in this table is flat
+	// across it, so without these two a reader would blame the wrong stage. They
+	// cover the box path only: the session's other saves are not counted, and a
+	// reader must not read a flat pair as "no save happened".
+	BoxSaves     int64 `json:"boxSaves"`
+	BoxSaveNanos int64 `json:"boxSaveNanos"`
 }
 
 // reqStats answers the stats action.
 func (s *server) reqStats(cl *client, m wire.Msg) {
-	cl.mu.Lock()
-	asked := cl.wantsStats
-	cl.mu.Unlock()
-	if !asked {
+	if !cl.wantsOptIn() {
 		s.reply(cl, m, nil, errStatsNotAsked)
 		return
 	}
@@ -147,9 +154,27 @@ func (s *server) reqStats(cl *client, m wire.Msg) {
 	s.reply(cl, m, s.statsReply(), nil)
 }
 
-// leaving reports whether this daemon has given up the session: a real server
-// whose listener has gone, or one whose socket file was removed under it. It
-// reads under s.mu, like every other session field.
+// wantsOptIn reports whether this conn asked for the stats counters, under the
+// mutex that guards the field: the attach frame writes it from the conn's read
+// goroutine and this reads it from the same one, but the field is shared with
+// every future reader, so it keeps one owner lock.
+func (c *client) wantsOptIn() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.wantsStats
+}
+
+// leaving reports whether this daemon has given up the session: a server that
+// has begun leaving, or one whose socket file was removed under it.
+//
+// ending and ln are both read under s.mu, and ln is now written under it too, in
+// serveListener. Taking the lock at the write rather than only correcting an
+// earlier comment here is the honest choice: the read was always under s.mu, and
+// leaving the write outside it would have left one field trusted by two
+// disciplines, which is what the review's F4 counter-example caught.
+// A server with no listener is one a test built, which owns no socket and so has
+// nothing to lose. The stat is what covers a real server that has dropped its
+// socket on the way out.
 func (s *server) leaving() bool {
 	s.mu.Lock()
 	ending := s.ending
@@ -166,11 +191,25 @@ func (s *server) leaving() bool {
 	return err != nil
 }
 
-// statsReply builds the answer. The session-side fields are read under s.mu, and
-// s.mu is released before any c.mu is taken for a client row: the answer never
-// nests the two locks, and it never holds either across a socket write. So one
-// stalled client's own lock can delay only its half of one row, never the reply.
+// statsReply builds the answer. Everything that costs a syscall or a sort runs
+// before s.mu is taken, so a session's pane forwards never wait on /proc or on
+// a comparison. The session-side fields are read under s.mu, and s.mu is
+// released before any c.mu is taken for a client row: the answer never nests the
+// two locks, and it never holds either across a socket write. So one stalled
+// client's own lock can delay only its own row, never the reply.
 func (s *server) statsReply() statsReply {
+	// Off the lock on purpose: a file read and a goroutine count are cheap, but
+	// they are not free, and s.mu is the lock every pane forward takes. A reader
+	// of this file must not put them back inside. readProc is a field only so a
+	// test can make it slow and prove no forward waits for it; nil means the
+	// real /proc read.
+	proc := processStats{Goroutines: runtime.NumGoroutine()}
+	if s.readProc != nil {
+		proc = s.readProc(proc)
+	} else {
+		proc.RSS = rssBytes()
+	}
+
 	s.mu.Lock()
 	out := statsReply{
 		Session: s.st.Name,
@@ -178,11 +217,12 @@ func (s *server) statsReply() statsReply {
 		Panes:   make([]paneStats, 0, len(s.st.Panes)),
 		Clients: make([]clientStats, 0, len(s.clients)),
 		Limits:  statsLimits{OutboundBytes: outboundBytes, ControlBytes: controlBytes},
-		Process: processStats{Goroutines: runtime.NumGoroutine(), RSS: rssBytes()},
 	}
 	if !s.startedAt.IsZero() {
 		out.UptimeMS = time.Since(s.startedAt).Milliseconds()
 	}
+	out.BoxSaves = s.boxSaves
+	out.BoxSaveNanos = s.boxSaveNanos
 	ids := make([]string, 0, len(s.st.Panes))
 	for id := range s.st.Panes {
 		ids = append(ids, id)
@@ -204,7 +244,6 @@ func (s *server) statsReply() statsReply {
 	sessionFrames := s.framesOut.Load()
 	s.mu.Unlock()
 
-	sort.Slice(clients, func(i, j int) bool { return clientSeq(clients[i]) < clientSeq(clients[j]) })
 	for _, c := range clients {
 		row := c.statsOf()
 		row.FramesWritten = c.framesWritten.Load()
@@ -215,23 +254,28 @@ func (s *server) statsReply() statsReply {
 		out.Totals.DroppedBytes += row.DroppedBytes
 		out.Totals.DroppedPictures += row.DroppedPictures
 	}
+	orderClientRows(out.Clients)
 	out.Totals.Clients = len(out.Clients)
 	// The session total counts frames from conns that already left, so it is
 	// never smaller than the sum of the rows below it.
 	out.Totals.FramesWritten = sessionFrames
+	out.Process = proc
 	return out
 }
 
-// clientSeq reads a client's attach order. It is a field the sizing rule guards
-// with s.mu, and this reads it after that lock is released, so it is taken here
-// for a stable row order only: the number drives nothing else.
-func clientSeq(c *client) int64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.seq
+// orderClientRows sorts the copied rows by attach order. It takes no lock: the
+// rows are copies, and sorting the clients themselves would take c.mu once per
+// comparison, which is the mutex the write loop holds on every frame. The review
+// measured an 80 ms delay from exactly that when one client held its own lock.
+func orderClientRows(rows []clientStats) {
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Seq < rows[j].Seq })
 }
 
-// statsOf takes one client's queue and counter fields under c.mu.
+// statsOf takes one client's queue and counter fields under c.mu. Seq and Role
+// are read here too, under the same mutex every write to them takes: serveAttach
+// and attach write both fields while holding s.mu and c.mu, so s.mu keeps the
+// sizing rule's reader excluded and c.mu excludes this one. Two mutexes are not
+// mutual exclusion, so a field with two readers gets both locks at the write.
 func (c *client) statsOf() clientStats {
 	c.mu.Lock()
 	defer c.mu.Unlock()

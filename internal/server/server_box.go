@@ -87,7 +87,9 @@ func (s *server) boxStoreLocked(req *box.PostReq) (box.Entry, error) {
 	s.boxWakeLocked()
 	// The entry stays in memory even when the save fails, so the running
 	// session keeps a consistent log. The error says the state file is stale.
-	err := s.st.Save()
+	// The save is timed into the stats counters, because its cost is the box's
+	// and no other number in the table moves with it.
+	err := s.saveBoxLocked()
 	// Every attached client learns the log moved. An open box view asks for
 	// the whole log again, so its picture is never a guess.
 	s.broadcastLocked(wire.Msg{Type: "box"})
@@ -167,8 +169,9 @@ func (s *server) boxClear(req *box.ClearReq) (int, error) {
 	s.st.Box = kept
 	s.boxWakeLocked()
 	// The clear stays applied in memory even when the save fails. The count
-	// reports what went and the error says the state file is stale.
-	err := s.st.Save()
+	// reports what went and the error says the state file is stale. The save is
+	// timed into the stats counters, the same way a post's is.
+	err := s.saveBoxLocked()
 	s.broadcastLocked(wire.Msg{Type: "box"})
 	return cleared, err
 }

@@ -107,18 +107,25 @@ func (s *server) serveAttach(cl *client, m wire.Msg) bool {
 		return false
 	}
 	cl.attached = true
-	// The stats opt-in joins the conn in the same step as its role, before any
-	// pane byte can reach it. It gates the answer only: counting runs for every
-	// conn either way, and that is the point of the seam.
-	cl.mu.Lock()
-	cl.wantsStats = statsAsked(m.Res)
-	cl.mu.Unlock()
+	// The stats opt-in is sticky: a second attach frame that carries no res body
+	// must not clear a request the first one made, because the conn would then
+	// be refused for the rest of its life. Only a frame that asks can set it.
+	if statsAsked(m.Res) {
+		cl.mu.Lock()
+		cl.wantsStats = true
+		cl.mu.Unlock()
+	}
 	s.mu.Lock()
 	// The role joins the registry in the same step as the client, so
 	// a pane byte that lands between the two never reaches a viewer
 	// as if it were the sizing client. attach sets the same values
-	// again.
+	// again. role is guarded by c.mu as well, because the stats answer
+	// reads it under c.mu: the write takes both locks, s.mu first,
+	// the order every other path uses, so a reader holding either one
+	// sees a whole value.
+	cl.mu.Lock()
 	cl.role = m.Role
+	cl.mu.Unlock()
 	cl.input = m.Role != wire.RoleViewer || m.Input
 	cl.control = m.Role != wire.RoleViewer || m.Control
 	s.clients[cl] = true
@@ -216,14 +223,25 @@ func (s *server) attach(cl *client, m wire.Msg) {
 	viewer := m.Role == wire.RoleViewer
 	s.mu.Lock()
 	// The role is fixed for the conn's life, and the input flag is only read
-	// for a viewer: a sizing client always has input.
+	// for a viewer: a sizing client always has input. role is written under
+	// c.mu as well as s.mu, because statsOf reads it under c.mu; see the note
+	// in serveAttach.
+	cl.mu.Lock()
 	cl.role = m.Role
+	cl.mu.Unlock()
 	cl.input = !viewer || m.Input
 	if !viewer && m.Cols > 20 && m.Rows > 5 {
 		cl.cols, cl.rows = m.Cols, m.Rows
 	}
 	s.attachSeq++
+	// seq has two readers: the sizing rule under s.mu and the stats answer under
+	// c.mu. The write therefore takes both, s.mu first, the order every other
+	// path uses, so either reader's lock is a real exclusion against it. The
+	// increment stays under s.mu alone, where attachSeq lives and nothing else
+	// reads it.
+	cl.mu.Lock()
 	cl.seq = s.attachSeq
+	cl.mu.Unlock()
 	// A viewer contributes nothing to the size, so the fit skips it.
 	s.fitToClientsLocked()
 	// The client that attached last sizes the panes. A new one starts with no

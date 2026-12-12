@@ -380,6 +380,13 @@ type server struct {
 	// rather than asked of the pane because a dial under mu is the stall the
 	// seam exists to expose. Guarded by mu, nil until the first frame.
 	produced map[string]int64
+	// boxSaves counts the state.json writes the box made, and boxSaveNanos sums
+	// the wall time each one held s.mu for. A box post is one full marshal plus
+	// one fsync under the global lock, and no other counter in the stats table
+	// moves across it, so these two are what lets a stalled frame name the stage
+	// it stalled in. Guarded by mu.
+	boxSaves     int64
+	boxSaveNanos int64
 	// framesOut counts every frame any client's writer put on the socket,
 	// including conns that since left. Atomic: the writers add to it and the
 	// stats action reads it without holding c.mu.
@@ -387,6 +394,11 @@ type server struct {
 	// startedAt is when this server began, so the stats answer can say how long
 	// the numbers below have been accumulating. Guarded by mu.
 	startedAt time.Time
+	// readProc fills the process half of a stats answer. It is a seam so a test
+	// can make the read slow and prove the answer takes it off s.mu, where a
+	// pane forward would wait for it. It runs with no lock held, and nil means
+	// the real /proc read. It is set once by a test and never by production.
+	readProc func(processStats) processStats
 }
 
 func newServer(st *session.State, cfg *keymap.Config, adopt map[string]bool) *server {
@@ -405,7 +417,11 @@ func newServer(st *session.State, cfg *keymap.Config, adopt map[string]bool) *se
 // from the caller, so a machine binds the session's socket and a build with no
 // sockets hands over one that lives in memory.
 func (s *server) serveListener(ln net.Listener) error {
-	s.ln = ln
+	// ln joins the struct under s.mu, the mutex every reader of it takes, so a
+	// stats answer and a shutdown both see a whole value. It is set once, before
+	// the first accept, so the lock costs one uncontended pair here and nothing
+	// afterwards.
+	s.setListener(ln)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -419,6 +435,15 @@ func (s *server) serveListener(ln net.Listener) error {
 		}
 		go s.serve(c)
 	}
+}
+
+// setListener records the listener this server serves on, under s.mu. It is one
+// function so production and a test reach the field by the same door, and no
+// caller has to remember which mutex guards it.
+func (s *server) setListener(ln net.Listener) {
+	s.mu.Lock()
+	s.ln = ln
+	s.mu.Unlock()
 }
 
 // reloadConfig re-reads the operator's config file and swaps it in when the
@@ -454,6 +479,21 @@ func (s *server) reloadConfig() error {
 // applyDefaultFold gives every restored window the config's fold state when the
 // config carries an explicit default-fold node. An absent node leaves each
 // window's saved fold state alone.
+
+// saveBoxLocked writes state.json and records what the write cost. The caller
+// holds s.mu. A save is a marshal of the whole session, a temp file write, an
+// fsync and a rename, so it is the one operation in this server whose cost grows
+// with the session and is paid under the global lock. The two counters turn that
+// into a number the stats answer can name, and they cost one pair of clock reads:
+// no file, no marshal, nothing but arithmetic under a lock the caller already
+// holds. Only the box path calls this, so boxSaves means the box.
+func (s *server) saveBoxLocked() error {
+	start := time.Now()
+	err := s.st.Save()
+	s.boxSaves++
+	s.boxSaveNanos += time.Since(start).Nanoseconds()
+	return err
+}
 
 func (s *server) broadcastLocked(m wire.Msg) {
 	for c := range s.clients {

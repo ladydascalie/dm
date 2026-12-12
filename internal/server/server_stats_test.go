@@ -7,8 +7,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"dm/internal/box"
+	"dm/internal/layout"
+	"dm/internal/session"
 	"dm/internal/wire"
 )
 
@@ -260,7 +265,7 @@ func TestStatsOnAStoppedSessionNamesTheServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen %s: %v", sock, err)
 	}
-	s.ln = ln
+	s.setListener(ln)
 	t.Cleanup(func() {
 		_ = ln.Close()
 		_ = os.Remove(sock)
@@ -297,5 +302,402 @@ func TestStatsRefusesAnUnknownAction(t *testing.T) {
 	}
 	if m.OK || !strings.Contains(m.Error, "unknown action") {
 		t.Fatalf("unknown action answered %+v", m)
+	}
+}
+
+// TestStatsReadsProcOffTheLock proves the process half of the answer, the one
+// part that reads /proc, runs with no lock held: a slow read must not hold a
+// pane forward. The review measured 230 ms of forward stall when this read sat
+// inside the s.mu section, so the seam here is the read itself and the forward
+// is the thing that must not wait for it.
+func TestStatsReadsProcOffTheLock(t *testing.T) {
+	t.Parallel()
+	s, cl, peer, a, _ := statsServer(t, "statsproclock")
+
+	// The stand-in holds the read open until the test releases it, so the order
+	// of the two events is the test's to decide, never the scheduler's.
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	var once sync.Once
+	s.readProc = func(p processStats) processStats {
+		once.Do(func() { close(entered) })
+		<-release
+		p.RSS = 4096
+		return p
+	}
+
+	answered := make(chan statsReply, 1)
+	go func() { answered <- askStats(t, s, cl, peer) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the process read never ran")
+	}
+
+	// The read is parked. If it were inside s.mu this forward would block on the
+	// lock; it must return at once and count the pane's bytes.
+	forwarded := make(chan struct{})
+	go func() {
+		defer close(forwarded)
+		s.broadcastBytes(wire.Msg{Type: "bytes", Target: a, Data: []byte("x")})
+	}()
+	select {
+	case <-forwarded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a pane forward waited on the process read: the read is inside s.mu")
+	}
+	close(release)
+
+	body := <-answered
+	if body.Process.RSS != 4096 {
+		t.Fatalf("process.rss = %d, want the stand-in's 4096", body.Process.RSS)
+	}
+	if body.Totals.Produced == 0 {
+		t.Fatal("the forward made while the read was parked counted no bytes")
+	}
+}
+
+// TestStatsRowOrderTakesNoClientLock proves the row order is fixed from the
+// copies, so the sort never touches c.mu. The review measured 80 ms of delay
+// from one client holding c.mu while the comparator asked it for seq, once per
+// comparison. The stand-in here holds every client's c.mu and the answer must
+// still come back.
+func TestStatsRowOrderTakesNoClientLock(t *testing.T) {
+	t.Parallel()
+	s, cl, peer, a, b := statsServer(t, "statsorder")
+	// Eight more clients, so the sort has real work and a lock per comparison
+	// would show. They are registered and given an attach order by hand.
+	for i := 0; i < 8; i++ {
+		srv, cli := net.Pipe()
+		t.Cleanup(func() {
+			_ = srv.Close()
+			_ = cli.Close()
+		})
+		other := newClient(srv)
+		other.srv = s
+		other.seq = int64(10 - i)
+		other.wantsStats = true
+		s.mu.Lock()
+		s.clients[other] = true
+		s.mu.Unlock()
+	}
+	_ = a
+	_ = b
+
+	// One client holds c.mu for the whole answer. The query's own client is one
+	// of them, so the delay is only avoidable if the sort reads copies.
+	s.mu.Lock()
+	held := make([]*client, 0, len(s.clients))
+	for c := range s.clients {
+		held = append(held, c)
+	}
+	s.mu.Unlock()
+	locked := make(chan struct{})
+	unlock := make(chan struct{})
+	var heldCount int
+	go func() {
+		for _, c := range held {
+			c.mu.Lock()
+			heldCount++
+		}
+		close(locked)
+		<-unlock
+		for _, c := range held {
+			c.mu.Unlock()
+		}
+	}()
+	<-locked
+	if heldCount != len(held) {
+		t.Fatalf("held %d of %d clients", heldCount, len(held))
+	}
+
+	// With every c.mu held, the row order must still be built. statsReply takes
+	// c.mu legitimately for the row fields, so this drives the production sorter
+	// on its own: a lock in it would block here forever.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rows := make([]clientStats, len(held))
+		for i := range rows {
+			rows[i].Seq = int64(len(held) - i)
+		}
+		orderClientRows(rows)
+		for i := 1; i < len(rows); i++ {
+			if rows[i-1].Seq > rows[i].Seq {
+				t.Errorf("row order unsorted at %d: %d then %d", i, rows[i-1].Seq, rows[i].Seq)
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the row sort waited on a client lock")
+	}
+	close(unlock)
+
+	// And the answer itself still arrives once the clients let go.
+	body := askStats(t, s, cl, peer)
+	if len(body.Clients) != len(held) {
+		t.Fatalf("clients = %d rows, want %d", len(body.Clients), len(held))
+	}
+	for i := 1; i < len(body.Clients); i++ {
+		if body.Clients[i-1].Seq > body.Clients[i].Seq {
+			t.Fatalf("stats rows are out of attach order at %d: %d then %d",
+				i, body.Clients[i-1].Seq, body.Clients[i].Seq)
+		}
+	}
+}
+
+// TestStatsRacingAttaches proves the answer and a storm of attach frames share
+// one owner lock per field, so -race finds no window. The review reproduced a
+// real race here: 60 attach frames against a stats loop, with cl.seq written
+// under s.mu and read under c.mu. This drives the same shape through the real
+// serveAttach path.
+func TestStatsRacingAttaches(t *testing.T) {
+	t.Parallel()
+	s, cl, peer, _, _ := statsServer(t, "statsrace")
+
+	// One reader: the stats loop, which walks every registered client's row.
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	readers.Add(1)
+	go func() {
+		defer readers.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = s.statsReply()
+		}
+	}()
+
+	// Sixty attaches, each on its own conn, all registering into the same map.
+	var writers sync.WaitGroup
+	for i := 0; i < 60; i++ {
+		writers.Add(1)
+		go func(i int) {
+			defer writers.Done()
+			srv, cli := net.Pipe()
+			defer func() {
+				_ = srv.Close()
+				_ = cli.Close()
+			}()
+			c := newClient(srv)
+			c.srv = s
+			// The attach frame the client would send, with the opt-in, so the
+			// conn takes the same path a real one does.
+			s.serveAttach(c, wire.Msg{Type: "attach", Cols: 120, Rows: 40,
+				Res: json.RawMessage(`{"stats":true}`)})
+			if !c.wantsOptIn() {
+				t.Errorf("attach %d did not arm the opt-in", i)
+			}
+			// Leave it registered for the next round of reads, then drain it:
+			// a conn left in the map with a live writer would outlive the test.
+			s.dropConn(c, srv, true)
+			c.shutdown()
+		}(i)
+	}
+	writers.Wait()
+	close(stop)
+	readers.Wait()
+
+	// The answer still works after the storm.
+	_ = askStats(t, s, cl, peer)
+}
+
+// TestStatsOptInSurvivesASecondAttach proves the opt-in is sticky: a re-attach
+// frame with no res body must not clear what the first one asked for. The
+// review found the assignment cleared it, so a conn that moved its size
+// re-attached into a refusal.
+func TestStatsOptInSurvivesASecondAttach(t *testing.T) {
+	t.Parallel()
+	s, cl, peer, _, _ := statsServer(t, "statssticky")
+	// This conn is not in the map's attach path yet, so send the first frame and
+	// let the test assert the armed answer.
+	if !cl.wantsOptIn() {
+		t.Fatal("the fixture's client is not armed")
+	}
+	// A second frame with no res body, the shape a re-attach sends.
+	s.serveAttach(cl, wire.Msg{Type: "attach", Cols: 100, Rows: 30})
+	if !cl.wantsOptIn() {
+		t.Fatal("a re-attach with no res body cleared the opt-in")
+	}
+	if body := askStats(t, s, cl, peer); body.Session != "statssticky" {
+		t.Fatalf("stats after a second attach = %q, want statssticky", body.Session)
+	}
+	// A first frame that asks still arms it, so the stickiness is not a blanket
+	// ignore.
+	srv, cli := net.Pipe()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = cli.Close()
+	})
+	fresh := newClient(srv)
+	fresh.srv = s
+	if fresh.wantsOptIn() {
+		t.Fatal("a fresh conn started armed")
+	}
+	s.serveAttach(fresh, wire.Msg{Type: "attach", Res: json.RawMessage(`{"stats":true}`)})
+	if !fresh.wantsOptIn() {
+		t.Fatal("an attach frame that asks did not arm the opt-in")
+	}
+	s.dropConn(fresh, srv, true)
+}
+
+// TestStatsCountsTheBoxSave proves the save counter and its duration move with
+// box posts and stay flat without them. A box post is one full state marshal
+// plus one fsync under s.mu, and no other field in the table moves with that
+// hold, so this pair is what lets a stalled frame name the stage it stalled in.
+func TestStatsCountsTheBoxSave(t *testing.T) {
+	t.Parallel()
+	s, cl, peer, _, _ := statsServer(t, "statssave")
+
+	// Without a post, both stay at zero however many answers are taken.
+	base := askStats(t, s, cl, peer)
+	if base.BoxSaves != 0 || base.BoxSaveNanos != 0 {
+		t.Fatalf("a quiet server reports boxSaves=%d boxSaveNanos=%d, want 0 and 0",
+			base.BoxSaves, base.BoxSaveNanos)
+	}
+	if again := askStats(t, s, cl, peer); again.BoxSaves != 0 {
+		t.Fatalf("a second quiet answer reports boxSaves=%d, want 0", again.BoxSaves)
+	}
+
+	// A post runs the box path, which saves state under s.mu.
+	post := func(key string) {
+		t.Helper()
+		if _, err := s.boxPost(&box.PostReq{Key: key, State: "note", Msg: "x"}); err != nil {
+			t.Fatalf("post %s: %v", key, err)
+		}
+	}
+	post("lane/save/a")
+	after := askStats(t, s, cl, peer)
+	if after.BoxSaves != 1 {
+		t.Fatalf("after one post boxSaves = %d, want 1", after.BoxSaves)
+	}
+	if after.BoxSaveNanos <= 0 {
+		t.Fatalf("after one post boxSaveNanos = %d, want the save's duration", after.BoxSaveNanos)
+	}
+	// A save is a real write, so its duration must dominate nothing else in the
+	// answer: it is a submicrosecond to millisecond number, and a negative or
+	// absurd one means the clock readings are swapped.
+	if after.BoxSaveNanos > int64(time.Minute) {
+		t.Fatalf("boxSaveNanos = %d ns for one save, which is not a save's cost", after.BoxSaveNanos)
+	}
+
+	post("lane/save/b")
+	post("lane/save/c")
+	third := askStats(t, s, cl, peer)
+	if third.BoxSaves != 3 {
+		t.Fatalf("after three posts boxSaves = %d, want 3", third.BoxSaves)
+	}
+	if third.BoxSaveNanos < after.BoxSaveNanos {
+		t.Fatalf("the save total fell from %d to %d ns", after.BoxSaveNanos, third.BoxSaveNanos)
+	}
+
+	// A clear saves too, so the counter follows every write the box makes, not
+	// only the appends.
+	if _, err := s.boxClear(&box.ClearReq{Key: "lane/save/a"}); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	fourth := askStats(t, s, cl, peer)
+	if fourth.BoxSaves != 4 {
+		t.Fatalf("after a clear boxSaves = %d, want 4", fourth.BoxSaves)
+	}
+}
+
+// TestStatsListenerWriteIsLocked proves the listener the answer reads and the
+// listener serveListener writes share one mutex, so -race finds no window. The
+// review's F4 counter-example was exactly this pair: a write in server_core.go
+// with no lock against a read in server_stats.go under s.mu.
+func TestStatsListenerWriteIsLocked(t *testing.T) {
+	t.Parallel()
+	s, cl, peer, _, _ := statsServer(t, "statstln")
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	readers.Add(1)
+	go func() {
+		defer readers.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_ = s.leaving()
+		}
+	}()
+
+	// Bind and install real listeners over and over: every install is a write to
+	// the field leaving reads. The last one stays bound and is installed on the
+	// server's own socket path, so the server ends the test still serving and the
+	// answer below is a table rather than the stopped-session refusal.
+	sock := s.st.ServerSock()
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 40; i++ {
+		_ = os.Remove(sock)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatalf("listen %s: %v", sock, err)
+		}
+		s.setListener(ln)
+		if i < 39 {
+			_ = ln.Close()
+		} else {
+			t.Cleanup(func() {
+				_ = ln.Close()
+				_ = os.Remove(sock)
+			})
+		}
+	}
+	close(stop)
+	readers.Wait()
+	// A server with a live listener and its socket in place answers a table.
+	body := askStats(t, s, cl, peer)
+	if body.Session != "statstln" {
+		t.Fatalf("stats session = %q, want statstln", body.Session)
+	}
+}
+
+// BenchmarkStatsReplyWithClients measures one answer with clients attached and
+// panes producing, so a regression in the lock discipline or the row order shows
+// up as a number rather than as a shape someone has to notice in a diff.
+func BenchmarkStatsReplyWithClients(b *testing.B) {
+	// queueServer takes a *testing.T, so the bench builds the same two-pane
+	// server directly rather than refactoring the shared helper.
+	st := session.NewStateAt(b.TempDir(), "statsbench")
+	w := st.ActiveWindow()
+	a := w.NewPaneID()
+	bb := w.NewPaneID()
+	w.Root = &layout.Node{Dir: "row", Kids: []*layout.Node{{Pane: a}, {Pane: bb}}}
+	w.Focus = a
+	st.Panes[a] = &session.PaneState{}
+	st.Panes[bb] = &session.PaneState{}
+	s := railServer(st)
+	for i := 0; i < 100; i++ {
+		srv, cli := net.Pipe()
+		_ = cli.Close()
+		c := newClient(srv)
+		c.srv = s
+		c.seq = int64(i + 1)
+		s.mu.Lock()
+		s.clients[c] = true
+		s.mu.Unlock()
+		b.Cleanup(func() {
+			s.mu.Lock()
+			delete(s.clients, c)
+			s.mu.Unlock()
+			_ = srv.Close()
+		})
+	}
+	data := make([]byte, 4<<10)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s.broadcastBytes(wire.Msg{Type: "bytes", Target: a, Data: data})
+		s.broadcastBytes(wire.Msg{Type: "bytes", Target: bb, Data: data})
+		_ = s.statsReply()
 	}
 }

@@ -42,7 +42,9 @@ func (s *server) setSizerLocked(cl *client) bool {
 // the current one goes. A viewer is skipped: it never sizes the session, so a
 // session whose last client is a viewer has no sizing client. Anonymous clients
 // count with seq zero, so a caller that registered a client without an attach
-// frame still gets an answer. The caller holds s.mu.
+// frame still gets an answer. The caller holds s.mu. seq and role are also
+// written under c.mu, because the stats answer reads them there; the write takes
+// both locks, s.mu first, so this reader under s.mu is excluded as it always was.
 func (s *server) newestClientLocked() *client {
 	var best *client
 	for cl := range s.clients {
