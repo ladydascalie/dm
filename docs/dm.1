@@ -450,6 +450,8 @@ run a command and register it under its repo, worktree and branch
 .br
 \fB--group name\fP with --shelf: the shelf group the pane joins
 .br
+\fB--owner value\fP with --shelf: an owner mark on the pane; dm stores it and reads no meaning into it
+.br
 \fB--task name\fP the declared task this run belongs to, ahead of the command
 .br
 Example: \fBdm dev go run .\fP
@@ -812,6 +814,9 @@ split: leave the new pane on the shelf
 .TP
 \fBgroup\fP
 split: the shelf group the new pane joins, shown as a subheader in the sidebar
+.TP
+\fBowner\fP
+split: an owner mark on the new shelf pane, carried from PaneState; dm stores the string and reads no meaning into it
 .TP
 \fBlayout\fP
 select-layout: even-horizontal, even-vertical, main-horizontal, main-vertical or tiled; next cycles the stored preset forward

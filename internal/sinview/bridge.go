@@ -341,11 +341,13 @@ func (r *dmRunner) Shelf(ctx context.Context, cmdline string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// A background pane carries no owner in this unit: dm dev --shelf cannot
-	// send one yet, and a sweep must never close a pane it cannot identify as
-	// its own. The follow-up unit carries the mark through dm dev, so the
-	// sweep covers these panes too.
+	// The background pane carries the same owner mark the session pane does, so
+	// a sweep can identify it. Without the mark it would be the one pane the
+	// sweep must leave alone, and a permanent orphan.
 	args := []string{"dev", "--shelf"}
+	if mark := r.ownerMark(); mark != "" {
+		args = append(args, "--owner", mark)
+	}
 	if r.group != "" {
 		args = append(args, "--group", r.group)
 	}

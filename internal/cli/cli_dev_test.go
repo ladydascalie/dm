@@ -373,9 +373,9 @@ func TestDevShelfCarriesTheGroup(t *testing.T) {
 		t.Fatalf("an escaped --group sent group %q, want the default group", got.Group)
 	}
 
-	// A group with no name is refused before any split.
-	if err := Run([]string{"dev", "--shelf", "--group"}); err == nil || !strings.Contains(err.Error(), "needs a name") {
-		t.Fatalf("dm dev --shelf --group = %v, want the name refusal", err)
+	// A flag with no value is refused before any split.
+	if err := Run([]string{"dev", "--shelf", "--group"}); err == nil || !strings.Contains(err.Error(), "needs a value") {
+		t.Fatalf("dm dev --shelf --group = %v, want the value refusal", err)
 	}
 }
 
@@ -1005,5 +1005,77 @@ func TestDevLsShowsTheTask(t *testing.T) {
 	})
 	if !strings.Contains(raw, `"task":"web"`) {
 		t.Fatalf("dm dev ls --json does not carry the task: %s", raw)
+	}
+}
+
+// TestDevShelfCarriesTheOwner proves --owner rides the split as the pane's
+// owner mark, that the flag is not passed to the command, that it parses before
+// or after --group, and that an absent flag sends nothing.
+func TestDevShelfCarriesTheOwner(t *testing.T) {
+	t.Setenv("DM_SESSION", "main")
+	t.Setenv("DM_PANE", "w1p2")
+	var got wire.Msg
+	startFakeServer(t, "main", func(_ net.Conn, req wire.Msg) (wire.Msg, bool) {
+		got = req
+		return wire.Msg{OK: true, Res: json.RawMessage(`{"pane":"w1p9"}`)}, true
+	})
+
+	// --owner on its own.
+	captureStdout(t, func() {
+		if err := Run([]string{"dev", "--shelf", "--owner", "sin/w1", "sleep", "1"}); err != nil {
+			t.Fatalf("dm dev --shelf --owner: %v", err)
+		}
+	})
+	if got.Action != "split" || !got.Shelf || got.Owner != "sin/w1" {
+		t.Fatalf("dm dev --shelf --owner sent %+v, want a shelf split owned by sin/w1", got)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{exe, "dev", "sleep", "1"}
+	if strings.Join(got.Argv, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("argv = %v, want %v: the owner is the split's, not the command's", got.Argv, want)
+	}
+
+	// The two flags parse in either order.
+	for _, order := range [][]string{
+		{"--owner", "sin/w1", "--group", "sin"},
+		{"--group", "sin", "--owner", "sin/w1"},
+	} {
+		args := append([]string{"dev", "--shelf"}, order...)
+		args = append(args, "sleep", "1")
+		captureStdout(t, func() {
+			if err := Run(args); err != nil {
+				t.Fatalf("dm %s: %v", strings.Join(args, " "), err)
+			}
+		})
+		if got.Owner != "sin/w1" || got.Group != "sin" {
+			t.Fatalf("dm %v sent owner %q group %q, want both set", order, got.Owner, got.Group)
+		}
+	}
+
+	// An absent flag sends no mark: the split carries the empty field.
+	captureStdout(t, func() {
+		if err := Run([]string{"dev", "--shelf", "sleep", "1"}); err != nil {
+			t.Fatalf("dm dev --shelf: %v", err)
+		}
+	})
+	if got.Owner != "" {
+		t.Fatalf("dm dev --shelf without --owner sent owner %q, want none", got.Owner)
+	}
+
+	// A flag with no value is refused before any split, and an escaped one is a
+	// command word.
+	if err := Run([]string{"dev", "--shelf", "--owner"}); err == nil || !strings.Contains(err.Error(), "needs a value") {
+		t.Fatalf("dm dev --shelf --owner = %v, want the value refusal", err)
+	}
+	captureStdout(t, func() {
+		if err := Run([]string{"dev", "--shelf", "--", "--owner"}); err != nil {
+			t.Fatalf("dm dev --shelf -- --owner: %v", err)
+		}
+	})
+	if got.Owner != "" {
+		t.Fatalf("an escaped --owner sent owner %q, want none", got.Owner)
 	}
 }

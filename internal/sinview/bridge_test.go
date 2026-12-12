@@ -1535,3 +1535,49 @@ func TestOwnerAliveSparesWhatItCannotProve(t *testing.T) {
 		t.Fatal("a live pid whose fd question cannot be answered read as dead; the sweep would close a live pane")
 	}
 }
+
+// TestShelfRunCarriesTheOwner proves a background run's pane is identifiable:
+// Shelf passes the same mark ensure uses through dm dev --owner, so the sweep
+// covers these panes instead of leaving them permanent orphans.
+func TestShelfRunCarriesTheOwner(t *testing.T) {
+	dir := fakeDM(t, `
+printf '%s\n' "$@" > "$DM_TEST_DIR/args"
+echo w1p9
+`)
+	t.Setenv("DM_TEST_DIR", dir)
+	root, state := t.TempDir(), t.TempDir()
+	log := fakeLog(t, "20260101-120000")
+	r := &dmRunner{session: "s1", name: "sin-x", root: root, state: state,
+		group: sinShelfGroup, log: log}
+	if _, err := r.Shelf(context.Background(), "go run ."); err != nil {
+		t.Fatal(err)
+	}
+	got := readLines(t, filepath.Join(dir, "args"))
+	if len(got) != 8 {
+		t.Fatalf("shelf argv = %q, want dev --shelf --owner <mark> --group sin sh <script>", got)
+	}
+	if strings.Join(got[:2], " ") != "dev --shelf" || got[2] != "--owner" {
+		t.Fatalf("shelf argv = %q, want the owner flag right after --shelf", got)
+	}
+	o, ok := parseOwner(got[3])
+	if !ok {
+		t.Fatalf("the shelf owner %q does not parse back", got[3])
+	}
+	if o.session != log.ID() || o.pid != os.Getpid() || o.log != log.Path() {
+		t.Fatalf("shelf owner = %+v, want this log's id, this pid and this path", o)
+	}
+	if strings.Join(got[4:7], " ") != "--group sin sh" {
+		t.Fatalf("shelf argv = %q, want the group and the script after the owner", got)
+	}
+	assertShelfScript(t, got[7], state, "go run .")
+
+	// A runner with no log makes no mark, so the flag is absent entirely.
+	r = &dmRunner{session: "s1", name: "sin-report", root: root, state: state, group: sinShelfGroup}
+	if _, err := r.Shelf(context.Background(), "go run ."); err != nil {
+		t.Fatal(err)
+	}
+	got = readLines(t, filepath.Join(dir, "args"))
+	if strings.Contains(strings.Join(got, " "), "--owner") {
+		t.Fatalf("a report runner sent an owner: %q", got)
+	}
+}

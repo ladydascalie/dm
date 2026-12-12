@@ -41,6 +41,7 @@ var manActionFields = []manField{
 	{"nofocus", "do not move focus to the new pane"},
 	{"shelf", "split: leave the new pane on the shelf"},
 	{"group", "split: the shelf group the new pane joins, shown as a subheader in the sidebar"},
+	{"owner", "split: an owner mark on the new shelf pane, carried from PaneState; dm stores the string and reads no meaning into it"},
 	{"layout", "select-layout: even-horizontal, even-vertical, main-horizontal, main-vertical or tiled; next cycles the stored preset forward"},
 	{"on", "synchronize-panes: true or false; absent toggles"},
 	{"float", "float-open and float-close: the client-chosen float id"},
