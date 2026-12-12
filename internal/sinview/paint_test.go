@@ -1925,7 +1925,7 @@ func TestPromptRowHoldsTheCursor(t *testing.T) {
 	l := m.layoutOf()
 	grid := testutilGrid(t, m)
 
-	cell := grid.Cell(l.margin+1, l.prompt)
+	cell := grid.Cell(l.margin, l.prompt)
 	if cell.Style.Attrs&vt.Reverse == 0 {
 		t.Fatalf("the empty prompt's caret cell is not reverse video: %+v", cell)
 	}
@@ -1935,10 +1935,10 @@ func TestPromptRowHoldsTheCursor(t *testing.T) {
 
 	typeLine(m, "a")
 	grid = testutilGrid(t, m)
-	if got := grid.Cell(l.margin+1, l.prompt).Content; got != "a" {
+	if got := grid.Cell(l.margin, l.prompt).Content; got != "a" {
 		t.Errorf("the typed rune is %q, want a", got)
 	}
-	caret := grid.Cell(l.margin+1+m.caret, l.prompt)
+	caret := grid.Cell(l.margin+m.caret, l.prompt)
 	if caret.Style.Attrs&vt.Reverse == 0 {
 		t.Fatalf("the caret did not move past the typed rune: %+v", caret)
 	}
@@ -1956,12 +1956,12 @@ func TestPromptRowKeepsTheCaretOnWideRunes(t *testing.T) {
 	grid := testutilGrid(t, m)
 
 	for i, want := range []string{"日", "本"} {
-		if got := grid.Cell(l.margin+1+i*2, l.prompt).Content; got != want {
-			t.Fatalf("prompt cell %d carries %q, want %q", l.margin+1+i*2, got, want)
+		if got := grid.Cell(l.margin+i*2, l.prompt).Content; got != want {
+			t.Fatalf("prompt cell %d carries %q, want %q", l.margin+i*2, got, want)
 		}
 	}
 	// Two wide runes are four cells, so the caret sits on the fifth.
-	caret := grid.Cell(l.margin+1+4, l.prompt)
+	caret := grid.Cell(l.margin+4, l.prompt)
 	if caret.Style.Attrs&vt.Reverse == 0 {
 		t.Fatalf("the caret did not follow the wide runes: %+v", caret)
 	}
@@ -1976,14 +1976,14 @@ func TestPromptRowKeepsTheCaretOnWideRunes(t *testing.T) {
 	// and still paints the rune whole.
 	m.key(tui.Key{Name: "left"})
 	grid = testutilGrid(t, m)
-	onRune := grid.Cell(l.margin+1+2, l.prompt)
+	onRune := grid.Cell(l.margin+2, l.prompt)
 	if onRune.Style.Attrs&vt.Reverse == 0 {
 		t.Fatalf("the caret on a wide rune is not reverse video: %+v", onRune)
 	}
 	if onRune.Content != "本" {
 		t.Errorf("the caret cell paints %q, want the wide rune", onRune.Content)
 	}
-	if next := grid.Cell(l.margin+1+3, l.prompt); next.Content != "本" {
+	if next := grid.Cell(l.margin+3, l.prompt); next.Content != "本" {
 		t.Errorf("the wide rune lost its second cell: %q", next.Content)
 	}
 }
@@ -2016,14 +2016,14 @@ func caretInBlock(t *testing.T, m *model) (row, col int) {
 	if row < l.prompt || row >= l.prompt+l.promptRows {
 		t.Fatalf("%dx%d: caret row %d is outside the block %d..%d", m.cols, m.rows, row, l.prompt, l.prompt+l.promptRows-1)
 	}
-	if col < l.margin+1 || col > l.margin+l.width-1 {
-		t.Fatalf("%dx%d: caret column %d is outside the content %d..%d", m.cols, m.rows, col, l.margin+1, l.margin+l.width-1)
+	if col < l.margin || col > l.margin+l.width-1 {
+		t.Fatalf("%dx%d: caret column %d is outside the content %d..%d", m.cols, m.rows, col, l.margin, l.margin+l.width-1)
 	}
 	return row, col
 }
 
 // blockText is the prompt block's rows as plain text: the text area only, with
-// the indent and the padding trimmed off the tail.
+// the padding trimmed off the tail.
 func blockText(t *testing.T, m *model) []string {
 	t.Helper()
 	l := m.layoutOf()
@@ -2031,7 +2031,7 @@ func blockText(t *testing.T, m *model) []string {
 	out := make([]string, 0, l.promptRows)
 	for y := l.prompt; y < l.prompt+l.promptRows; y++ {
 		var b strings.Builder
-		for x := l.margin + 1; x < l.margin+l.width; x++ {
+		for x := l.margin; x < l.margin+l.width; x++ {
 			b.WriteString(grid.Cell(x, y).Content)
 		}
 		out = append(out, strings.TrimRight(b.String(), " "))
@@ -2061,7 +2061,7 @@ func TestPromptGrowsWithTheLine(t *testing.T) {
 	for _, cols := range []int{40, 80} {
 		m := newModel("main")
 		m.cols, m.rows = cols, 12
-		room := promptRoom(m.layoutOf().width)
+		room := m.promptRoom(m.layoutOf().width)
 		if got := m.layoutOf().promptRows; got != 1 {
 			t.Fatalf("%d cols: an empty line takes %d rows, want one", cols, got)
 		}
@@ -2108,7 +2108,7 @@ func TestPromptKeepsALinePastTheRow(t *testing.T) {
 		m := newModel("main")
 		m.cols, m.rows = cols, 12
 		l := m.layoutOf()
-		room := promptRoom(l.width)
+		room := m.promptRoom(l.width)
 		// Two wide runes close the line, so the cell count is wider than the
 		// rune count and a block that counted runes would misplace the caret.
 		line := strings.Repeat("x", room+16) + "日本"
@@ -2165,10 +2165,10 @@ func TestPromptKeepsALinePastTheRow(t *testing.T) {
 		checkBlock()
 		l = m.layoutOf()
 		grid := testutilGrid(t, m)
-		if got := grid.Cell(l.margin+1, l.prompt).Content; got != "z" {
+		if got := grid.Cell(l.margin, l.prompt).Content; got != "z" {
 			t.Fatalf("%d cols: the block does not start at the line: cell holds %q", cols, got)
 		}
-		if grid.Cell(l.margin+2, l.prompt).Style.Attrs&vt.Reverse == 0 {
+		if grid.Cell(l.margin+1, l.prompt).Style.Attrs&vt.Reverse == 0 {
 			t.Fatalf("%d cols: the caret is not after the inserted rune", cols)
 		}
 	}
@@ -2179,7 +2179,7 @@ func TestPromptKeepsALinePastTheRow(t *testing.T) {
 func TestPromptBlockShrinksOnBackspace(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 40, 12
-	room := promptRoom(m.layoutOf().width)
+	room := m.promptRoom(m.layoutOf().width)
 	line := strings.Repeat("x", 3*room+5)
 	m.setInput(line, len([]rune(line)))
 	if got := m.layoutOf().promptRows; got != 4 {
@@ -2208,7 +2208,7 @@ func TestPromptBlockShrinksOnBackspace(t *testing.T) {
 func TestPromptBlockWindowsPastEightRows(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 40, 16
-	room := promptRoom(m.layoutOf().width)
+	room := m.promptRoom(m.layoutOf().width)
 	line := "HEAD" + strings.Repeat("x", 9*room-4)
 	m.setInput(line, len([]rune(line)))
 	l := m.layoutOf()
@@ -2233,7 +2233,7 @@ func TestPromptBlockWindowsPastEightRows(t *testing.T) {
 	if strings.Contains(block, "HEAD") {
 		t.Fatalf("the block still paints the head of the line:\n%s", block)
 	}
-	if got := testutilGrid(t, m).Cell(l.margin+1, l.prompt).Content; got != "x" {
+	if got := testutilGrid(t, m).Cell(l.margin, l.prompt).Content; got != "x" {
 		t.Fatalf("the block's first row starts with %q, so the head has not scrolled", got)
 	}
 	frameIsWholeRows(t, m)
@@ -2245,7 +2245,7 @@ func TestPromptBlockWindowsPastEightRows(t *testing.T) {
 	if l.promptRows != 1 {
 		t.Fatalf("a short line takes %d rows, want one", l.promptRows)
 	}
-	if got := testutilGrid(t, m).Cell(l.margin+1, l.prompt).Content; got != "s" {
+	if got := testutilGrid(t, m).Cell(l.margin, l.prompt).Content; got != "s" {
 		t.Fatalf("a short line's only row starts with %q, want the head of the line", got)
 	}
 }
@@ -2274,8 +2274,8 @@ func TestPromptNewlineStartsARow(t *testing.T) {
 			t.Fatalf("%s painted %d rows, want two", key, l.promptRows)
 		}
 		row, col := caretInBlock(t, m)
-		if row != l.prompt+1 || col != l.margin+1 {
-			t.Fatalf("%s put the caret at (%d,%d), want the second row at column %d", key, row, col, l.margin+1)
+		if row != l.prompt+1 || col != l.margin {
+			t.Fatalf("%s put the caret at (%d,%d), want the second row's column 0 at %d", key, row, col, l.margin)
 		}
 		if fake.calls != 0 {
 			t.Fatalf("%s sent the line", key)
@@ -2303,8 +2303,8 @@ func TestPromptNewlineSplitsTheRowMidLine(t *testing.T) {
 		t.Fatalf("the block paints %q, want the split at the caret", rows)
 	}
 	row, col := caretInBlock(t, m)
-	if row != l.prompt+1 || col != l.margin+1 {
-		t.Fatalf("the caret is at (%d,%d), want the tail's column 0", row, col)
+	if row != l.prompt+1 || col != l.margin {
+		t.Fatalf("the caret is at (%d,%d), want the tail's column 0 at %d", row, col, l.margin)
 	}
 }
 
@@ -2314,7 +2314,7 @@ func TestPromptNewlineSplitsTheRowMidLine(t *testing.T) {
 func TestPromptCapHoldsAcrossNewlines(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 40, 16
-	room := promptRoom(m.layoutOf().width)
+	room := m.promptRoom(m.layoutOf().width)
 	line := "\n\n\n" + strings.Repeat("x", 10*room)
 	m.setInput(line, len([]rune(line)))
 	l := m.layoutOf()
@@ -2334,7 +2334,7 @@ func TestPromptCapHoldsAcrossNewlines(t *testing.T) {
 func TestPromptBlockKeepsAWideRuneWhole(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 40, 12
-	room := promptRoom(m.layoutOf().width)
+	room := m.promptRoom(m.layoutOf().width)
 	// One cell left on the first row: the wide rune cannot take it.
 	line := strings.Repeat("x", room-1) + "日"
 	typeLine(m, line)
@@ -2343,31 +2343,31 @@ func TestPromptBlockKeepsAWideRuneWhole(t *testing.T) {
 		t.Fatalf("the line takes %d rows, want the rune on a row of its own", l.promptRows)
 	}
 	grid := testutilGrid(t, m)
-	for i, x := range []int{l.margin + 1, l.margin + 2} {
+	for i, x := range []int{l.margin, l.margin + 1} {
 		if got := grid.Cell(x, l.prompt+1).Content; got != "日" {
 			t.Fatalf("the rune's cell %d paints %q, want the whole rune", i, got)
 		}
 	}
-	if got := grid.Cell(l.margin+1, l.prompt).Content; got != "x" {
+	if got := grid.Cell(l.margin, l.prompt).Content; got != "x" {
 		t.Fatalf("the first row carries %q, want the last x", got)
 	}
 	if last := grid.Cell(l.margin+l.width-1, l.prompt).Content; last == "日" {
 		t.Fatalf("the rune straddles the first row's end")
 	}
 	row, col := caretInBlock(t, m)
-	if row != l.prompt+1 || col != l.margin+3 {
-		t.Fatalf("the caret is at (%d,%d), want (%d,%d)", row, col, l.prompt+1, l.margin+4)
+	if row != l.prompt+1 || col != l.margin+2 {
+		t.Fatalf("the caret is at (%d,%d), want (%d,%d)", row, col, l.prompt+1, l.margin+2)
 	}
 }
 
-// TestPromptBlockRowShape pins the block's rows: two cells of indent open every
-// row, so the text starts at one column on all of them, and each row is ground
-// to the content width. A message carries no bar glyph: the field is a plain
-// block and the caret is the only mark in it.
+// TestPromptBlockRowShape pins the block's rows: the content's first cell opens
+// every row, so the text starts at one column on all of them, and each row is
+// ground to the content width. A message carries no bar glyph: the field is a
+// plain block and the caret is the only mark in it.
 func TestPromptBlockRowShape(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 40, 12
-	room := promptRoom(m.layoutOf().width)
+	room := m.promptRoom(m.layoutOf().width)
 	line := strings.Repeat("x", room+5)
 	typeLine(m, line)
 	l := m.layoutOf()
@@ -2376,26 +2376,22 @@ func TestPromptBlockRowShape(t *testing.T) {
 	}
 	grid := testutilGrid(t, m)
 
-	// The one cell of indent is ground on every row, including the first.
+	// The content's first cell carries the line on every row, including the
+	// first, so there is no indent to leave ground.
 	for y := l.prompt; y < l.prompt+l.promptRows; y++ {
-		if got := grid.Cell(l.margin, y).Content; got != " " {
-			t.Errorf("row %d cell 0 is %q, want ground", y-l.prompt, got)
-		}
-		// The text runs from the same column on every row, and the last cell
-		// before the right margin is the row's own ground.
-		if got := grid.Cell(l.margin+1, y).Content; got != "x" {
-			t.Errorf("row %d starts its text with %q, want the line", y-l.prompt, got)
+		if got := grid.Cell(l.margin, y).Content; got != "x" {
+			t.Errorf("row %d cell 0 is %q, want the line", y-l.prompt, got)
 		}
 		if grid.Cell(l.margin+l.width-1, y).Style.Attrs&vt.Reverse != 0 {
 			t.Errorf("row %d ends with the caret", y-l.prompt)
 		}
 	}
 	// The continuation row holds the tail and the caret sits after it.
-	if got := grid.Cell(l.margin+1+4, l.prompt+1).Content; got != "x" {
+	if got := grid.Cell(l.margin+4, l.prompt+1).Content; got != "x" {
 		t.Errorf("the continuation row's last rune is %q, want the line's tail", got)
 	}
-	if row, col := caretInBlock(t, m); row != l.prompt+1 || col != l.margin+1+5 {
-		t.Fatalf("the caret is at (%d,%d), want (%d,%d)", row, col, l.prompt+1, l.margin+6)
+	if row, col := caretInBlock(t, m); row != l.prompt+1 || col != l.margin+5 {
+		t.Fatalf("the caret is at (%d,%d), want (%d,%d)", row, col, l.prompt+1, l.margin+5)
 	}
 }
 
@@ -2405,7 +2401,7 @@ func TestPromptBlockRowShape(t *testing.T) {
 func TestPromptBlockGivesTheLayoutItsRoom(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 40, 12
-	room := promptRoom(m.layoutOf().width)
+	room := m.promptRoom(m.layoutOf().width)
 	empty := m.layoutOf()
 
 	// One row of growth spends one body row.
@@ -2444,7 +2440,7 @@ func TestPromptBlockDropsWholeRowsInAShortFrame(t *testing.T) {
 		m := newModel("main")
 		m.cols, m.rows = size[0], size[1]
 		m.images = []string{"/tmp/sin-images/main/image-1.png"}
-		room := max(promptRoom(m.layoutOf().width), 1)
+		room := max(m.promptRoom(m.layoutOf().width), 1)
 		line := strings.Repeat("x", 6*room)
 		m.setInput(line, len([]rune(line)))
 		l := m.layoutOf()

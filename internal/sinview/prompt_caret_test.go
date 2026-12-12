@@ -1,23 +1,25 @@
 package sinview
 
 // The prompt block's caret: the field is a plain block with no chrome of its
-// own, and the caret is the only mark in it. A message opens on two cells of
-// ground, so the empty line's first row and its wrapped rows indent alike. A "!"
-// line keeps its shell mark, because the mode is the one thing the field must
-// say before enter is pressed. mockups-sin/v3 is the accepted round.
+// own, and the caret is the only mark in it. A message opens on the content's
+// first cell, so the line starts where everything above it starts and the caret
+// sits one cell left of where an indented field put it. A "!" line keeps its
+// shell mark, because the mode is the one thing the field must say before enter
+// is pressed.
 
 import (
 	"strings"
 	"testing"
 
+	"dm/internal/segment"
 	"dm/internal/theme"
 	"dm/internal/vt"
 )
 
-// TestEmptyPromptRowIsIndentCaretGround pins the empty field at 100 columns: the
-// row is two cells of ground, then the caret in reverse video, then ground to
-// the content width. It carries no bar glyph, so the field holds no rail chrome.
-func TestEmptyPromptRowIsIndentCaretGround(t *testing.T) {
+// TestEmptyPromptRowStartsAtTheContent pins the empty field at 100 columns: the
+// caret in reverse video sits on the content's first cell, then ground to the
+// content width. It carries no bar glyph, so the field holds no rail chrome.
+func TestEmptyPromptRowStartsAtTheContent(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 100, 20
 	l := m.layoutOf()
@@ -40,19 +42,16 @@ func TestEmptyPromptRowIsIndentCaretGround(t *testing.T) {
 		}
 	}
 
-	// The empty line's row: the indent, the caret, then the ground.
+	// The empty line's row: the caret on the content's first cell, then ground.
 	row, col := caretInBlock(t, m)
 	if row != l.prompt {
 		t.Fatalf("the caret is on row %d, want the block's only row %d", row, l.prompt)
 	}
-	if want := l.margin + 1; col != want {
-		t.Fatalf("the caret is at column %d, want %d, just past the indent", col, want)
+	if want := l.margin; col != want {
+		t.Fatalf("the caret is at column %d, want %d, the content's first cell", col, want)
 	}
 
-	// The one cell of indent is ground, and the caret follows it.
-	if got := grid.Cell(l.margin, l.prompt).Content; got != " " {
-		t.Errorf("indent cell 0 is %q, want ground", got)
-	}
+	// The content's first cell is the caret's own, and it stands on ground.
 	if got := grid.Cell(col, l.prompt); got.Content != " " {
 		t.Errorf("the caret cell is %q, want the blank it stands on", got.Content)
 	}
@@ -73,12 +72,12 @@ func TestEmptyPromptRowIsIndentCaretGround(t *testing.T) {
 
 // TestPromptFieldHoldsNoBarWhenTyped pins the same rule with text in the field:
 // the typed line is the ink, the caret is reverse video, and no cell is the bar
-// glyph. A wrapped line indents its later rows the same two cells, so the text
+// glyph. A wrapped line starts its later rows at the same cell, so the text
 // starts at one column on every row.
 func TestPromptFieldHoldsNoBarWhenTyped(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 100, 20
-	room := promptRoom(m.layoutOf().width)
+	room := m.promptRoom(m.layoutOf().width)
 	typeLine(m, strings.Repeat("x", room+5))
 	l := m.layoutOf()
 	if l.promptRows != 2 {
@@ -88,14 +87,11 @@ func TestPromptFieldHoldsNoBarWhenTyped(t *testing.T) {
 
 	bar := th.Glyphs.WorkspaceBar
 	for y := l.prompt; y < l.prompt+l.promptRows; y++ {
-		if got := grid.Cell(l.margin, y).Content; got != " " {
-			t.Errorf("row %d indent cell 0 is %q, want ground", y-l.prompt, got)
-		}
-		if got := grid.Cell(l.margin+1, y).Content; got == bar {
+		if got := grid.Cell(l.margin, y).Content; got == bar {
 			t.Fatalf("row %d opens on the bar glyph, want the line itself", y-l.prompt)
 		}
-		if got := grid.Cell(l.margin+1, y).Content; got != "x" {
-			t.Errorf("row %d starts its text with %q, want the line", y-l.prompt, got)
+		if got := grid.Cell(l.margin, y).Content; got != "x" {
+			t.Errorf("row %d starts its text with %q, want the line at the content's first cell", y-l.prompt, got)
 		}
 	}
 }
@@ -120,5 +116,58 @@ func TestCommandLineKeepsTheShellMark(t *testing.T) {
 	// And the cell after the mark is the line's own ink, so the two agree.
 	if got := grid.Cell(l.margin+3, l.prompt).Style.Fg; !sameRGB(got, theme.RGB(th.Palette.RailWorking)) {
 		t.Errorf("the command text paints %v, want the same amber", got)
+	}
+}
+
+// TestPromptRowsNeverRunPastTheContent pins the width with both modes at once.
+// A message spends no cell on an indent, and a command spends its mode mark out
+// of the same budget, so every row of the block is exactly the content width and
+// the row that carries a command's mark is no wider than a message's.
+func TestPromptRowsNeverRunPastTheContent(t *testing.T) {
+	for _, line := range []string{"hello", "!ls -A", strings.Repeat("x", 60), "!" + strings.Repeat("x", 60)} {
+		for _, cols := range []int{12, 40, 80} {
+			m := newModel("main")
+			m.cols, m.rows = cols, 14
+			m.setInput(line, len([]rune(line)))
+			l := m.layoutOf()
+			room := m.promptRoom(l.width)
+			fit := promptFitOf(m.prompt, m.caret, room)
+			for i := range fit.rows {
+				row := m.promptBlockRow(l, fit, i, room)
+				if got := segment.SegCells(row.segs); got != m.cols {
+					t.Errorf("%d cols, line %q, row %d: %d cells, want the pane's %d", cols, line, i, got, m.cols)
+				}
+			}
+		}
+	}
+}
+
+// TestMessageStartsAtTheContent pins the field's first cell: a message opens on
+// the content's first cell with no indent, so the caret sits where every other
+// block's text starts. A command keeps its shell mark in that cell, so the mode
+// still reads before enter is pressed.
+func TestMessageStartsAtTheContent(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 40, 12
+	l := m.layoutOf()
+
+	typeLine(m, "hi")
+	if got := testutilGrid(t, m).Cell(l.margin, l.prompt).Content; got != "h" {
+		t.Fatalf("a message opens on %q, want its first rune at the content's first cell", got)
+	}
+	if _, col := caretInBlock(t, m); col != l.margin+2 {
+		t.Errorf("the caret is at %d, want %d behind the two typed runes", col, l.margin+2)
+	}
+
+	m.setInput("!ls", 3)
+	grid := testutilGrid(t, m)
+	if got, want := grid.Cell(l.margin, l.prompt).Content, th.States["shell"].Glyph; got != want {
+		t.Errorf("a command opens on %q, want the shell mark %q", got, want)
+	}
+	if got := grid.Cell(l.margin+2, l.prompt).Content; got != "!" {
+		t.Errorf("the command's text starts with %q, want the line's own %q", got, "!")
+	}
+	if _, col := caretInBlock(t, m); col != l.margin+5 {
+		t.Errorf("the caret is at %d, want %d behind the mark and the line", col, l.margin+5)
 	}
 }

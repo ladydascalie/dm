@@ -2097,11 +2097,22 @@ func (m *model) ruleCaption(width int) (caption string, head int) {
 // bury the conversation.
 const promptMaxRows = 8
 
-// promptRoom is the cells of text a prompt row holds: the content width less
-// the one cell of indent every row spends at its head, which keeps the wrapped
-// rows and the first row one column in from the margin.
-func promptRoom(width int) int {
-	return max(width-1, 0)
+// promptRoom is the cells of text a prompt row holds at width. A message spends
+// no cell on an indent, so its first cell is the first cell of the content and
+// the caret has one place to be. A command line spends its mode mark and a space
+// before its text, so its text is that much narrower and the row is no wider
+// than a message's.
+func (m *model) promptRoom(width int) int {
+	return max(width-m.promptLead(), 0)
+}
+
+// promptLead is the cells a prompt row spends before the line's text: the mode's
+// mark and a space on a command, and nothing at all on a message to the model.
+func (m *model) promptLead() int {
+	if isLocalLine(m.prompt) {
+		return cells.Cells(th.States["shell"].Glyph) + 1
+	}
+	return 0
 }
 
 // promptRow is one row of the prompt block: the runes of the line it holds, as
@@ -2199,17 +2210,13 @@ func (m *model) promptInk() theme.RGB {
 	return th.Palette.RailText
 }
 
-// promptGlyph opens the line: one cell of ground for a message to the model,
-// the shell mark and a space for a command. A message carries no chrome of its
-// own: the field is a plain block and the caret is the only mark in it, and the
-// block indent and the wrapped rows agree. A command keeps the mark, because
+// promptGlyph opens a command line: the shell mark and a space, in the warn
+// amber. A message to the model has no glyph at all: the field is a plain block
+// and the caret is the only mark in it. Only a command keeps the mark, because
 // the mode is the one thing the field must say before enter is pressed, and the
-// mark carries the amber so the colour and the glyph agree.
+// mark carries the colour so the glyph and the ink agree.
 func (m *model) promptGlyph() segment.Seg {
-	if isLocalLine(m.prompt) {
-		return segment.Seg{Text: th.States["shell"].Glyph + " ", FG: warnInk(), BG: th.Palette.RailBG}
-	}
-	return segment.Seg{Text: " ", FG: th.Palette.RailBG, BG: th.Palette.RailBG}
+	return segment.Seg{Text: th.States["shell"].Glyph + " ", FG: warnInk(), BG: th.Palette.RailBG}
 }
 
 // isLocalLine reports whether the line is a shell command: the "!" prefix the
@@ -2228,7 +2235,7 @@ func isLocalLine(prompt []rune) bool {
 // promptHeight is the block's height at width: the line's rows, capped at
 // promptMaxRows.
 func (m *model) promptHeight(width int) int {
-	return min(len(promptFitOf(m.prompt, m.caret, promptRoom(width)).rows), promptMaxRows)
+	return min(len(promptFitOf(m.prompt, m.caret, m.promptRoom(width)).rows), promptMaxRows)
 }
 
 // promptRowsOf lays the prompt block: one row per wrapped or newline-broken row
@@ -2237,7 +2244,7 @@ func (m *model) promptHeight(width int) int {
 // width. Past promptMaxRows the block keeps its rows and windows over the line,
 // so the row the caret is on is always painted.
 func (m *model) promptRowsOf(l layout) []rowRun {
-	room := promptRoom(l.width)
+	room := m.promptRoom(l.width)
 	height := max(l.promptRows, 1)
 	out := make([]rowRun, 0, height)
 	if room < 1 {
@@ -2267,16 +2274,19 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 	if l.margin > 0 {
 		runs = append(runs, m.marginSeg())
 	}
-	// The line opens with one cell of indent: the mode's mark plus a space on a
-	// command line, plain ground on a message. Every row after it is indented
-	// by the same cell, so each row's text starts at one column and the caret
-	// has one place to be. The cell is also where the footer's hint caps start,
-	// so the caret sits under the cap an idle frame teaches.
-	glyph := segment.Seg{Text: " ", FG: bg, BG: bg}
-	if at == 0 {
-		glyph = m.promptGlyph()
+	// A message to the model opens on its own first cell: the field is a plain
+	// block with no chrome of its own, so the line starts where the content
+	// starts and the caret sits under the first cell of its row. A command line
+	// keeps the mode mark and a space on every row it wraps to, because the mode
+	// is the one thing the field must say before enter is pressed, and the row's
+	// room already paid for those cells.
+	if lead := m.promptLead(); lead > 0 {
+		glyph := segment.Seg{Text: strings.Repeat(" ", lead), FG: bg, BG: bg}
+		if at == 0 {
+			glyph = m.promptGlyph()
+		}
+		runs = append(runs, glyph)
 	}
-	runs = append(runs, glyph)
 
 	row := fit.rows[at]
 	caretCol := -1
@@ -2301,7 +2311,7 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 		}
 		before = cells.ClipTail(before, max(room-cells.Cells(caretCh), 0))
 		after = cells.Clip(after, max(room-cells.Cells(before)-cells.Cells(caretCh), 0))
-		caretCol = l.margin + 1 + cells.Cells(before)
+		caretCol = l.margin + m.promptLead() + cells.Cells(before)
 		text = before + caretCh + after
 		// The head survived the clip, so the row still opens where the line does.
 		opensOnSlash = row.start == 0 && before == whole

@@ -434,7 +434,7 @@ func TestCtrlWDeletesTheWordBeforeTheCaret(t *testing.T) {
 func TestCtrlWShrinksThePromptBlock(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 40, 12
-	room := promptRoom(m.layoutOf().width)
+	room := m.promptRoom(m.layoutOf().width)
 	// One cell past the last full row, so the word's delete drops the wrap.
 	line := strings.Repeat("x", room-4) + " word"
 	typeLine(m, line)
@@ -459,8 +459,8 @@ func TestCtrlWShrinksThePromptBlock(t *testing.T) {
 		t.Fatalf("the block is %d rows after the delete, want one", l.promptRows)
 	}
 	row, col := caretInBlock(t, m)
-	if row != l.prompt || col != l.margin+1+wantCaret {
-		t.Fatalf("the caret is at (%d,%d), want the block's only row at column %d", row, col, l.margin+1+wantCaret)
+	if row != l.prompt || col != l.margin+wantCaret {
+		t.Fatalf("the caret is at (%d,%d), want the block's only row at column %d", row, col, l.margin+wantCaret)
 	}
 	frameIsWholeRows(t, m)
 }
