@@ -42,7 +42,7 @@ const (
 var viewerReads = map[string]bool{
 	"ping": true, "list": true, "ls": true, "layout": true, "web-info": true,
 	"read": true, "screen": true, "record-sub": true, "history": true, "yank": true,
-	"replay": true, "status": true, "plugin-list": true,
+	"replay": true, "status": true, "plugin-list": true, "stats": true,
 	"list-workspaces": true, "list-panes": true, "pane": true,
 	"msg-list": true, "msg-wait": true, "msg-sub": true,
 	"msg-watchers": true, "msg-schema": true,
@@ -254,6 +254,10 @@ func (s *server) fetchScreen(cl *client, id string, f *screenFetch) {
 func (s *server) broadcastBytes(m wire.Msg) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Every forwarded byte is counted here, before any client is considered, so
+	// the per-pane number is what the pane produced and not what a client took.
+	// A frame with nobody attached still counts.
+	s.noteProducedLocked(m)
 	for cl := range s.clients {
 		if cl.recs {
 			// A client that asked for records reads its content as records.

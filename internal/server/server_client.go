@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dm/internal/wire"
@@ -78,6 +79,35 @@ type client struct {
 	bufferedBytes int
 	// fetching marks the panes whose picture is in flight. Guarded by s.mu.
 	fetching map[string]*screenFetch
+
+	// wantsStats is true once this conn's attach frame asked for the stats
+	// action with res {"stats": true}. It gates answering only: every counter
+	// below is incremented whether or not anyone asked, because an increment
+	// costs a few nanoseconds while the reply that would carry it costs a
+	// marshal of the whole table on every frame. Guarded by mu.
+	wantsStats bool
+	// resyncs counts the repairs this client armed, one per armResyncLocked
+	// that found the flag clear. Guarded by mu.
+	resyncs int64
+	// droppedBytes counts the queued output bytes an overflow threw away,
+	// priced the way the queue prices them: what dropBytesLocked removed and
+	// what the eviction loop after it popped to fit the new frame. Guarded by
+	// mu.
+	droppedBytes int64
+	// droppedPictures counts the queued picture bytes dropPicturesLocked threw
+	// away, priced the same way. Guarded by mu.
+	droppedPictures int64
+	// framesWritten counts the frames this client's writer put on the socket.
+	// It is an atomic rather than a mu field: the writer goroutine is its only
+	// writer, and the stats action reads it while it holds s.mu, so taking
+	// c.mu for an answer nobody asked for would put a lock in the write loop
+	// for nothing.
+	framesWritten atomic.Int64
+	// srv is the server this conn belongs to, so the writer can also raise the
+	// session's frame total, which outlives the conn. It is set once before the
+	// writer starts and read without a lock. A client a test builds without a
+	// server leaves it nil and the total is simply not raised.
+	srv *server
 
 	// attached says the conn sent its attach frame. It keeps the toggle and
 	// its like off the dm exec surface, so no script flips a switch meant
@@ -180,9 +210,14 @@ func (c *client) enqueueLocked(m wire.Msg) (bool, error) {
 		// a screen per pane, so the backlog goes.
 		c.dropBytesLocked()
 		c.armResyncLocked()
+		// dropBytesLocked takes the "bytes" frames and this loop takes the rest
+		// of the output budget: the small replies that share it. Both are
+		// output the client never saw, so both count as dropped output.
+		before := c.qbytes
 		for c.qbytes+n > outboundBytes && len(c.queue) > 0 && !c.ctrl[0] {
 			c.popLocked()
 		}
+		c.droppedBytes += int64(before - c.qbytes)
 		if c.qbytes+n > outboundBytes {
 			// What is left is a picture, and a picture never goes to make room
 			// for output. The repair rebuilds this client anyway.
@@ -210,16 +245,20 @@ func (c *client) pushLocked(m wire.Msg, n int, ctrl bool) {
 // armResyncLocked marks the client stale so the writer rebuilds its picture
 // once the queue drains. One overflow arms one repair: a repair already owed or
 // running is not armed again, so no overflow can turn into a resync loop. The
-// caller holds c.mu.
+// resyncs counter moves only when a repair is really armed, so it counts
+// repairs rather than overflows. The caller holds c.mu.
 func (c *client) armResyncLocked() {
 	if c.armed {
 		return
 	}
 	c.armed = true
 	c.stale = true
+	c.resyncs++
 }
 
 // dropBytesLocked removes every queued "bytes" frame. The caller holds c.mu.
+// The bytes it throws away are added to droppedBytes, because a drop is what a
+// stall looks like from the inside: the queue overflowed and the backlog went.
 func (c *client) dropBytesLocked() {
 	kept := c.queue[:0]
 	keptCosts := c.costs[:0]
@@ -227,6 +266,7 @@ func (c *client) dropBytesLocked() {
 	for i, m := range c.queue {
 		if m.Type == "bytes" {
 			c.qbytes -= c.costs[i]
+			c.droppedBytes += int64(c.costs[i])
 			continue
 		}
 		kept = append(kept, m)
@@ -237,7 +277,8 @@ func (c *client) dropBytesLocked() {
 }
 
 // dropPicturesLocked removes every queued picture, so the newest one is what
-// the client ends on. The caller holds c.mu.
+// the client ends on. The picture bytes it throws away are added to
+// droppedPictures, the picture twin of droppedBytes. The caller holds c.mu.
 func (c *client) dropPicturesLocked() {
 	kept := c.queue[:0]
 	keptCosts := c.costs[:0]
@@ -245,6 +286,7 @@ func (c *client) dropPicturesLocked() {
 	for i, m := range c.queue {
 		if c.ctrl[i] {
 			c.cbytes -= c.costs[i]
+			c.droppedPictures += int64(c.costs[i])
 			continue
 		}
 		kept = append(kept, m)
@@ -315,6 +357,13 @@ func (c *client) writeLoop() {
 		if err := wire.WriteMsg(c.c, m); err != nil {
 			c.shutdown()
 			return
+		}
+		// One frame left the socket. The per-client atomic is the rig's view of
+		// one conn; the server total survives this conn detaching, so an
+		// answer taken later still counts the work it did.
+		c.framesWritten.Add(1)
+		if c.srv != nil {
+			c.srv.framesOut.Add(1)
 		}
 		if fn := c.takeResync(); fn != nil {
 			fn()
