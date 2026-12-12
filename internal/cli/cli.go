@@ -445,10 +445,16 @@ func (c *cmdFlags) registerDev(name, desc string) bool {
 		// declared flag always registers.
 		c.fs.String("task", "", desc)
 	case "group":
-		// The group flag is read before the parse, in devShelf: it follows
-		// --shelf and names the shelf group the new pane joins. The set
-		// carries it so a declared flag always registers.
+		// The group flag is read before the parse, in devShelfFlags: it
+		// follows --shelf and names the shelf group the new pane joins. The
+		// set carries it so a declared flag always registers.
 		c.fs.String("group", "", desc)
+	case "owner":
+		// The owner flag is read before the parse too, in devShelfFlags: it
+		// follows --shelf and carries the mark a sweep reads to tell a live
+		// pane from an orphan. The set carries it so a declared flag always
+		// registers.
+		c.fs.String("owner", "", desc)
 	default:
 		return false
 	}
