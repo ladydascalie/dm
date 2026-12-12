@@ -68,7 +68,7 @@ func (s *server) boxReplace(req *box.PostReq) (box.Entry, error) {
 // registry. The replacement keeps every byte length, so the box caps measure
 // exactly what a raw entry would.
 func (s *server) boxStoreLocked(req *box.PostReq) (box.Entry, error) {
-	if req.From != "" && !s.paneInTreeLocked(req.From) {
+	if req.From != "" && !s.paneKnownLocked(req.From) {
 		return box.Entry{}, fmt.Errorf("box: no pane %q", req.From)
 	}
 	needles := s.scrubNeedlesLocked()
@@ -236,24 +236,25 @@ func boxWatchKeyOf(from, key, prefix string) boxWatchKey {
 }
 
 // boxReadLocked prepares a read: it drops the expired watches, then checks the
-// reader pane against the session tree. A read without a pane records nothing
-// and passes. The caller holds s.mu.
+// reader pane is one this session carries, in a tree or on the shelf. A read
+// without a pane records nothing and passes. The caller holds s.mu.
 func (s *server) boxReadLocked(from string) error {
 	s.boxExpireLocked(time.Now())
-	if from != "" && !s.paneInTreeLocked(from) {
+	if from != "" && !s.paneKnownLocked(from) {
 		return fmt.Errorf("box: no pane %q", from)
 	}
 	return nil
 }
 
-// boxExpireLocked drops the watches whose pane left the tree and the unparked
-// watches older than boxWatchTTL. A parked watch stays whatever its age. One
-// push covers the drop, because a watcher page asks for the whole list again.
-// The caller holds s.mu.
+// boxExpireLocked drops the watches whose pane the session no longer carries,
+// and the unparked watches older than boxWatchTTL. A watch outlives a shelving,
+// because a shelved pane still reads and still posts. A parked watch stays
+// whatever its age. One push covers the drop, because a watcher page asks for
+// the whole list again. The caller holds s.mu.
 func (s *server) boxExpireLocked(now time.Time) {
 	dropped := false
 	for k, w := range s.watches {
-		if !s.paneInTreeLocked(k.pane) || (!w.Parked && now.Sub(w.At) > boxWatchTTL) {
+		if !s.paneKnownLocked(k.pane) || (!w.Parked && now.Sub(w.At) > boxWatchTTL) {
 			delete(s.watches, k)
 			dropped = true
 		}

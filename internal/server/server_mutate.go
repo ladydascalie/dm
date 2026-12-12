@@ -108,6 +108,23 @@ func (s *server) paneInTreeLocked(id string) bool {
 	return false
 }
 
+// paneKnownLocked reports whether id names a pane this session carries: one in
+// a window's tree, or one a pane left for the shelf. A shelved pane keeps its
+// id, its PaneState and its PTY while it sits in no tree, so paneInTreeLocked
+// alone cannot see it. The caller holds s.mu.
+//
+// This is the test for code that reasons about a pane's own identity, such as
+// whether a sender may post to the box. An ask, a form or a split has a window
+// to draw in and a shelved pane still cannot host one, so those keep
+// paneInTreeLocked. Do not unify the two.
+//
+// s.panes is not the test either: closePane empties it before the pane's exit
+// arrives, so it reports a liveness, not an identity. An id never minted fails
+// both arms here, which is the forgery this check refuses.
+func (s *server) paneKnownLocked(id string) bool {
+	return s.paneInTreeLocked(id) || s.st.Shelved(id)
+}
+
 func (s *server) statuses() map[string]wire.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -312,7 +329,7 @@ func (s *server) writeTo(id, text string, o writeOpts) error {
 	pc := s.panes[id]
 	// A shelf pane lives outside every tree but keeps its shell running, so a
 	// script may still type into it. Watch, read and wait already accept one.
-	known := s.paneInTreeLocked(id) || s.st.Shelved(id)
+	known := s.paneKnownLocked(id)
 	s.mu.Unlock()
 	if !known {
 		return fmt.Errorf("no pane %q", id)

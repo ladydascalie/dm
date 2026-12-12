@@ -814,3 +814,59 @@ func TestBoxCLISubGapNote(t *testing.T) {
 		t.Fatalf("the gap note printed %d times, want once:\n%s", got, sub.errText())
 	}
 }
+
+// TestBoxCLIShelvedPanePost proves the end-to-end path the fix is for: a pane
+// taken out of its window keeps its id and its shell, so a dm run there with
+// that pane's exported DM_PANE posts to and reads the box like any other pane.
+// A forged pane id is still refused with the server's wording.
+func TestBoxCLIShelvedPanePost(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	s := "boxshelf"
+	h.run("new", "-s", s)
+	first := h.focus(s)
+	held := h.split(s, first, "right")
+	h.waitPanes(s, 2)
+
+	if res := h.rpc(s, map[string]any{"action": "shelve-pane", "target": held}); res["error"] != nil {
+		t.Fatalf("shelve-pane %s: %v", held, res["error"])
+	}
+	// The pane sits on the shelf: the session lists it and marks it there.
+	raw := h.run("list", "-s", s, "--json")
+	if !strings.Contains(raw, `"id":"`+held+`"`) || !strings.Contains(raw, `"shelf":true`) {
+		t.Fatalf("dm list --json does not carry the shelved pane %s: %s", held, raw)
+	}
+
+	// A pane exports DM_SESSION and DM_PANE, so this is the request the shell
+	// inside the shelved pane sends.
+	env := boxEnv(h.env, "DM_SESSION="+s, "DM_PANE="+held)
+	boxRun(t, h, env, "msg", "post", "--key", "lane/a", "--state", "done", "--msg", "gate green", "-s", s)
+
+	var listed struct {
+		Entries []boxEntry `json:"entries"`
+	}
+	raw = boxRun(t, h, env, "msg", "list", "--json", "-s", s)
+	if err := json.Unmarshal([]byte(raw), &listed); err != nil {
+		t.Fatalf("msg list --json is not the reply: %v\n%s", err, raw)
+	}
+	if len(listed.Entries) != 1 || listed.Entries[0].Msg != "gate green" {
+		t.Fatalf("box = %+v, want the one post", listed.Entries)
+	}
+
+	// The printed row carries the sender, which is the shelved pane.
+	row := boxRun(t, h, env, "msg", "list", "--key", "lane/a", "-s", s)
+	fields := strings.Fields(row)
+	if len(fields) < 4 || fields[3] != held {
+		t.Fatalf("row = %q, want the from column %s", row, held)
+	}
+
+	// An id nobody minted is still refused, in the server's words.
+	forged := boxEnv(h.env, "DM_SESSION="+s, "DM_PANE=w9p9")
+	bad, err := boxTry(t, h, forged, "msg", "post", "--state", "done", "--msg", "forged", "-s", s)
+	if err == nil {
+		t.Fatalf("a post from the forged pane w9p9 exited zero:\n%s", bad)
+	}
+	if want := `box: no pane "w9p9"`; !strings.Contains(bad, want) {
+		t.Fatalf("forged post output = %q, want %q", bad, want)
+	}
+}
