@@ -183,7 +183,7 @@ The action field names one of these. Each example is one JSON object, carrying o
 | Action | Example |
 | --- | --- |
 | `ping`, `term-colours` | `{"action":"ping"}`, `{"action":"term-colours","fg":"#c0c0c0","bg":"#101010"}` |
-| `list` | `{"action":"list"}` |
+| `stats`, `list` | `{"action":"stats"}`, `{"action":"list"}` |
 | `read`, `screen` | `{"action":"read","target":"w1p1"}`, `{"action":"screen","target":"w1p1"}` |
 | `history`, `yank` | `{"action":"history","target":"w1p1","count":200}`, `{"action":"yank","target":"w1p1"}` |
 | `replay`, `status` | `{"action":"replay","target":"w1p1"}`, `{"action":"status","target":"w1p1"}` |
