@@ -5,7 +5,9 @@ package sinview
 import (
 	"bytes"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -205,5 +207,47 @@ func TestOpenForWiresTheReloader(t *testing.T) {
 		if door == nil {
 			t.Fatalf("the wrapper lost the %s door", name)
 		}
+	}
+}
+
+// TestSweepRunsOnceAtTheFirstOpen proves the wiring, not only the method: the
+// first session a run opens sweeps the shelf and the second does not, so a /new
+// does not re-walk it. The fake dm records every list call.
+func TestSweepRunsOnceAtTheFirstOpen(t *testing.T) {
+	dir := fakeDM(t, `
+case "$1" in
+  list) echo hit >> "$DM_TEST_DIR/hits"; cat "$DM_TEST_DIR/list.json";;
+  exec) echo ok;;
+esac
+`)
+	mark := formatOwner(owner{session: "20260101-111111", pid: deadPID, log: "/state/x/20260101-111111.jsonl"})
+	if err := os.WriteFile(filepath.Join(dir, "list.json"),
+		[]byte(shelfRowList(sinShelfGroup, map[string]string{"w1p4": mark})), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DM_TEST_DIR", dir)
+	t.Setenv("DM_SESSION", "s1")
+	t.Setenv("DM_PANE", "p1")
+	resetSweepOnce()
+
+	cfg := sin.Config{Workspace: t.TempDir(), State: t.TempDir()}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"first", "second"} {
+		o, err := openFor(cfg, sessions, Options{Out: io.Discard, ErrOut: io.Discard}, id, agentWiring{})
+		if err != nil {
+			t.Fatalf("open %s: %v", id, err)
+		}
+		o.log.Close()
+	}
+
+	b, err := os.ReadFile(filepath.Join(dir, "hits"))
+	if err != nil {
+		t.Fatalf("the sweep never listed the shelf: %v", err)
+	}
+	if got := strings.Count(string(b), "hit"); got != 1 {
+		t.Fatalf("the shelf was listed %d times for two opens, want once per process", got)
 	}
 }

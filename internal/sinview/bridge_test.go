@@ -1185,9 +1185,25 @@ func TestEnsureStampsTheOwner(t *testing.T) {
 
 // listAnswer is a dm list --json reply naming one shelf pane with an owner.
 func listAnswer(id, owner string) string {
-	b, _ := json.Marshal(map[string]any{"snapshot": map[string]any{
-		"panes": []map[string]any{{"id": id, "owner": owner, "shelf": true}},
-	}})
+	return shelfRowList("sin", map[string]string{id: owner})
+}
+
+// shelfRow is one pane of a dm list reply, as a test writes it.
+type shelfRow struct {
+	ID    string `json:"id"`
+	Owner string `json:"owner"`
+	Group string `json:"group"`
+	Shelf bool   `json:"shelf"`
+}
+
+// shelfRowList builds a dm list --json reply from pane id to owner mark. Every
+// row is shelved and in group g.
+func shelfRowList(group string, owners map[string]string) string {
+	rows := make([]shelfRow, 0, len(owners))
+	for id, o := range owners {
+		rows = append(rows, shelfRow{ID: id, Owner: o, Group: group, Shelf: true})
+	}
+	b, _ := json.Marshal(map[string]any{"snapshot": map[string]any{"panes": rows}})
 	return string(b)
 }
 
@@ -1316,5 +1332,206 @@ func TestOwnerMarkParse(t *testing.T) {
 		if o, ok := parseOwner(bad); ok {
 			t.Fatalf("parseOwner(%q) = %+v, want refused", bad, o)
 		}
+	}
+}
+
+// sweepRunner builds a runner whose seam answers list with reply and records
+// every action it is asked to run. It returns the runner and a pointer to the
+// recorded actions.
+func sweepRunner(t *testing.T, logID, reply string) (*dmRunner, *[]string) {
+	t.Helper()
+	log := fakeLog(t, logID)
+	var calls []string
+	r := &dmRunner{session: "s1", name: "sin-" + logID, root: t.TempDir(), log: log,
+		group: sinShelfGroup, sweepSkip: logID}
+	r.cli = func(ctx context.Context, dir string, args ...string) (string, error) {
+		if args[0] == "list" {
+			if reply == "" {
+				return "", errors.New("dm exec: exit status 1: no server")
+			}
+			return reply, nil
+		}
+		a := readAction(t, args)
+		calls = append(calls, a.Action+" "+a.Target)
+		return "", nil
+	}
+	return r, &calls
+}
+
+// closesOf returns the pane ids the recorded actions closed.
+func closesOf(calls []string) []string {
+	var ids []string
+	for _, c := range calls {
+		if strings.HasPrefix(c, "close-pane ") {
+			ids = append(ids, strings.TrimPrefix(c, "close-pane "))
+		}
+	}
+	return ids
+}
+
+// deadPID is a pid no process holds: it is above the kernel's pid_max on a
+// Linux host, and syscall.Kill on it answers ESRCH whatever the size of the
+// pid space.
+const deadPID = 1 << 30
+
+// TestSweepClosesADeadOwner proves the whole point: a sin-group shelf pane whose
+// owner pid is gone is closed, and one fail record names the pane and the dead
+// session so the operator can find it.
+func TestSweepClosesADeadOwner(t *testing.T) {
+	mark := formatOwner(owner{session: "20260101-111111", pid: deadPID, log: "/state/sessions/x/20260101-111111.jsonl"})
+	r, calls := sweepRunner(t, "20260101-120000", shelfRowList(sinShelfGroup, map[string]string{"w1p4": mark}))
+	r.Sweep(context.Background())
+	if got := closesOf(*calls); len(got) != 1 || got[0] != "w1p4" {
+		t.Fatalf("closed %v, want [w1p4]: %v", got, *calls)
+	}
+	recs := r.log.Transcript()
+	var said string
+	for _, rec := range recs {
+		if rec.Kind == "fail" && rec.Note == "sweep" {
+			said = rec.Body
+		}
+	}
+	if said == "" {
+		t.Fatalf("the close was not recorded: %+v", recs)
+	}
+	for _, want := range []string{"w1p4", "20260101-111111"} {
+		if !strings.Contains(said, want) {
+			t.Fatalf("the record %q does not name %q", said, want)
+		}
+	}
+}
+
+// TestSweepClosesALivePIDThatDoesNotHoldTheLog proves the second condition: a
+// recycled pid is not proof of life. The test's own pid is alive, and it holds
+// no log on disk, so a pane claiming it is treated as orphaned.
+func TestSweepClosesALivePIDThatDoesNotHoldTheLog(t *testing.T) {
+	mark := formatOwner(owner{session: "20260101-111111", pid: os.Getpid(), log: "/state/gone/20260101-111111.jsonl"})
+	r, calls := sweepRunner(t, "20260101-120000", shelfRowList(sinShelfGroup, map[string]string{"w1p4": mark}))
+	r.Sweep(context.Background())
+	if got := closesOf(*calls); len(got) != 1 || got[0] != "w1p4" {
+		t.Fatalf("closed %v, want [w1p4] for a pid that does not hold the log: %v", got, *calls)
+	}
+}
+
+// TestSweepSparesALiveOwnerHoldingItsLog proves the other side: a pid that is
+// alive AND holds the log open is a live owner, so its pane is spared. The log
+// is a real open file, so the /proc scan has something to match.
+func TestSweepSparesALiveOwnerHoldingItsLog(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "owner.jsonl")
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	mark := formatOwner(owner{session: "20260101-111111", pid: os.Getpid(), log: logPath})
+	r, calls := sweepRunner(t, "20260101-120000", shelfRowList(sinShelfGroup, map[string]string{"w1p4": mark}))
+	r.Sweep(context.Background())
+	if got := closesOf(*calls); len(got) != 0 {
+		t.Fatalf("closed %v, want a live owner spared: %v", got, *calls)
+	}
+}
+
+// TestSweepSparesThisSessionsPane proves adoption and the sweep cannot fight:
+// a pane whose owner names the log this run opened is left for adoption.
+func TestSweepSparesThisSessionsPane(t *testing.T) {
+	mark := formatOwner(owner{session: "20260101-120000", pid: deadPID, log: "/state/x/20260101-120000.jsonl"})
+	r, calls := sweepRunner(t, "20260101-120000", shelfRowList(sinShelfGroup, map[string]string{"w1p4": mark}))
+	r.Sweep(context.Background())
+	if got := closesOf(*calls); len(got) != 0 {
+		t.Fatalf("closed %v, want this session's pane spared: %v", got, *calls)
+	}
+}
+
+// TestSweepSparesPanesItCannotIdentify proves the safety property: no owner, and
+// an owner this code did not write, are both left alone. A sweep must never
+// close a pane it cannot identify as its own.
+func TestSweepSparesPanesItCannotIdentify(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		owner string
+	}{
+		{"no owner", ""},
+		{"another writer", "someone-else"},
+		{"two fields", "20260101-111111\t42"},
+		{"empty log", "20260101-111111\t42\t"},
+		{"bad pid", "20260101-111111\tnotapid\t/state/x.jsonl"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, calls := sweepRunner(t, "20260101-120000", shelfRowList(sinShelfGroup, map[string]string{"w1p4": tc.owner}))
+			r.Sweep(context.Background())
+			if got := closesOf(*calls); len(got) != 0 {
+				t.Fatalf("closed %v for owner %q, want it left alone: %v", got, tc.owner, *calls)
+			}
+		})
+	}
+}
+
+// TestSweepLeavesAnotherGroupAlone proves the group is the sweep's whole reach:
+// a dead pane in group dev is the operator's, not sin's.
+func TestSweepLeavesAnotherGroupAlone(t *testing.T) {
+	mark := formatOwner(owner{session: "20260101-111111", pid: deadPID, log: "/state/x/20260101-111111.jsonl"})
+	r, calls := sweepRunner(t, "20260101-120000", shelfRowList("dev", map[string]string{"w1p4": mark}))
+	r.Sweep(context.Background())
+	if got := closesOf(*calls); len(got) != 0 {
+		t.Fatalf("closed %v from group dev, want it left alone: %v", got, *calls)
+	}
+}
+
+// TestSweepIsSilentWhenDmRefusesList proves the sweep is best effort: a dm that
+// cannot list the shelf closes nothing, records nothing and does not fail the
+// start.
+func TestSweepIsSilentWhenDmRefusesList(t *testing.T) {
+	r, calls := sweepRunner(t, "20260101-120000", "")
+	r.Sweep(context.Background())
+	if len(*calls) != 0 {
+		t.Fatalf("a refused list still ran %v", *calls)
+	}
+	for _, rec := range r.log.Transcript() {
+		if rec.Kind == "fail" {
+			t.Fatalf("a refused list recorded a failure: %+v", rec)
+		}
+	}
+}
+
+// TestHoldsFileSaysWhenItCannotTell proves the third answer: the fd question is
+// either yes, no, or unanswerable. The pid here has no /proc entry, which is
+// what a host without /proc looks like for every pid, so the scan must report
+// the question unanswerable rather than a silent no.
+func TestHoldsFileSaysWhenItCannotTell(t *testing.T) {
+	if _, known := holdsFile(deadPID, "/state/x.jsonl"); known {
+		t.Fatalf("a pid with no /proc entry answered the fd question, want it unanswerable")
+	}
+	// A live pid that holds a real file answers yes; one that holds nothing
+	// answers no, and both are known answers.
+	f, err := os.CreateTemp(t.TempDir(), "held-*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if held, known := holdsFile(os.Getpid(), f.Name()); !held || !known {
+		t.Fatalf("a file this process holds read as held=%v known=%v, want true true", held, known)
+	}
+	if held, known := holdsFile(os.Getpid(), "/state/nothing/holds/this.jsonl"); held || !known {
+		t.Fatalf("an unheld path read as held=%v known=%v, want false true", held, known)
+	}
+}
+
+// TestOwnerAliveSparesWhatItCannotProve proves the consequence: a live pid whose
+// fd question is unanswerable counts as alive, so the sweep spares its pane. The
+// proc root is pointed at an empty directory, which is how a host with no /proc
+// looks to every pid, and the pid is this live process so only the fd half can
+// decide.
+func TestOwnerAliveSparesWhatItCannotProve(t *testing.T) {
+	old := procRoot
+	procRoot = t.TempDir()
+	defer func() { procRoot = old }()
+
+	o := owner{pid: os.Getpid(), log: "/state/x.jsonl"}
+	held, known := holdsFile(o.pid, o.log)
+	if known {
+		t.Fatalf("the fd question answered with no /proc: held=%v known=%v", held, known)
+	}
+	if !ownerAlive(o) {
+		t.Fatal("a live pid whose fd question cannot be answered read as dead; the sweep would close a live pane")
 	}
 }

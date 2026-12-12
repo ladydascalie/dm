@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"dm/internal/cells"
@@ -122,6 +123,11 @@ type dmRunner struct {
 	// cli is the dm call this runner reaches. It defaults to dmCLI; a test
 	// swaps it to make the transport fail without a fake binary.
 	cli func(ctx context.Context, dir string, args ...string) (string, error)
+	// sweepSkip is the session id whose shelf panes the sweep leaves alone. It
+	// is set from the run's own id before any log opens, so the sweep runs on
+	// the one path that has no log yet, and adoption and the sweep cannot
+	// disagree about which pane is this run's.
+	sweepSkip string
 }
 
 // newRunner picks where commands run. Outside a dm pane there is no session to
@@ -391,6 +397,188 @@ func (r *dmRunner) closePane(ctx context.Context, id string) error {
 	return err
 }
 
+// sweepOnce makes the shelf sweep one pass per process, not one per session.
+// The first session a run opens carries the sweep for the whole process, so a
+// /new or a switch to another log never re-walks the shelf.
+var sweepOnce sync.Once
+
+// resetSweepOnce arms the once again. It exists so a test can prove the call
+// site, which otherwise runs once in the whole test binary and would depend on
+// which test got there first.
+func resetSweepOnce() { sweepOnce = sync.Once{} }
+
+// sweepShelfOnce runs the sweep for this process, once, at the first session
+// log opened. It is the single call site for both doors: the view's first
+// openFor and a one-shot's own open. It is best effort and returns nothing a
+// caller could fail on.
+func sweepShelfOnce(cfg sin.Config, log *sin.Session) {
+	sweepOnce.Do(func() {
+		// Outside a dm pane sin owns no shelf and mints no pane, so it has
+		// nothing of its own to reclaim and must not judge another session's.
+		if os.Getenv("DM_SESSION") == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		r := &dmRunner{
+			session: os.Getenv("DM_SESSION"),
+			root:    cfg.Workspace, state: cfg.State, group: sinShelfGroup,
+			log: log,
+		}
+		// The session whose log this process just opened is this run's own: its
+		// panes belong to adoption, not to the sweep.
+		if log != nil {
+			r.sweepSkip = log.ID()
+		}
+		r.Sweep(ctx)
+	})
+}
+
+// sweepPane is one shelf row the sweep may close: its id and the owner mark it
+// reported. The group and shelf filters ran when the rows were read, so a value
+// of this type is one the sweep has already decided to judge.
+type sweepPane struct {
+	id    string
+	owner string
+}
+
+// Sweep closes the shelf panes in group sin whose owner is dead. It runs once
+// per process start, never per session switch, so a /new does not re-walk the
+// shelf: a pane this run makes is this run's, and the next start sweeps it.
+//
+// It is best effort. dm unreachable, or a list that does not parse, closes
+// nothing and returns no error: a sweep that cannot read the shelf is not a
+// failed sin start, and the next start tries again.
+func (r *dmRunner) Sweep(ctx context.Context) {
+	panes, err := r.shelfPanes(ctx)
+	if err != nil {
+		return
+	}
+	for _, p := range panes {
+		// A pane with no owner, or one this code did not write, is left alone.
+		// That is the whole safety property: a sweep must never close a pane it
+		// cannot identify, because the guarantee that it is dead is the mark.
+		o, ok := parseOwner(p.owner)
+		if !ok {
+			continue
+		}
+		// This run's own pane is adoption's business: newRunner has already
+		// decided whether to take it, so the sweep leaves that session's panes
+		// to it.
+		if r.sweepSkip != "" && o.session == r.sweepSkip {
+			continue
+		}
+		if ownerAlive(o) {
+			continue
+		}
+		if err := r.closePane(ctx, p.id); err != nil {
+			r.recordFailFrom("sweep", fmt.Sprintf("pane %s: %v", p.id, err))
+			continue
+		}
+		r.recordFailFrom("sweep", fmt.Sprintf("pane %s: closed, the owner is dead: %s (pid %d, %s)",
+			p.id, o.session, o.pid, o.log))
+	}
+}
+
+// shelfPanes lists the shelf rows the sweep cares about: a pane dm reports as
+// shelved, in this runner's group. A failure is the caller's to swallow.
+func (r *dmRunner) shelfPanes(ctx context.Context) ([]sweepPane, error) {
+	args := []string{"list", "--json"}
+	if r.session != "" {
+		args = append(args, "-s", r.session)
+	}
+	out, err := r.call(ctx, "", args...)
+	if err != nil {
+		return nil, err
+	}
+	var rep struct {
+		Snapshot struct {
+			Panes []sweepRow `json:"panes"`
+		} `json:"snapshot"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		return nil, err
+	}
+	group := r.group
+	if group == "" {
+		group = sinShelfGroup
+	}
+	var rows []sweepPane
+	for _, p := range rep.Snapshot.Panes {
+		if !p.Shelf || p.Group != group {
+			continue
+		}
+		rows = append(rows, sweepPane{id: p.ID, owner: p.Owner})
+	}
+	return rows, nil
+}
+
+// sweepRow is one pane of a dm list reply, as the sweep reads it.
+type sweepRow struct {
+	ID    string `json:"id"`
+	Owner string `json:"owner"`
+	Group string `json:"group"`
+	Shelf bool   `json:"shelf"`
+}
+
+// ownerAlive reports whether an owner still runs: its pid must exist and it must
+// still hold the log open. Two conditions, not one, because a recycled pid on a
+// long-lived machine would otherwise keep a corpse protected forever.
+//
+// When the second condition cannot be checked at all, the owner counts as alive
+// and the pane is spared. That is the safe direction: a sweep that cannot prove
+// an owner is dead must not close its pane. It is also what keeps a host with no
+// /proc from closing every live pane it can see.
+func ownerAlive(o owner) bool {
+	if o.pid <= 0 {
+		return false
+	}
+	// Signal 0 asks whether the process exists without touching it.
+	if err := syscall.Kill(o.pid, 0); err != nil {
+		return false
+	}
+	held, known := holdsFile(o.pid, o.log)
+	if !known {
+		return true
+	}
+	return held
+}
+
+// procRoot is where the process filesystem is mounted. It is a variable so a
+// test can point it at a directory with no entries, which is what a host with
+// no /proc looks like for every pid.
+var procRoot = "/proc"
+
+// holdsFile reports whether pid holds path open, and whether the question could
+// be answered at all. The read is /proc/<pid>/fd, which is the only portable
+// way to ask on Linux and simply does not exist elsewhere.
+func holdsFile(pid int, path string) (held, known bool) {
+	fdDir := filepath.Join(procRoot, strconv.Itoa(pid), "fd")
+	entries, err := os.ReadDir(fdDir)
+	if err != nil {
+		// No /proc, or a process whose fds this user may not read: the question
+		// is unanswerable here, and an unanswerable question spares the pane.
+		return false, false
+	}
+	want := path
+	if abs, err := filepath.Abs(want); err == nil {
+		want = abs
+	}
+	for _, e := range entries {
+		target, err := os.Readlink(filepath.Join(fdDir, e.Name()))
+		if err != nil {
+			continue
+		}
+		// readlink writes the word deleted after a path whose file is gone; the
+		// log an owner holds is a live file, so strip it before comparing.
+		target = strings.TrimSuffix(target, " (deleted)")
+		if target == want {
+			return true, true
+		}
+	}
+	return false, true
+}
+
 // shelfScript writes the command to a script under the session state directory
 // and returns its path. The name is a hash, so it carries no comma and cannot
 // clash with a sibling session. The file is regenerated from the command on
@@ -420,11 +608,16 @@ func shortHash(s string) string {
 
 // recordFail writes one fail record through the session log, source exec. A
 // runner with no log records nothing.
-func (r *dmRunner) recordFail(text string) {
+func (r *dmRunner) recordFail(text string) { r.recordFailFrom("exec", text) }
+
+// recordFailFrom writes one fail record under a named source, so the timetable
+// can say which part of the harness failed. The sweep names itself; everything
+// on the command path stays exec.
+func (r *dmRunner) recordFailFrom(source, text string) {
 	if r.log == nil {
 		return
 	}
-	_ = r.log.Fail("exec", text)
+	_ = r.log.Fail(source, text)
 }
 
 // paneName names the pane in a failure, even when the failure is that no pane
