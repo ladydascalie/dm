@@ -77,9 +77,39 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: build
+      # vet as well as build. A test file that names a symbol the other
+      # platform's build tag removed compiles fine here and fails only in
+      # `go vet`, which is how a darwin break hid on 2026-12-12: the build job
+      # was green while `GOOS=darwin go vet ./internal/sinview/` failed.
+      - name: build and vet
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: '0'
-        run: go build ./...
+        run: |
+          set -euo pipefail
+          go build ./...
+          go vet ./...
+
+  # The darwin fd answer asks lsof, and only a real macOS host proves that
+  # Apple's lsof emits the field shape this code parses. The cross-build above
+  # proves it compiles; this job runs it. Scoped to sinview so the run stays a
+  # couple of minutes rather than the whole suite on a metered runner.
+  test-darwin:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # TestLsof* skip when lsof is absent, so this asserts the tool is there
+      # first: a green run that skipped every lsof test would prove nothing.
+      - name: lsof is present
+        run: command -v lsof || { echo "::error::no lsof on the macOS runner"; exit 1; }
+
+      - name: test sinview
+        run: go test -count=1 -v ./internal/sinview/ -run 'TestLsof|TestOwnerAlive|TestHoldsFile'

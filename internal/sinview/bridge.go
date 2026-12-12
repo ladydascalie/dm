@@ -558,9 +558,11 @@ var procRoot = "/proc"
 // that as alive so the sweep spares the pane.
 //
 // The mechanism is chosen at build time, so only its own build carries it: the
-// /proc fd table on linux, lsof on darwin. It is a variable so a test can answer
-// for the host, which is how the safe direction stays pinned on every platform.
-var holdsFile = holdsFileOnHost
+// /proc fd table on linux, lsof on darwin. Each platform's file assigns it in an
+// init, so neither function has to exist on the other platform. It is a variable
+// so a test can answer for the host, which is how the safe direction stays pinned
+// on every platform.
+var holdsFile func(pid int, path string) (held, known bool)
 
 // shelfScript writes the command to a script under the session state directory
 // and returns its path. The name is a hash, so it carries no comma and cannot

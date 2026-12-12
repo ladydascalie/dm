@@ -47,3 +47,6 @@ func holdsFileOnHost(pid int, path string) (held, known bool) {
 	}
 	return false, true
 }
+
+// holdsFile is bound here on every platform that is not darwin.
+func init() { holdsFile = holdsFileOnHost }

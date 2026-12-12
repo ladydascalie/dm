@@ -1,11 +1,10 @@
-//go:build darwin
-
 package sinview
 
-// Darwin's fd answer: ask lsof whether a live pid holds the file. The build tag
-// is the seam, the way internal/pane splits hup_unix.go from hup_js.go, so a
-// linux build carries no lsof code at all. The file is named for lsof and not
-// for the OS because lsof is the whole of what it is.
+// The lsof fd answer, shared rather than darwin-only on purpose. The parsing is
+// the part that decides whether a pane is spared or closed, and it is pure
+// string work; keeping it out of a build tag is what lets a linux host exercise
+// it against a real lsof. Only the binding of holdsFile is darwin-specific, in
+// lsof_darwin.go.
 //
 // Why lsof and not an owner-side lock: lsof is already on macOS at /usr/bin/lsof,
 // it answers the exact question the /proc read answers, and it needs no change to
@@ -25,7 +24,7 @@ import (
 // lsof looks to every pid.
 var lsofPath = "lsof"
 
-// holdsFileOnHost answers off lsof's field output for one pid. The argv is
+// holdsFileViaLsof answers off lsof's field output for one pid. The argv is
 // fixed and exec'd without a shell, so no flag is re-read by anything:
 //
 //	lsof -n -P -F pn -a -p <pid>
@@ -50,7 +49,7 @@ var lsofPath = "lsof"
 // This runs one process per candidate pane. The sweep is a start-up pass over
 // the shelf, so one lsof per pane is acceptable; a hot path would need a single
 // lsof over all pids instead.
-func holdsFileOnHost(pid int, path string) (held, known bool) {
+func holdsFileViaLsof(pid int, path string) (held, known bool) {
 	bin, err := exec.LookPath(lsofPath)
 	if err != nil {
 		// No lsof: the question cannot be asked here, so the pane is spared.
