@@ -981,13 +981,36 @@ func TestPaneHistory(t *testing.T) {
 		t.Fatalf("short pane returned %v", got)
 	}
 
-	// The client refuses scrollback on the alternate screen; so does the server.
+	// A pane on the alternate screen answers its own scrollback: the pictures it
+	// painted, not the line ring. The client refuses to drive the wheel there,
+	// but a supervisor reading a lane still needs the screen's past, which is why
+	// the server answers rather than refusing. internal/server's
+	// TestAltScrollbackAgainstARealPane proves the order and the count; this one
+	// proves the refusal is gone and the picture arrives over the real CLI.
 	h.run("new", "-s", "alt")
 	root = h.focus("alt")
-	h.run("write-to", root, "-s", "alt", "--msg", `printf '\033[?1049h'; sleep 3`, "--enter")
+	h.run("write-to", root, "-s", "alt", "--msg", `printf '\033[?1049h\033[H\033[2JALT-ONE'; sleep 30`, "--enter")
 	waitMode(t, h, "alt", true, false)
-	if out, err := h.try("exec", `{"action":"history","target":"`+root+`","count":5}`, "-s", "alt"); err == nil {
-		t.Fatalf("alt pane returned history: %q", out)
+	// waitMode says the pane took the alternate screen; the pictures it painted
+	// arrive from the pane's own stream a moment later, so poll for the content
+	// instead of reading once. A single read here is what made this flaky.
+	deadline := time.Now().Add(waitBudget)
+	var alt []string
+	for {
+		alt = h.history("alt", root, 5)
+		found := false
+		for _, line := range alt {
+			if strings.Contains(line, "ALT-ONE") {
+				found = true
+			}
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the alternate screen's scrollback lost the picture it painted: %v", alt)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 
