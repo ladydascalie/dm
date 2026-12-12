@@ -340,3 +340,74 @@ func TestStatsAction(t *testing.T) {
 		break
 	}
 }
+
+// TestStatsOptInSurvivesASecondAttach proves the opt-in is sticky through the
+// binary: a conn that re-attaches with no res body keeps the counters it asked
+// for, so the answer is a table and never a refusal.
+func TestStatsOptInSurvivesASecondAttach(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	const s = "sticky"
+	h.run("new", "-s", s)
+	sc := attachStats(t, h, s)
+
+	// A second attach frame on the same conn, with no res body, the shape a
+	// client sends when it only moves its size.
+	sc.send(wire.Msg{Type: "attach", Cols: 100, Rows: 30})
+	// Let the session settle, then ask. A refusal here is the defect.
+	time.Sleep(100 * time.Millisecond)
+	body := sc.ask()
+	if got, _ := body["session"].(string); got != s {
+		t.Fatalf("stats session after a second attach = %q, want %q", got, s)
+	}
+	if _, ok := body["process"]; !ok {
+		t.Fatalf("the answer after a second attach carries no process block: %v", body)
+	}
+}
+
+// TestStatsCountsTheBoxSave proves the save counter moves with box posts through
+// the binary, and stays flat without them. A box post is one full state marshal
+// plus one fsync under the global lock, so without this pair a stalled frame
+// would name the wrong stage.
+func TestStatsCountsTheBoxSave(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	const s = "savebox"
+	h.run("new", "-s", s)
+	sc := attachStats(t, h, s)
+
+	base := sc.ask()
+	if n := count(t, base, "boxSaves"); n != 0 {
+		t.Fatalf("a quiet session reports boxSaves = %d, want 0", n)
+	}
+	if n := count(t, base, "boxSaveNanos"); n != 0 {
+		t.Fatalf("a quiet session reports boxSaveNanos = %d, want 0", n)
+	}
+
+	// A post runs the box path, which saves state under the lock.
+	h.run("msg", "post", "--key", "lane/save/a", "--state", "note", "--msg", "x", "-s", s)
+	after := sc.ask()
+	if n := count(t, after, "boxSaves"); n != 1 {
+		t.Fatalf("after one post boxSaves = %d, want 1", n)
+	}
+	if n := count(t, after, "boxSaveNanos"); n <= 0 {
+		t.Fatalf("after one post boxSaveNanos = %d, want the save's duration", n)
+	}
+
+	h.run("msg", "post", "--key", "lane/save/b", "--state", "note", "--msg", "y", "-s", s)
+	third := sc.ask()
+	if n := count(t, third, "boxSaves"); n != 2 {
+		t.Fatalf("after two posts boxSaves = %d, want 2", n)
+	}
+	if count(t, third, "boxSaveNanos") < count(t, after, "boxSaveNanos") {
+		t.Fatalf("the save total fell between two readings: %d then %d",
+			count(t, after, "boxSaveNanos"), count(t, third, "boxSaveNanos"))
+	}
+	// The session frame total only rises, and it is not what the posts moved:
+	// that is the point of the pair. A save counter of zero beside a rising
+	// frame total would be a stall with no owner, so both are read here.
+	totals := object(t, third, "totals")
+	if n := count(t, totals, "framesWritten"); n <= 0 {
+		t.Fatalf("totals.framesWritten = %d, want the session's frames", n)
+	}
+}
