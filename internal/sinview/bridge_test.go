@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1494,12 +1495,12 @@ func TestSweepIsSilentWhenDmRefusesList(t *testing.T) {
 }
 
 // TestHoldsFileSaysWhenItCannotTell proves the third answer: the fd question is
-// either yes, no, or unanswerable. The pid here has no /proc entry, which is
-// what a host without /proc looks like for every pid, so the scan must report
-// the question unanswerable rather than a silent no.
+// either yes, no, or unanswerable. The pid here belongs to no process, so this
+// host cannot inspect it: /proc has no entry and lsof prints no line for it. The
+// scan must report the question unanswerable rather than a silent no.
 func TestHoldsFileSaysWhenItCannotTell(t *testing.T) {
 	if _, known := holdsFile(deadPID, "/state/x.jsonl"); known {
-		t.Fatalf("a pid with no /proc entry answered the fd question, want it unanswerable")
+		t.Fatalf("a pid no process holds answered the fd question, want it unanswerable")
 	}
 	// A live pid that holds a real file answers yes; one that holds nothing
 	// answers no, and both are known answers.
@@ -1518,17 +1519,38 @@ func TestHoldsFileSaysWhenItCannotTell(t *testing.T) {
 
 // TestOwnerAliveSparesWhatItCannotProve proves the consequence: a live pid whose
 // fd question is unanswerable counts as alive, so the sweep spares its pane. The
-// proc root is pointed at an empty directory, which is how a host with no /proc
-// looks to every pid, and the pid is this live process so only the fd half can
-// decide.
+// pid is this live process, so only the fd half can decide, and the answer comes
+// from the seam rather than from a platform. That is deliberate: the pin is on
+// the safe direction itself, so it holds on every build, linux and darwin alike,
+// and it keeps the reason visible when a future platform answers differently.
 func TestOwnerAliveSparesWhatItCannotProve(t *testing.T) {
+	old := holdsFile
+	holdsFile = func(int, string) (held, known bool) { return false, false }
+	defer func() { holdsFile = old }()
+
+	o := owner{pid: os.Getpid(), log: "/state/x.jsonl"}
+	if held, known := holdsFile(o.pid, o.log); known {
+		t.Fatalf("the fd question answered for a host that cannot ask: held=%v known=%v", held, known)
+	}
+	if !ownerAlive(o) {
+		t.Fatal("a live pid whose fd question cannot be answered read as dead; the sweep would close a live pane")
+	}
+}
+
+// TestHoldsFileSparesWhatItCannotProve pins the unanswerable answer at the source
+// rather than at the seam: the /proc read cannot ask when there is no /proc, and
+// the sweep must then spare the pane. This is linux's premise alone, so it skips
+// on darwin, which asks lsof and leaves procRoot alone.
+func TestHoldsFileSparesWhatItCannotProve(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("darwin asks lsof, not /proc; owner_unix_test.go pins that side")
+	}
 	old := procRoot
 	procRoot = t.TempDir()
 	defer func() { procRoot = old }()
 
 	o := owner{pid: os.Getpid(), log: "/state/x.jsonl"}
-	held, known := holdsFile(o.pid, o.log)
-	if known {
+	if held, known := holdsFileOnHost(o.pid, o.log); known {
 		t.Fatalf("the fd question answered with no /proc: held=%v known=%v", held, known)
 	}
 	if !ownerAlive(o) {
