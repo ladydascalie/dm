@@ -514,6 +514,14 @@ func (s *server) selectLayout(name string) (string, error) {
 	return name, nil
 }
 
+// closePane ends a pane: it leaves the layout, its conn goes, and the daemon is
+// killed after the unlock. The pane's files are not removed here. The daemon's
+// exit reaches paneExited, which retires them through removePaneFiles, so the
+// removal lives in one place instead of a copy of it here.
+//
+// Do not move the delete of s.panes after the kill to make the exit see the
+// pane. That map is also what the exit reads to decide whether the pane was
+// operator-visible, so moving it would change which exits notify.
 func (s *server) closePane(target string) error {
 	s.mu.Lock()
 	var kill []*paneConn

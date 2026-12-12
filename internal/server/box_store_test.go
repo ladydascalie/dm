@@ -443,6 +443,8 @@ func TestBoxTopicFieldsExclusive(t *testing.T) {
 	}
 }
 
+// TestBoxPostFromPane pins the sender gate: a pane in a tree posts, a pane the
+// session never minted is refused, and a post with no from is a plain post.
 func TestBoxPostFromPane(t *testing.T) {
 	t.Parallel()
 	s := boxServer(t)
@@ -471,6 +473,167 @@ func TestBoxPostFromPane(t *testing.T) {
 	m = boxCall(t, s, cl, conn, "msg-post", `{"state":"done"}`)
 	if !m.OK {
 		t.Fatalf("post with no from: %s", m.Error)
+	}
+}
+
+// boxShelfServer is boxServer with a second pane taken out of its window and
+// left on the shelf, so a test can name a pane the session carries and no
+// window holds. It returns the server and the shelved pane id.
+func boxShelfServer(t *testing.T) (*server, string) {
+	t.Helper()
+	s := boxServer(t)
+	s.mu.Lock()
+	win := s.st.ActiveWindow()
+	second := win.NewPaneID()
+	s.st.Panes[second] = &session.PaneState{}
+	layout.SplitLeaf(win.Root, win.Focus, "right", second, 0)
+	s.mu.Unlock()
+	id, err := s.shelvePane(second)
+	if err != nil {
+		t.Fatalf("shelve %s: %v", second, err)
+	}
+	if id != second {
+		t.Fatalf("shelve replied %q, want %q", id, second)
+	}
+	return s, id
+}
+
+// TestBoxPostFromShelvedPane: a pane on the shelf names itself in a post. The
+// shelf keeps the pane's id and its PTY, so the post is the same post a pane in
+// a window makes and the entry carries the sender.
+func TestBoxPostFromShelvedPane(t *testing.T) {
+	t.Parallel()
+	s, shelved := boxShelfServer(t)
+	cl, conn := boxConn(t)
+
+	s.mu.Lock()
+	inTree := s.paneInTreeLocked(shelved)
+	s.mu.Unlock()
+	if inTree {
+		t.Fatalf("the shelved pane %s is still in a window's tree", shelved)
+	}
+
+	m := boxCall(t, s, cl, conn, "msg-post", `{"state":"done","from":"`+shelved+`"}`)
+	if !m.OK {
+		t.Fatalf("post from the shelved pane %s: %s", shelved, m.Error)
+	}
+	var rep box.PostReply
+	if err := json.Unmarshal(m.Res, &rep); err != nil {
+		t.Fatalf("post reply: %v", err)
+	}
+	if rep.Entry.From != shelved {
+		t.Fatalf("stored from = %q, want the shelved pane %q", rep.Entry.From, shelved)
+	}
+	s.mu.Lock()
+	stored := len(s.st.Box)
+	s.mu.Unlock()
+	if stored != 1 {
+		t.Fatalf("the box holds %d entries, want the one post", stored)
+	}
+}
+
+// TestBoxReadFromShelvedPane: a shelved pane reads the box in every verb that
+// names its pane, and leaves its watch behind the way a pane in a window does.
+func TestBoxReadFromShelvedPane(t *testing.T) {
+	t.Parallel()
+	s, shelved := boxShelfServer(t)
+	cl, conn := boxConn(t)
+	boxPost(t, s, cl, conn, "lane/a", "done", "gate green")
+
+	m := boxCall(t, s, cl, conn, "msg-list", `{"from":"`+shelved+`"}`)
+	if !m.OK {
+		t.Fatalf("list from the shelved pane %s: %s", shelved, m.Error)
+	}
+	var list box.ListReply
+	if err := json.Unmarshal(m.Res, &list); err != nil {
+		t.Fatalf("list reply: %v", err)
+	}
+	if len(list.Entries) != 1 || list.Entries[0].Msg != "gate green" {
+		t.Fatalf("list = %+v, want the one post", list.Entries)
+	}
+
+	m = boxCall(t, s, cl, conn, "msg-wait", `{"key":"lane/a","from":"`+shelved+`","timeoutMs":1000}`)
+	if !m.OK {
+		t.Fatalf("wait from the shelved pane %s: %s", shelved, m.Error)
+	}
+
+	// One watch per filter: the list's whole-box read and the wait's lane/a
+	// read are two, and both name the shelved pane.
+	ws := boxWatcherList(t, s, cl, conn)
+	if len(ws) != 2 {
+		t.Fatalf("watches = %+v, want one per filter", ws)
+	}
+	for _, w := range ws {
+		if w.Pane != shelved {
+			t.Fatalf("watch = %+v, want every one on the shelved pane %s", w, shelved)
+		}
+	}
+}
+
+// TestBoxUnknownPaneRefusedBothWays: an id that is in no tree and on no shelf
+// fails the post and the read with the same wording. That refusal is the whole
+// point of the gate: a sender id nobody minted never names a pane.
+func TestBoxUnknownPaneRefusedBothWays(t *testing.T) {
+	t.Parallel()
+	s, shelved := boxShelfServer(t)
+	cl, conn := boxConn(t)
+	want := `box: no pane "w9p9"`
+
+	for _, c := range []struct{ action, res string }{
+		{"msg-post", `{"state":"done","from":"w9p9"}`},
+		{"msg-list", `{"from":"w9p9"}`},
+		{"msg-wait", `{"from":"w9p9","timeoutMs":1000}`},
+	} {
+		m := boxCall(t, s, cl, conn, c.action, c.res)
+		if m.OK {
+			t.Fatalf("%s from a forged id was accepted: %s", c.action, m.Res)
+		}
+		if m.Error != want {
+			t.Fatalf("%s error = %q, want %q", c.action, m.Error, want)
+		}
+	}
+
+	// The shelved pane beside it still works, so the refusal is the id and not
+	// a widened gate.
+	m := boxCall(t, s, cl, conn, "msg-post", `{"state":"done","from":"`+shelved+`"}`)
+	if !m.OK {
+		t.Fatalf("post from the shelved pane: %s", m.Error)
+	}
+	if ws := boxWatcherList(t, s, cl, conn); len(ws) != 0 {
+		t.Fatalf("watches = %+v, want none from the forged ids", ws)
+	}
+}
+
+// TestBoxWatchShelvedPaneSurvives: shelving a pane keeps its watches, because
+// the pane still reads and still posts. A watch on an id the session does not
+// carry goes on the next expiry pass.
+func TestBoxWatchShelvedPaneSurvives(t *testing.T) {
+	t.Parallel()
+	s, shelved := boxShelfServer(t)
+	cl, conn := boxConn(t)
+	at := time.Now().UTC().Truncate(time.Second)
+
+	s.mu.Lock()
+	s.watches[boxWatchKeyOf(shelved, "lane/a", "")] = box.Watch{Pane: shelved, Key: "lane/a", At: at}
+	s.watches[boxWatchKeyOf("w9p9", "lane/a", "")] = box.Watch{Pane: "w9p9", Key: "lane/a", Cursor: 1, At: at}
+	s.mu.Unlock()
+
+	ws := boxWatcherList(t, s, cl, conn)
+	if len(ws) != 1 || ws[0].Pane != shelved || ws[0].Cursor != 0 {
+		t.Fatalf("watches = %+v, want only the shelved pane's, still at cursor 0", ws)
+	}
+
+	// The shelved watch is a live read, not a leftover: it advances on a read
+	// that serves the newest entry.
+	served := boxPost(t, s, cl, conn, "lane/a", "done", "gate green")
+	m := boxCall(t, s, cl, conn, "msg-list", `{"key":"lane/a","from":"`+shelved+`"}`)
+	if !m.OK {
+		t.Fatalf("list from the shelved pane: %s", m.Error)
+	}
+	w := boxAwaitWatch(t, s, boxWatchKeyOf(shelved, "lane/a", ""), "the shelved watch never advanced",
+		func(w box.Watch) bool { return w.Cursor == served.Seq && !w.Parked })
+	if w.Pane != shelved {
+		t.Fatalf("watch = %+v, want the one on %s", w, shelved)
 	}
 }
 

@@ -2,6 +2,7 @@ package server
 
 import (
 	"os"
+	"path/filepath"
 	"time"
 
 	"dm/internal/box"
@@ -319,11 +320,36 @@ func (s *server) allPanesLocked() []wire.AllPane {
 	return out
 }
 
+// removePaneFiles deletes the three files a pane owns in the session dir: its
+// socket, the daemon's pid file and its log. A pane daemon removes only its own
+// socket on the way out, so every path that retires a closed pane calls this or
+// the log and the pid file stay behind. The error is dropped because the caller
+// is retiring a pane either way, and a file that is already gone is the normal
+// case here. Call it after s.mu.Unlock: the removal is filesystem work and not
+// worth serialising the session for.
+//
+// Only a close calls this. A pane that exited on its own keeps its log, which is
+// the record of why it went, so the natural-exit tail removes the socket and the
+// pid file and leaves the log alone.
+//
+// The caller must pass an id it has just taken out of this session's state. The
+// id is joined into a path under the session dir, so an id straight from a
+// client would make this a way to delete arbitrary files. Every caller retires a
+// pane the session owned at that moment, and a close naming an unknown id never
+// reaches here.
+func (s *server) removePaneFiles(id string) {
+	sock := s.st.PaneSock(id)
+	_ = os.Remove(sock)
+	_ = os.Remove(sock + ".pid")
+	// The log is the one file the daemon never removes: a close that skips it
+	// leaves one log per closed pane for the life of the session dir.
+	_ = os.Remove(filepath.Join(s.st.SessionDir(), "panes", id+".log"))
+}
+
 // paneExited removes a dead pane from the layout. A split collapses, focus
 // moves to a live neighbour, an empty window closes. When the session has no
 // panes left the server ends the session and every client detaches.
 func (s *server) paneExited(id string) {
-	old := s.st.PaneSock(id)
 	s.mu.Lock()
 	pc := s.panes[id]
 	// An exit interrupts the operator unless a client is attached and the pane
@@ -363,15 +389,14 @@ func (s *server) paneExited(id string) {
 	if !found && pc == nil {
 		// The layout and the map forgot the pane before its daemon died, the
 		// path a close-pane kill takes. The daemon's own cleanup removes only
-		// the socket, so remove the socket and its pid file here: a close must
-		// not leave the pid file in the session dir.
+		// the socket, so take the pane's files here: a close must leave neither
+		// the log nor the pid file in the session dir.
 		if asksDropped {
 			_ = s.st.Save()
 			s.pushAskLocked()
 		}
 		s.mu.Unlock()
-		_ = os.Remove(old)
-		_ = os.Remove(old + ".pid")
+		s.removePaneFiles(id)
 		return
 	}
 	// A session with a live shelf never loses its last window.
@@ -394,6 +419,10 @@ func (s *server) paneExited(id string) {
 		if pc != nil {
 			_ = pc.c.Close()
 		}
+		// The session is over, so the files go with the last pane rather than
+		// waiting on endSession: a server that dies inside endSession must not
+		// leave the log of the pane that ended it.
+		s.removePaneFiles(id)
 		s.endSession()
 		return
 	}
@@ -401,8 +430,14 @@ func (s *server) paneExited(id string) {
 	if pc != nil {
 		_ = pc.c.Close()
 	}
-	_ = os.Remove(old)
-	_ = os.Remove(old + ".pid")
+	// The socket and the pid file go, but not the log. A natural exit is not a
+	// close: the log is what a dead pane leaves behind to say why it went, and
+	// the reaper writes its reason there. Removing it here would take that
+	// diagnostic away, and the blackbox reaper test reads it. A close retires
+	// the files through removePaneFiles; an exit keeps its log.
+	sock := s.st.PaneSock(id)
+	_ = os.Remove(sock)
+	_ = os.Remove(sock + ".pid")
 
 	s.broadcastPaneExit(id)
 }
