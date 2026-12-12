@@ -415,3 +415,40 @@ func TestCloseUnknownPaneLeavesPlantedFile(t *testing.T) {
 		}
 	}
 }
+
+// TestClosePaneRetiresFilesWithoutTheExitPath proves the close retires a pane's
+// files even when paneExited never runs. That is the live shape: closePane
+// deletes the pane from s.panes before the kill, and the watcher's redialPane
+// stands down without pruning when the pane has left that map, so the exit
+// handler is skipped. Every test that calls paneExited by hand exercises the
+// path that already worked; this one exercises the one that leaked.
+func TestClosePaneRetiresFilesWithoutTheExitPath(t *testing.T) {
+	s := boxServer(t)
+	// A tree pane beside the target, so the close takes the ordinary branch and
+	// not the last-pane one.
+	_, target := twoPaneSession(t, s)
+	drainPaneConn(t, s, target)
+	planted := paneFileSet(t, s, target)
+
+	if err := s.closePane(target); err != nil {
+		t.Fatalf("closePane: %v", err)
+	}
+	// Deliberately no s.paneExited(target) call: that is the bug this pins.
+	paneFilesGone(t, "a close that never reached the exit path", planted)
+}
+
+// TestClosePaneRetiresFilesForTheLastPane proves the session-ending close
+// retires the files too. That branch returns before the ordinary tail, so a fix
+// that only touched the tail would leave this leaking.
+func TestClosePaneRetiresFilesForTheLastPane(t *testing.T) {
+	s := boxServer(t)
+	win := s.st.ActiveWindow()
+	last := win.Focus
+	drainPaneConn(t, s, last)
+	planted := paneFileSet(t, s, last)
+
+	if err := s.closePane(last); err != nil {
+		t.Fatalf("closePane last pane: %v", err)
+	}
+	paneFilesGone(t, "a close of the session's last pane", planted)
+}

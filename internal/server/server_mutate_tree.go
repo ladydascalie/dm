@@ -515,9 +515,14 @@ func (s *server) selectLayout(name string) (string, error) {
 }
 
 // closePane ends a pane: it leaves the layout, its conn goes, and the daemon is
-// killed after the unlock. The pane's files are not removed here. The daemon's
-// exit reaches paneExited, which retires them through removePaneFiles, so the
-// removal lives in one place instead of a copy of it here.
+// killed after the unlock. The pane's files are retired here, in the defer, and
+// not left to the exit path.
+//
+// The exit path is not enough. closePane deletes s.panes before the kill, and
+// the watcher's redialPane stands down without pruning when the pane has left
+// that map already, so paneExited never runs for this kind of close. Measured:
+// closing a pane left its log and pid file behind while every server-side test
+// stayed green, because those tests call paneExited by hand.
 //
 // Do not move the delete of s.panes after the kill to make the exit see the
 // pane. That map is also what the exit reads to decide whether the pane was
@@ -525,7 +530,17 @@ func (s *server) selectLayout(name string) (string, error) {
 func (s *server) closePane(target string) error {
 	s.mu.Lock()
 	var kill []*paneConn
-	defer func() { s.mu.Unlock(); killPanes(kill) }()
+	// retired is set once this call has proved the id names a pane it is
+	// ending, so the defer never removes files for an id it refused or never
+	// found. removePaneFiles joins the id into a path under the session dir.
+	retired := ""
+	defer func() {
+		s.mu.Unlock()
+		killPanes(kill)
+		if retired != "" {
+			s.removePaneFiles(retired)
+		}
+	}()
 	win := s.st.ActiveWindow()
 	if target == "" {
 		target = win.Focus
@@ -542,6 +557,7 @@ func (s *server) closePane(target string) error {
 		s.st.DropShelf(target)
 		delete(s.st.Panes, target)
 		s.dropPaneAsksLocked(target)
+		retired = target
 		return nil
 	}
 	ids := layout.AllPanes(win.Root)
@@ -565,6 +581,7 @@ func (s *server) closePane(target string) error {
 		}
 		s.dropPaneAsksLocked(target)
 		kill = append(kill, pc)
+		retired = target
 		return nil
 	}
 	at := 0
@@ -594,5 +611,6 @@ func (s *server) closePane(target string) error {
 	}
 	delete(s.st.Panes, target)
 	s.dropPaneAsksLocked(target)
+	retired = target
 	return nil
 }
