@@ -78,9 +78,19 @@ dm dev --shelf --group sin go run .
 
 The shelf is a session surface. `--shelf` needs `DM_SESSION` and `DM_PANE` and
 refuses outside a pane: there is no session to split in and no pane to split.
-`--shelf` with no command is an error, and so is `--group` with no name. An
-explicit `--` after the flags is the escape, so a command whose first word is
-`--shelf` or `--group` still starts.
+`--shelf` with no command is an error, and so are `--group` and `--owner` with no
+value. An explicit `--` after the flags is the escape, so a command whose first
+word is `--shelf`, `--group` or `--owner` still starts.
+
+Add `--owner <value>` and the pane carries that mark. dm stores the string and
+echoes it: it does not read a meaning into it, so the vocabulary is the caller's.
+sin writes one on every shelf pane it makes and reads it back on the next start
+to close the panes whose owner is gone. A pane with no mark is never closed by
+that sweep, because a sweep must not close what it cannot identify.
+
+```sh
+dm dev --shelf --owner "$mark" --group sin go run .
+```
 
 Blind spot: a shelved pane has no rect until the shelf opens it, so its PTY
 starts at a default size. A dev server that reads its columns sees that default

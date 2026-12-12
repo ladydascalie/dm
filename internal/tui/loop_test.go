@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
@@ -333,4 +334,123 @@ func TestRunErrorsSayDm(t *testing.T) {
 	if got := errOut.String(); !strings.HasPrefix(got, "dm: ") {
 		t.Fatalf("the loop's error reads %q, want a dm: line", got)
 	}
+}
+
+// The stop-signal tests run Run in a child process. signal.Notify delivers to
+// every channel in the process that asked for that signal, so a HUP sent to the
+// test binary would race the other runners on the pool: two loops would end and
+// the test could not tell which one it saw. A child is one process with one
+// loop, so the signal reaches exactly the loop under test.
+const runHelperEnv = "DM_TUI_RUN_HELPER"
+
+// TestRunHelperProcess is the child half of the stop-signal tests. It is not a
+// test: the parent starts it with -test.run pointed at this name and the
+// signal it wants in the environment, and it exits with the loop's code.
+func TestRunHelperProcess(t *testing.T) {
+	sig := os.Getenv(runHelperEnv)
+	if sig == "" {
+		t.Skip("not the helper: the parent starts this name in a child process")
+	}
+	// The parent gave this process a pty on stdin, stdout and stderr, so the
+	// loop's own descriptors are the terminal it is being tested on.
+	v := &stubView{cols: 80, rows: 24}
+	code := Run(context.Background(), os.Stdin, os.Stdout, os.Stderr, time.Hour, v)
+	os.Exit(code)
+}
+
+// startRunHelper starts the child loop on the pty's slave side and returns the
+// process, its master, and the slave the parent keeps open.
+func startRunHelper(t *testing.T, sig syscall.Signal) (*exec.Cmd, *os.File) {
+	t.Helper()
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Skipf("no pty: %v", err)
+	}
+	if err := pty.Setsize(ptmx, &pty.Winsize{Cols: 80, Rows: 24}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRunHelperProcess$")
+	// The child's own stdin and stdout are the slave: the loop reads keys from
+	// it and writes its frames to it, so the parent reads both on the master.
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
+	cmd.Env = append(os.Environ(), runHelperEnv+"="+sig.String())
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the loop helper: %v", err)
+	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+		_ = tty.Close()
+		_ = ptmx.Close()
+	})
+	return cmd, ptmx
+}
+
+// readFrame reads the pty's output until it holds want, and returns everything
+// read so far.
+func readFrame(t *testing.T, ptmx *os.File, want string) string {
+	t.Helper()
+	var b strings.Builder
+	deadline := time.Now().Add(5 * time.Second)
+	buf := make([]byte, 4096)
+	for time.Now().Before(deadline) {
+		if strings.Contains(b.String(), want) {
+			return b.String()
+		}
+		_ = ptmx.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		n, err := ptmx.Read(buf)
+		if n > 0 {
+			b.Write(buf[:n])
+		}
+		if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+			break
+		}
+	}
+	t.Fatalf("%q never reached the terminal:\n%q", want, b.String())
+	return b.String()
+}
+
+// stopSignalTest is the pair the brief asks for: one signal, the loop ends, the
+// terminal is given back, and the exit code is 0.
+func stopSignalTest(t *testing.T, sig syscall.Signal) {
+	t.Helper()
+	cmd, ptmx := startRunHelper(t, sig)
+	// The child is a pty client, so its first frame is the frame the loop
+	// painted after entering the alternate screen.
+	seen := readFrame(t, ptmx, "frame 80x24")
+	if !strings.Contains(seen, "\x1b[?1049h") {
+		t.Fatalf("the child never entered the alternate screen:\n%q", seen)
+	}
+	if err := cmd.Process.Signal(sig); err != nil {
+		t.Fatalf("send %v: %v", sig, err)
+	}
+	state, err := cmd.Process.Wait()
+	if err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	code := state.ExitCode()
+	if code != 0 {
+		t.Fatalf("%v left %d, want 0", sig, code)
+	}
+	// The terminal is given back: the leave sequence is the one the ctrl+c test
+	// asserts, read from the pty after the loop returned.
+	rest := readFrame(t, ptmx, "\x1b[?1049l")
+	if !strings.Contains(rest, "\x1b[?25h\x1b[?1049l") {
+		t.Fatalf("%v left the terminal on the alternate screen:\n%q", sig, rest)
+	}
+}
+
+// TestLoopStopsOnSIGHUP: a hangup is the terminal going away, so it ends the
+// loop the way a stop signal does, with the terminal restored and exit 0.
+func TestLoopStopsOnSIGHUP(t *testing.T) {
+	stopSignalTest(t, syscall.SIGHUP)
+}
+
+// TestLoopStopsOnSIGINT: the pair's other half, so a hangup that quietly
+// stopped working is visible against the signal it must match.
+func TestLoopStopsOnSIGINT(t *testing.T) {
+	stopSignalTest(t, syscall.SIGINT)
 }

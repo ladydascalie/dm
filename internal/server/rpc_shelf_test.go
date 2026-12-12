@@ -907,3 +907,61 @@ func TestShelvedPaneAcceptsAWrite(t *testing.T) {
 		t.Fatalf("pane received %+v", got)
 	}
 }
+
+// TestSplitShelfCarriesTheOwner pins the owner a shelved pane is born with: the
+// split request names it, the pane's state keeps the string untouched, and both
+// rows the server sends report it, the snapshot's PaneInfo and the fleet's
+// AllPane. dm carries the value; it reads no meaning into it.
+func TestSplitShelfCarriesTheOwner(t *testing.T) {
+	t.Parallel()
+	s, cl, conn, a, _ := rpcServer(t, "rpcsplitowner")
+	screenPane(t, s.st, "w1p3")
+
+	const owner = "sin/w1"
+	m := rpcCall(t, s, cl, conn, wire.Msg{
+		Type: "req", Action: "split", Target: a, Dir: "right",
+		Shelf: true, NoFocus: true, Owner: owner, ID: 1,
+	})
+	if got := replyPane(t, "split", m); got != "w1p3" {
+		t.Fatalf("owned shelved split reply = %q, want w1p3", got)
+	}
+
+	s.mu.Lock()
+	ps := s.st.Panes["w1p3"]
+	var snapRow *wire.PaneInfo
+	var allRow *wire.AllPane
+	snap := s.snapshotLocked()
+	s.mu.Unlock()
+
+	if ps == nil {
+		t.Fatal("the owned shelved pane has no state")
+	}
+	if ps.Owner != owner {
+		t.Fatalf("pane state owner = %q, want %q", ps.Owner, owner)
+	}
+	for i := range snap.Panes {
+		if snap.Panes[i].ID == "w1p3" {
+			snapRow = &snap.Panes[i]
+		}
+	}
+	if snapRow == nil {
+		t.Fatalf("the snapshot lost the shelved pane: %+v", snap.Panes)
+	}
+	if snapRow.Owner != owner {
+		t.Fatalf("snapshot pane owner = %q, want %q", snapRow.Owner, owner)
+	}
+	for i := range snap.All {
+		if snap.All[i].ID == "w1p3" {
+			allRow = &snap.All[i]
+		}
+	}
+	if allRow == nil {
+		t.Fatalf("the fleet list lost the shelved pane: %+v", snap.All)
+	}
+	if allRow.Owner != owner {
+		t.Fatalf("fleet row owner = %q, want %q", allRow.Owner, owner)
+	}
+	if !allRow.Shelf {
+		t.Fatal("the owned fleet row is not marked on the shelf")
+	}
+}

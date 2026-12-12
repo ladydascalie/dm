@@ -198,6 +198,11 @@ func runOneShot(ctx context.Context, o Options, cfg sin.Config, sessions string,
 		return 1
 	}
 
+	// A one-shot mints a pane like the view does, so it sweeps the shelf too.
+	// The call is the same one openFor makes and it sits at the same point: the
+	// first log this process opened. sweepShelfOnce keeps it to one pass, so a
+	// process that somehow reaches both doors still walks the shelf once.
+	sweepShelfOnce(cfg, log)
 	runner := newRunner(cfg, log)
 	// A one-shot runs commands in a pane like the view does, so it releases
 	// that pane on the way out: the shelf holds nothing once the pipe ends.

@@ -658,3 +658,53 @@ func TestSnapshotFormRoundTrip(t *testing.T) {
 		t.Fatalf("an empty store kept the key: %s", b)
 	}
 }
+
+// TestOwnerWire proves a split's owner rides the request, that a shelved pane's
+// owner rides both pane shapes the server sends, and that an ownerless request
+// and an ownerless pane leave the key out. dm carries the string and reads no
+// meaning into it.
+func TestOwnerWire(t *testing.T) {
+	b, err := json.Marshal(wire.Msg{Type: "req", Action: "split", Shelf: true, Owner: "sin/w1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m wire.Msg
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Owner != "sin/w1" || !m.Shelf {
+		t.Fatalf("split round trip = %+v, want the owner kept", m)
+	}
+
+	b, err = json.Marshal(wire.Msg{Type: "req", Action: "split", Shelf: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte(`"owner"`)) {
+		t.Fatalf("an ownerless split carries the key: %s", b)
+	}
+
+	b, err = json.Marshal(wire.PaneInfo{ID: "w1p1", Shelf: true, Owner: "sin/w1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p wire.PaneInfo
+	if err := json.Unmarshal(b, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Owner != "sin/w1" {
+		t.Fatalf("pane round trip = %+v, want the owner kept", p)
+	}
+
+	b, err = json.Marshal(wire.AllPane{ID: "w1p1", Shelf: true, Owner: "sin/w1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ap wire.AllPane
+	if err := json.Unmarshal(b, &ap); err != nil {
+		t.Fatal(err)
+	}
+	if ap.Owner != "sin/w1" {
+		t.Fatalf("all-pane round trip = %+v, want the owner kept", ap)
+	}
+}

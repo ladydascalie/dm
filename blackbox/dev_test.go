@@ -273,11 +273,12 @@ func TestDevShelfRunsInItsOwnPane(t *testing.T) {
 	h.run("new", "-s", "shelf")
 	pane := h.focus("shelf")
 
-	cmd := exec.Command(h.bin, "dev", "--shelf", "sleep", "1")
+	const mark = "blackbox/shelf-run"
+	cmd := exec.Command(h.bin, "dev", "--shelf", "--owner", mark, "sleep", "1")
 	cmd.Env = append(append([]string{}, h.env...), "DM_SESSION=shelf", "DM_PANE="+pane)
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("dm dev --shelf sleep 1: %v\n%s", err, out)
+		t.Fatalf("dm dev --shelf --owner %s sleep 1: %v\n%s", mark, err, out)
 	}
 	id := strings.TrimSpace(string(out))
 	if id == "" {
@@ -315,6 +316,29 @@ func TestDevShelfRunsInItsOwnPane(t *testing.T) {
 	}
 	if !strings.Contains(raw, `"id":"`+id+`"`) {
 		t.Fatalf("dm list --json does not carry the shelved pane %s: %s", id, raw)
+	}
+	// The owner mark survives the whole path: the flag, the split request and
+	// the pane's state, read back through dm list --json. That is what lets the
+	// sweep identify this pane later.
+	var listReply struct {
+		Snapshot struct {
+			Panes []struct {
+				ID    string `json:"id"`
+				Owner string `json:"owner"`
+			} `json:"panes"`
+		} `json:"snapshot"`
+	}
+	if err := json.Unmarshal([]byte(raw), &listReply); err != nil {
+		t.Fatalf("dm list --json does not parse: %v\n%s", err, raw)
+	}
+	var gotOwner string
+	for _, p := range listReply.Snapshot.Panes {
+		if p.ID == id {
+			gotOwner = p.Owner
+		}
+	}
+	if gotOwner != mark {
+		t.Fatalf("dm list --json reports owner %q for %s, want %q", gotOwner, id, mark)
 	}
 }
 
