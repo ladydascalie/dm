@@ -1769,6 +1769,11 @@ func sizeBytes(n int) string {
 // outcome flush right in the dim ink. The row is built the way rowWithHint builds
 // a picker row: two runs and a stretch of the surface between them.
 //
+// The name sits flush against the edge. It is the panel's label and not its
+// content: the pad indents what the tool printed, and the name is what says
+// whose output that indentation belongs to. Only the trailing pad is kept, so
+// the outcome still stands off the last cell.
+//
 // The name is what identifies the row, so it is the last thing to give way. The
 // meta is elided from its tail at half the content width, and dropped whole when
 // the row has no room for a name and any meta at all. A name wider than the room
@@ -1778,7 +1783,7 @@ func (m *model) blockTitle(width int, c blockCall, edge theme.RGB) []segment.Seg
 	if width == 0 {
 		return nil
 	}
-	room := max(width-blockOverhead, 0)
+	room := max(width-blockTitleOverhead, 0)
 	name := sanitize(c.name, max(room, 1))
 	left := cells.Cells(name)
 
@@ -1797,16 +1802,15 @@ func (m *model) blockTitle(width int, c blockCall, edge theme.RGB) []segment.Seg
 		meta = segment.Elide(meta, metaRoom, th.Glyphs.ElideMark())
 	}
 	if meta == "" || cells.Cells(meta) > room-left-blockTitleGap {
-		return m.blockRow(width, cells.Clip(name, room), blockInks{body: edge, edge: edge})
+		return m.titleRow(width, cells.Clip(name, room), blockInks{body: edge, edge: edge})
 	}
-	// The name run opens with the pad and the meta run closes with the other
-	// one, and the gap takes exactly the cells the name leaves of the inner
-	// width, so the three runs total the content width.
+	// The name opens the row on the edge and the meta closes it with the
+	// trailing pad, and the gap takes exactly the cells the name leaves of the
+	// inner width, so the runs total the content width.
 	gap := max(room-left-cells.Cells(meta), 0)
 	return []segment.Seg{
 		{Text: th.Glyphs.WorkspaceBar, FG: edge, BG: blockBG()},
-		{Text: strings.Repeat(" ", blockPad) + name + strings.Repeat(" ", gap),
-			FG: edge, BG: blockBG()},
+		{Text: name + strings.Repeat(" ", gap), FG: edge, BG: blockBG()},
 		{Text: meta + strings.Repeat(" ", blockPad), FG: th.Palette.RailDim, BG: blockBG()},
 	}
 }
@@ -1814,6 +1818,25 @@ func (m *model) blockTitle(width int, c blockCall, edge theme.RGB) []segment.Seg
 // blockTitleGap is the fewest cells of surface between a call's name and its
 // outcome, so the two never run together into one word.
 const blockTitleGap = 1
+
+// blockTitleOverhead is what a title row spends of the content width: the edge
+// and the trailing pad. A title does not pay the body's leading pad, because the
+// name is the panel's label and the pad indents the content under it.
+const blockTitleOverhead = blockGutter + blockPad
+
+// titleRow is one title row that carries no outcome: the edge, the name against
+// it, then the surface to the content width.
+func (m *model) titleRow(width int, text string, in blockInks) []segment.Seg {
+	width = max(width, 0)
+	if width == 0 {
+		return nil
+	}
+	inner := max(width-blockGutter, 0)
+	return []segment.Seg{
+		{Text: th.Glyphs.WorkspaceBar, FG: in.edge, BG: blockBG()},
+		{Text: padTo(text, inner), FG: in.body, BG: blockBG()},
+	}
+}
 
 // blockBG is the panel's surface: the rail ground lifted toward the palette's
 // green, so a call reads as its own surface against an answer. The amount is

@@ -199,7 +199,8 @@ func panelText(t *testing.T, row []segment.Seg) string {
 }
 
 // TestToolPanelTitleIsTheFirstRow pins the title: the tool's name on the panel's
-// first row, never the args, and a name wider than the panel is clipped to it.
+// first row, never the args, flush against the edge, and a name wider than the
+// panel is clipped to it.
 func TestToolPanelTitleIsTheFirstRow(t *testing.T) {
 	long := strings.Repeat("dm/", 100)
 	for _, width := range []int{20, 40, 80} {
@@ -208,7 +209,7 @@ func TestToolPanelTitleIsTheFirstRow(t *testing.T) {
 			t.Fatalf("%d: the title row is %d cells, want %d", width, got, width)
 		}
 		title := plainRow(rows[0])
-		if !strings.HasPrefix(title, blockGutterGlyph()+"  bash") {
+		if !strings.HasPrefix(title, blockGutterGlyph()+"bash") {
 			t.Errorf("%d: the title does not name the tool: %q", width, title)
 		}
 		if strings.Contains(title, "dm/") {
@@ -221,7 +222,7 @@ func TestToolPanelTitleIsTheFirstRow(t *testing.T) {
 	if got := segment.SegCells(rows[0]); got != 20 {
 		t.Fatalf("the clipped title row is %d cells, want 20", got)
 	}
-	if want := 20 - blockOverhead; strings.Count(title, "N") != want {
+	if want := 20 - blockTitleOverhead; strings.Count(title, "N") != want {
 		t.Errorf("the name runs %d cells, want the panel's %d: %q", strings.Count(title, "N"), want, title)
 	}
 }
@@ -621,7 +622,7 @@ func TestSkillReadIsOneLine(t *testing.T) {
 		// pane holds the mark, the tool's name, and as much of the skill's
 		// as fits. The mark survives at the narrowest width that paints any
 		// name at all.
-		if !strings.HasPrefix(strings.TrimPrefix(text, blockGutterGlyph()+"  "), skillMark+" skill") {
+		if !strings.HasPrefix(strings.TrimPrefix(text, blockGutterGlyph()), skillMark+" skill") {
 			t.Errorf("%d: the line does not carry the mark and the tool's name: %q", width, text)
 		}
 		if strings.Contains(text, "step") {
@@ -644,9 +645,9 @@ func TestSkillReadIsOneLine(t *testing.T) {
 }
 
 // TestSkillMarkSurvivesTheNarrowPane pins the mark's cells: the mark rides the
-// name, so it is painted wherever any name is painted at all, from six columns
-// up. Below that the row has no room for a name, and the mark gives way with
-// it. Every row stays exactly the content width.
+// name, so it is painted wherever any name is painted at all. Below that the row
+// has no room for a name, and the mark gives way with it. Every row stays
+// exactly the content width.
 func TestSkillMarkSurvivesTheNarrowPane(t *testing.T) {
 	for width := 4; width <= 20; width++ {
 		rows := blockRowsAt(width, "skill", `{"name":"dungeon"}`, "instructions")
@@ -659,8 +660,9 @@ func TestSkillMarkSurvivesTheNarrowPane(t *testing.T) {
 			}
 		}
 		text := strings.TrimRight(plainRow(rows[0]), " ")
-		// Six columns is the first width that paints one cell of name.
-		hasName := width-blockOverhead >= cells.Cells(skillMark)
+		// The edge and the trailing pad are what a title spends, so a row that
+		// leaves a cell of name is the first width that paints the mark.
+		hasName := width-blockTitleOverhead >= cells.Cells(skillMark)
 		if hasName && !strings.Contains(text, skillMark) {
 			t.Errorf("%d: the title %q paints a name without the mark", width, text)
 		}
@@ -1106,7 +1108,7 @@ func TestToolTitleElidesTheMeta(t *testing.T) {
 		if got := segment.SegCells(rows[0]); got != width {
 			t.Errorf("%d: the title is %d cells, want %d", width, got, width)
 		}
-		if !strings.HasPrefix(title, blockGutterGlyph()+"  bash") {
+		if !strings.HasPrefix(title, blockGutterGlyph()+"bash") {
 			t.Errorf("%d: the title does not name the tool: %q", width, title)
 		}
 		meta := blockTitleMeta(t, rows[0])
@@ -1121,13 +1123,17 @@ func TestToolTitleElidesTheMeta(t *testing.T) {
 	}
 
 	// A pane too narrow for a name and any meta drops the meta whole: no run,
-	// no cut, the edge and the name alone.
-	rows := blockRowsAt(10, "bash", "", "ok")
-	if got := segment.SegCells(rows[0]); got != 10 {
-		t.Errorf("the narrow title is %d cells, want 10", got)
+	// no cut, the edge and the name alone, on the one surface run that carries
+	// the row to its width.
+	rows := blockRowsAt(8, "bash", "", "ok")
+	if got := segment.SegCells(rows[0]); got != 8 {
+		t.Errorf("the narrow title is %d cells, want 8", got)
 	}
 	if len(rows[0]) != 2 {
 		t.Errorf("the narrow title is %d segments, want the edge and the name alone", len(rows[0]))
+	}
+	if got := strings.TrimRight(plainRow(rows[0]), " "); got != blockGutterGlyph()+"bash" {
+		t.Errorf("the narrow title reads %q, want the edge and the name alone", got)
 	}
 }
 
@@ -2672,4 +2678,27 @@ func TestCommandModeRuleCarriesTheMode(t *testing.T) {
 		t.Fatalf("backspace left %q, want an empty line", got)
 	}
 	check("a cleared line", th.Palette.RailDim, th.Palette.RailText)
+}
+
+// TestTitleNameSitsFlushAgainstTheEdge pins the block's left edge as one column
+// of state and nothing else: the tool's name opens the title run, so the title
+// starts one cell pair left of the body's text. The body keeps its pad, which is
+// what makes the name read as the label of the output under it.
+func TestTitleNameSitsFlushAgainstTheEdge(t *testing.T) {
+	const width = 40
+	rows := blockRowsAt(width, "bash", `{"command":"ls -A"}`, "aa\nbb")
+	title := plainRow(rows[0])
+	if !strings.HasPrefix(title, blockGutterGlyph()+"bash") {
+		t.Fatalf("the title does not open on the edge and the name: %q", title)
+	}
+	// The body keeps its two cells of pad, so the name stands one column pair
+	// to the left of the output it belongs to.
+	for _, row := range rows[1 : len(rows)-1] {
+		if got := plainRow(row); !strings.HasPrefix(got, blockGutterGlyph()+"  ") {
+			t.Errorf("a body row lost its pad: %q", got)
+		}
+	}
+	if got := segment.SegCells(rows[0]); got != width {
+		t.Fatalf("the title is %d cells, want %d", got, width)
+	}
 }
