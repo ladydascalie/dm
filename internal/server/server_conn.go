@@ -14,6 +14,7 @@ import (
 
 func (s *server) serve(c net.Conn) {
 	cl := newClient(c)
+	cl.srv = s
 	s.mu.Lock()
 	// A server a test builds may carry no registry: the first conn makes one,
 	// so no constructor has to remember it.
@@ -106,6 +107,12 @@ func (s *server) serveAttach(cl *client, m wire.Msg) bool {
 		return false
 	}
 	cl.attached = true
+	// The stats opt-in joins the conn in the same step as its role, before any
+	// pane byte can reach it. It gates the answer only: counting runs for every
+	// conn either way, and that is the point of the seam.
+	cl.mu.Lock()
+	cl.wantsStats = statsAsked(m.Res)
+	cl.mu.Unlock()
 	s.mu.Lock()
 	// The role joins the registry in the same step as the client, so
 	// a pane byte that lands between the two never reaches a viewer

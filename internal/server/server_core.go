@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -373,6 +374,19 @@ type server struct {
 	web    *webui.Server
 	webURL string
 	webErr error
+
+	// produced is the bytes the server forwarded per pane since the daemon was
+	// installed. It is the number the stats action reports, and it is kept here
+	// rather than asked of the pane because a dial under mu is the stall the
+	// seam exists to expose. Guarded by mu, nil until the first frame.
+	produced map[string]int64
+	// framesOut counts every frame any client's writer put on the socket,
+	// including conns that since left. Atomic: the writers add to it and the
+	// stats action reads it without holding c.mu.
+	framesOut atomic.Int64
+	// startedAt is when this server began, so the stats answer can say how long
+	// the numbers below have been accumulating. Guarded by mu.
+	startedAt time.Time
 }
 
 func newServer(st *session.State, cfg *keymap.Config, adopt map[string]bool) *server {
@@ -382,7 +396,8 @@ func newServer(st *session.State, cfg *keymap.Config, adopt map[string]bool) *se
 		floats: map[string]*floatProc{},
 		cols:   st.Cols, rows: st.Rows, adopt: adopt,
 		branches: map[string]*branchEntry{}, watches: map[boxWatchKey]box.Watch{},
-		statusChangedAt: map[string]int64{},
+		statusChangedAt: map[string]int64{}, produced: map[string]int64{},
+		startedAt: time.Now(),
 	}
 }
 
