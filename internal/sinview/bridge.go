@@ -30,6 +30,68 @@ import (
 // under one subheader and out of the operator's dev runs.
 const sinShelfGroup = "sin"
 
+// ownerSep joins the three parts of an owner mark. A session id is
+// [A-Za-z0-9._-], so a tab can never be part of one and the split is
+// unambiguous.
+const ownerSep = "\t"
+
+// owner is who owns a shelf pane: the sin session that made it, the pid of the
+// sin process, and the path of that session's log. A sweep reads all three to
+// decide whether the owner still runs: the pid must be alive and must still
+// hold the log open.
+type owner struct {
+	session string
+	pid     int
+	log     string
+}
+
+// formatOwner renders an owner mark as
+//
+//	<session id> TAB <pid> TAB <log path>
+//
+// That is the value sin puts in a shelf pane's owner field. dm stores the
+// string and echoes it, and reads no meaning into it.
+func formatOwner(o owner) string {
+	return o.session + ownerSep + strconv.Itoa(o.pid) + ownerSep + o.log
+}
+
+// parseOwner reads a mark back into its three parts. It answers false for
+// anything that is not the shape formatOwner writes, the empty string
+// included, so a sweep can tell a mark it wrote from a value some other
+// program left in the field.
+func parseOwner(s string) (owner, bool) {
+	parts := strings.SplitN(s, ownerSep, 3)
+	if len(parts) != 3 {
+		return owner{}, false
+	}
+	id, pid, log := parts[0], parts[1], parts[2]
+	if !isSessionID(id) || log == "" {
+		return owner{}, false
+	}
+	n, err := strconv.Atoi(pid)
+	if err != nil || n <= 0 {
+		return owner{}, false
+	}
+	return owner{session: id, pid: n, log: log}, true
+}
+
+// isSessionID reports whether s is a sin session id: one or more of the letters,
+// digits and the three punctuation marks a log's file name may hold.
+func isSessionID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // harnessEnv marks every command sin runs, so the command and every child it
 // starts can name the harness they run under. dispatch's harness walk reads the
 // same name.
@@ -78,13 +140,84 @@ func newRunner(cfg sin.Config, log *sin.Session) sin.Runner {
 		group:   sinShelfGroup,
 	}
 	// The pane id lives in the log, because the log is the only state sin has.
-	if id := log.LastNote("pane"); id != "" && r.alive(id) {
+	// A live pane is adopted only when its owner mark parses and names this
+	// log: a stale note can point at a pane some other run made, and adopting
+	// that would interrupt a run that is nobody's to touch. A pane with no
+	// mark, or one naming another session, is left alone for the sweep.
+	if id := log.LastNote("pane"); id != "" && r.alive(id) && r.ownsPane(id) {
 		// The pane outlived a previous sin. Anything still running in it is
 		// nobody's: a turn died and left it. Interrupt once on adoption.
 		r.pane = id
 		r.reclaim = true
 	}
 	return r
+}
+
+// ownerMark is the mark this run stamps on every pane it makes: this session's
+// id, this process's pid and this log's path. A runner with no log makes none:
+// a report's runner exists to name the tool set, and nothing it starts needs a
+// pane to remember.
+func (r *dmRunner) ownerMark() string {
+	if r.log == nil {
+		return ""
+	}
+	return formatOwner(owner{session: r.log.ID(), pid: os.Getpid(), log: r.log.Path()})
+}
+
+// ownsPane reports whether the pane's owner mark parses and names this log. It
+// is the adoption test: a pane sin cannot identify as its own is not sin's to
+// adopt, and the sweep two units on decides what to do with it.
+func (r *dmRunner) ownsPane(id string) bool {
+	if r.log == nil {
+		return false
+	}
+	o, ok := parseOwner(r.paneOwnerMark(id))
+	if !ok {
+		return false
+	}
+	return o.session == r.log.ID()
+}
+
+// paneOwnerMark reads the owner a shelf pane reports. A pane dm does not list,
+// or a dm that refuses the call, answers the empty string, which parseOwner
+// refuses: an unreadable owner is never an adoptable one.
+func (r *dmRunner) paneOwnerMark(id string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	args := []string{"list", "--json"}
+	if r.session != "" {
+		args = append(args, "-s", r.session)
+	}
+	out, err := r.call(ctx, "", args...)
+	if err != nil {
+		return ""
+	}
+	var rep struct {
+		Snapshot struct {
+			Panes []struct {
+				ID    string `json:"id"`
+				Owner string `json:"owner"`
+			} `json:"panes"`
+			All []struct {
+				ID    string `json:"id"`
+				Owner string `json:"owner"`
+			} `json:"all"`
+		} `json:"snapshot"`
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		return ""
+	}
+	for _, p := range rep.Snapshot.Panes {
+		if p.ID == id {
+			return p.Owner
+		}
+	}
+	for _, p := range rep.Snapshot.All {
+		if p.ID == id {
+			return p.Owner
+		}
+	}
+	return ""
 }
 
 // Exec runs one command line in the session's shelf pane and returns its output
@@ -202,6 +335,10 @@ func (r *dmRunner) Shelf(ctx context.Context, cmdline string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// A background pane carries no owner in this unit: dm dev --shelf cannot
+	// send one yet, and a sweep must never close a pane it cannot identify as
+	// its own. The follow-up unit carries the mark through dm dev, so the
+	// sweep covers these panes too.
 	args := []string{"dev", "--shelf"}
 	if r.group != "" {
 		args = append(args, "--group", r.group)
@@ -320,6 +457,11 @@ func (r *dmRunner) ensure(ctx context.Context) error {
 			}
 			if r.group != "" {
 				req["group"] = r.group
+			}
+			// The owner rides every attempt in the ladder, so a pane made by a
+			// retry is as identifiable as one made on the first try.
+			if mark := r.ownerMark(); mark != "" {
+				req["owner"] = mark
 			}
 			if target != "" {
 				req["target"] = target

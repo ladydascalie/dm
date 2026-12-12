@@ -199,6 +199,7 @@ type seamAction struct {
 	Action string `json:"action"`
 	Target string `json:"target"`
 	Msg    string `json:"msg"`
+	Owner  string `json:"owner"`
 }
 
 // readAction decodes the action in a dm exec argv.
@@ -1139,5 +1140,181 @@ func TestReleaseNamesAFailedClose(t *testing.T) {
 	}
 	if fails != 1 {
 		t.Fatalf("fail records = %d, want one naming the pane", fails)
+	}
+}
+
+// TestEnsureStampsTheOwner proves the split that makes sin's session pane
+// carries an owner mark, and that the mark parses back to this session's log:
+// the id, a pid and the log path, which is what the sweep needs to tell a live
+// owner from a dead one.
+func TestEnsureStampsTheOwner(t *testing.T) {
+	var first seamAction
+	r := &dmRunner{session: "s1", name: "sin-x", root: "/work", group: sinShelfGroup}
+	log := fakeLog(t, "20260101-120000")
+	r.log = log
+	r.cli = func(ctx context.Context, dir string, args ...string) (string, error) {
+		a := readAction(t, args)
+		if a.Action == "split" {
+			if first.Action == "" {
+				first = a
+			}
+			return `{"pane":"w1p9"}`, nil
+		}
+		return "", nil
+	}
+	if err := r.ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if first.Owner == "" {
+		t.Fatalf("the first split sent no owner: %+v", first)
+	}
+	o, ok := parseOwner(first.Owner)
+	if !ok {
+		t.Fatalf("owner %q does not parse back", first.Owner)
+	}
+	if o.session != log.ID() {
+		t.Fatalf("owner session = %q, want this log's id %q", o.session, log.ID())
+	}
+	if o.pid != os.Getpid() {
+		t.Fatalf("owner pid = %d, want this process %d", o.pid, os.Getpid())
+	}
+	if o.log != log.Path() {
+		t.Fatalf("owner log = %q, want %q", o.log, log.Path())
+	}
+}
+
+// listAnswer is a dm list --json reply naming one shelf pane with an owner.
+func listAnswer(id, owner string) string {
+	b, _ := json.Marshal(map[string]any{"snapshot": map[string]any{
+		"panes": []map[string]any{{"id": id, "owner": owner, "shelf": true}},
+	}})
+	return string(b)
+}
+
+// adoptRunner runs newRunner against a fake dm. The log's pane note names
+// noteID, and the fake answers read that the pane lives and list that its owner
+// is owner. It returns the runner the real adoption path built.
+func adoptRunner(t *testing.T, noteID, owner string) *dmRunner {
+	t.Helper()
+	log := fakeLog(t, "20260101-120000")
+	if err := log.Note("pane", noteID); err != nil {
+		t.Fatal(err)
+	}
+	dir := fakeDM(t, `
+case "$1" in
+  exec) echo ok;;
+  list) cat "$DM_TEST_DIR/list.json";;
+esac
+`)
+	if err := os.WriteFile(filepath.Join(dir, "list.json"), []byte(listAnswer(noteID, owner)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DM_TEST_DIR", dir)
+	t.Setenv("DM_SESSION", "s1")
+	t.Setenv("DM_PANE", "p1")
+	r := newRunner(sin.Config{Workspace: t.TempDir(), State: t.TempDir()}, log)
+	rr, ok := r.(*dmRunner)
+	if !ok {
+		t.Fatalf("inside a pane the runner is %T", r)
+	}
+	return rr
+}
+
+// TestAdoptionRefusesAnotherSessionsPane proves the hazard this unit closes: a
+// stale pane note that points at a live pane some other sin made is not
+// adopted, because its owner names another session. Nothing is logged and the
+// found pane is never interrupted.
+func TestAdoptionRefusesAnotherSessionsPane(t *testing.T) {
+	r := adoptRunner(t, "w1p4", formatOwner(
+		owner{session: "20260101-999999", pid: 1, log: "/state/sessions/x/20260101-999999.jsonl"}))
+	if r.pane != "" || r.reclaim {
+		t.Fatalf("adopted w1p4 from another session: pane = %q reclaim = %v", r.pane, r.reclaim)
+	}
+}
+
+// TestAdoptionRefusesAnUnownedPane proves a live pane with no owner mark is
+// left alone too: sin cannot identify it as its own, so the sweep decides.
+func TestAdoptionRefusesAnUnownedPane(t *testing.T) {
+	r := adoptRunner(t, "w1p4", "")
+	if r.pane != "" || r.reclaim {
+		t.Fatalf("adopted an unowned pane: pane = %q reclaim = %v", r.pane, r.reclaim)
+	}
+}
+
+// TestAdoptionTakesItsOwnPane proves the reclaim behaviour is unchanged for the
+// pane sin really made: an owner naming this session is adopted and the first
+// Exec interrupts it once, because whatever still runs there is nobody's.
+func TestAdoptionTakesItsOwnPane(t *testing.T) {
+	log := fakeLog(t, "20260101-120000")
+	if err := log.Note("pane", "w1p4"); err != nil {
+		t.Fatal(err)
+	}
+	mark := formatOwner(owner{session: log.ID(), pid: 4242, log: log.Path()})
+	// newRunner reaches dm before a caller can swap the seam, so the adoption
+	// read goes through a fake dm on PATH: exec with a read action answers
+	// that the pane lives, and list answers the owner it reports.
+	dir := fakeDM(t, `
+case "$1" in
+  exec) echo ok;;
+  list) cat "$DM_TEST_DIR/list.json";;
+esac
+`)
+	if err := os.WriteFile(filepath.Join(dir, "list.json"), []byte(listAnswer("w1p4", mark)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DM_TEST_DIR", dir)
+	t.Setenv("DM_SESSION", "s1")
+	t.Setenv("DM_PANE", "p1")
+	adopted := newRunner(sin.Config{Workspace: t.TempDir(), State: t.TempDir()}, log)
+	rr, ok := adopted.(*dmRunner)
+	if !ok {
+		t.Fatalf("inside a pane the runner is %T", adopted)
+	}
+	if rr.pane != "w1p4" || !rr.reclaim {
+		t.Fatalf("pane = %q reclaim = %v, want the log's own pane adopted", rr.pane, rr.reclaim)
+	}
+	// From here the seam is the test's own, so it can count the interrupt.
+	interrupts := 0
+	rr.cli = func(ctx context.Context, dir string, args ...string) (string, error) {
+		a := readAction(t, args)
+		switch a.Action {
+		case "keys":
+			interrupts++
+			return "", nil
+		case "write-to":
+			playLine(t, ctx, rr.root, a.Msg)
+			return "", nil
+		}
+		return "", nil
+	}
+	if _, _, err := rr.Exec(context.Background(), "echo hi"); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if interrupts != 1 {
+		t.Fatalf("interrupts = %d, want exactly one on the first Exec", interrupts)
+	}
+}
+
+// TestOwnerMarkParse proves the parse refuses what this code did not write: the
+// empty string, a two-part string, a non-numeric pid, an empty log path and a
+// session part that is not a session id.
+func TestOwnerMarkParse(t *testing.T) {
+	good := owner{session: "20260101-120000", pid: 42, log: "/state/x.jsonl"}
+	if _, ok := parseOwner(formatOwner(good)); !ok {
+		t.Fatalf("the mark this code writes does not parse back")
+	}
+	for _, bad := range []string{
+		"",
+		"20260101-120000",
+		"20260101-120000\t42",
+		"20260101-120000\tnope\t/state/x.jsonl",
+		"20260101-120000\t42\t",
+		"20260101 120000\t42\t/state/x.jsonl",
+		"bad/id\t42\t/state/x.jsonl",
+		"20260101-120000\t0\t/state/x.jsonl",
+	} {
+		if o, ok := parseOwner(bad); ok {
+			t.Fatalf("parseOwner(%q) = %+v, want refused", bad, o)
+		}
 	}
 }
