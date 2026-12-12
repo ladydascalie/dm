@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -226,4 +227,191 @@ func TestClosePaneRemovesPidFile(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("pid file %s still exists after the close", sock+".pid")
+}
+
+// paneFileSet plants the three files a pane owns in the session dir and returns
+// their paths, so a test can assert every one of them is gone after a close.
+// The precedent is the pid file test above: real files under the temp state
+// root, because the leak is a filesystem fact and not a map entry.
+func paneFileSet(t *testing.T, s *server, id string) []string {
+	t.Helper()
+	sock := s.st.PaneSock(id)
+	dir := filepath.Dir(sock)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(s.st.SessionDir(), "panes", id+".log")
+	paths := []string{sock, sock + ".pid", logPath}
+	for _, p := range paths {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return paths
+}
+
+// paneFilesGone asserts every path is absent.
+func paneFilesGone(t *testing.T, why string, paths []string) {
+	t.Helper()
+	for _, p := range paths {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: %s still exists (%v)", why, p, err)
+		}
+	}
+}
+
+// drainPaneConn registers a pane conn whose reads are drained, so a kill write
+// does not block on the pipe.
+func drainPaneConn(t *testing.T, s *server, id string) {
+	t.Helper()
+	pa, pb := net.Pipe()
+	t.Cleanup(func() { _ = pa.Close(); _ = pb.Close() })
+	go func() {
+		for {
+			_ = pa.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+			if _, err := wire.ReadMsg(pa); err != nil {
+				return
+			}
+		}
+	}()
+	s.mu.Lock()
+	s.panes[id] = &paneConn{id: id, c: pb, st: wire.Status{State: "working"}}
+	s.mu.Unlock()
+}
+
+// waitPaneFilesGone polls until every path is gone, because the exit a close
+// drives arrives on its own goroutine.
+func waitPaneFilesGone(t *testing.T, why string, paths []string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		gone := true
+		for _, p := range paths {
+			if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+				gone = false
+			}
+		}
+		if gone {
+			return
+		}
+		if time.Now().After(deadline) {
+			paneFilesGone(t, why, paths)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestClosePaneRemovesLog proves a close leaves no file of the pane behind: the
+// socket, the daemon's pid file and the log all go. The log is the file the
+// daemon never removes itself, so a close that skips it leaks one per pane.
+func TestClosePaneRemovesLog(t *testing.T) {
+	s := boxServer(t)
+	gone, keep := twoPaneSession(t, s)
+	drainPaneConn(t, s, gone)
+	paths := paneFileSet(t, s, gone)
+
+	if err := s.closePane(gone); err != nil {
+		t.Fatalf("closePane: %v", err)
+	}
+	// closePane forgets the pane, then the daemon's exit retires its files. The
+	// exit is driven here directly, the way the watcher drives it.
+	s.paneExited(gone)
+	paneFilesGone(t, "the close", paths)
+
+	// The pane that stayed keeps its own files.
+	kept := paneFileSet(t, s, keep)
+	if _, err := os.Stat(kept[2]); err != nil {
+		t.Fatalf("the close removed the log of the pane that stayed: %v", err)
+	}
+}
+
+// TestCloseShelvedPaneRemovesLog proves the shelved close leaves no file either.
+// A shelved pane is in no tree, so the exit's `found` is false and the early
+// branch is the one that has to remove them.
+func TestCloseShelvedPaneRemovesLog(t *testing.T) {
+	s, a, shelf := shelfExitSession(t, "shelfcloselog")
+	_ = a
+	gone := shelf[0]
+	drainPaneConn(t, s, gone)
+	paths := paneFileSet(t, s, gone)
+
+	if err := s.closePane(gone); err != nil {
+		t.Fatalf("closePane %s: %v", gone, err)
+	}
+	s.paneExited(gone)
+	paneFilesGone(t, "the shelved close", paths)
+
+	s.mu.Lock()
+	stillShelf := s.st.Shelved(gone)
+	s.mu.Unlock()
+	if stillShelf {
+		t.Fatalf("%s is still on the shelf after its close", gone)
+	}
+}
+
+// TestCloseLastPaneRemovesLog proves the session-ending close leaves no file
+// either. That path returns through endSession instead of the normal tail, so a
+// test that only checks the ordinary close misses it.
+//
+// Ordinariness matters here. endSession removes the whole session directory, so
+// a test that lets it run passes whether or not the close removes anything: the
+// directory sweep hides the leak. This one marks the directory as a successor's
+// (the lock's inode changed), so endSession leaves it in place, and then only
+// the close's own removals can take the files away. That is the check a probe
+// would miss.
+func TestCloseLastPaneRemovesLog(t *testing.T) {
+	s, dir := lockServer(t, "closelastlog")
+	id := testutil.RootPane(s.st)
+	paths := paneFileSet(t, s, id)
+	drainPaneConn(t, s, id)
+
+	// A successor owns the path now, so endSession must not sweep it.
+	if err := os.Remove(filepath.Join(dir, "server.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "server.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.closePane(id); err != nil {
+		t.Fatalf("closePane %s: %v", id, err)
+	}
+	s.paneExited(id)
+	paneFilesGone(t, "the session-ending close", paths)
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("the test's own guard failed: endSession swept the directory: %v", err)
+	}
+	s.mu.Lock()
+	ending := s.ending
+	s.mu.Unlock()
+	if !ending {
+		t.Fatal("the last-pane exit did not end the session, so this test proves nothing")
+	}
+}
+
+// TestCloseUnknownPaneLeavesPlantedFile proves the helper cannot be turned into
+// a way to delete an arbitrary path: an id the session does not carry never
+// reaches removePaneFiles, so a file with that name stays put.
+func TestCloseUnknownPaneLeavesPlantedFile(t *testing.T) {
+	s := boxServer(t)
+	_, keep := twoPaneSession(t, s)
+	drainPaneConn(t, s, keep)
+	// A planted file named like a pane id, in the shape the helper would remove.
+	planted := paneFileSet(t, s, "w9p9")
+
+	// The live tree pane beside it, not the focus, is the target that fails: the
+	// tree still holds a pane, so the close refuses because it names no leaf.
+	err := s.closePane("w9p9")
+	if err == nil {
+		t.Fatal("closePane accepted an id outside the session")
+	}
+	if !strings.Contains(err.Error(), "w9p9") {
+		t.Fatalf("closePane error = %q, want it to name the id", err)
+	}
+	// Nothing ran the exit for that id, so nothing had a chance to remove it.
+	for _, p := range planted {
+		if _, statErr := os.Stat(p); statErr != nil {
+			t.Fatalf("a close of an unknown id removed %s: %v", p, statErr)
+		}
+	}
 }
