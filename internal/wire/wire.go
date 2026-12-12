@@ -38,7 +38,11 @@ type Msg struct {
 	// Name names a window, a workspace or a pane for the set-pane-name
 	// actions, and names the pane a split creates. Empty means the split
 	// pane keeps the id as its label, the way an unnamed pane always has.
-	Name   string `json:"name,omitempty"`
+	Name string `json:"name,omitempty"`
+	// Owner is the split request's owner label for the new pane: who owns it
+	// once it joins the shelf. The value is free-form and sin owns its
+	// vocabulary: dm stores and echoes it, and does not interpret the string.
+	Owner  string `json:"owner,omitempty"`
 	Window string `json:"window,omitempty"`
 	Index  int    `json:"index,omitempty"`
 	ID     int    `json:"id,omitempty"`
@@ -243,6 +247,9 @@ type PaneInfo struct {
 	// Group is the shelf group the pane belongs to. Empty is the default
 	// group, which holds every pane no split gave a group.
 	Group string `json:"group,omitempty"`
+	// Owner is inherited from the pane's state. The value is free-form and
+	// sin owns its vocabulary: dm carries it and knows nothing about it.
+	Owner string `json:"owner,omitempty"`
 }
 
 // CloseRestart is the Msg a close frame carries when the server is leaving on
@@ -381,6 +388,9 @@ type AllPane struct {
 	// Group is the shelf group the pane belongs to, empty for the default
 	// group and for a pane in a window.
 	Group string `json:"group,omitempty"`
+	// Owner is inherited from the pane's state. The value is free-form and
+	// sin owns its vocabulary: dm carries it and knows nothing about it.
+	Owner string `json:"owner,omitempty"`
 }
 
 // WindowInfo is one window in the active workspace: its id, its name, whether

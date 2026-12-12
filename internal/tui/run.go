@@ -113,8 +113,17 @@ func Run(ctx context.Context, in *os.File, out, errOut io.Writer, interval time.
 	defer reader.stop()
 	// SIGWINCH re-reads the size; a stop signal ends the loop with the terminal
 	// restored, which an unhandled signal would not.
+	//
+	// SIGHUP is a stop signal here too. A hangup is the terminal going away,
+	// and it owes the operator exactly what a stop signal owes: the terminal
+	// put back, and everything the session started released on the way out. An
+	// unhandled hangup skips both, which is how a shelf pane outlives its sin.
+	//
+	// SIGQUIT stays out on purpose. Its whole purpose is a stack dump, and
+	// swallowing it would take away the one signal an operator has to inspect
+	// a stuck process.
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
+	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	defer signal.Stop(stop)
 
 	// The view's own start work, then the first frame: a slow read is one frame

@@ -136,7 +136,7 @@ var flagDefaults = map[string]string{
 	"pane": "", "tool-call": "", "spec": "-",
 	"check": "false", "print": "false", "uninstall": "false",
 	"live": "false", "stale": "false", "shelf": "false",
-	"interval": "1s", "once": "false", "no-wait": "false", "task": "", "group": "",
+	"interval": "1s", "once": "false", "no-wait": "false", "task": "", "group": "", "owner": "",
 	"p": "", "prompt": "false", "stats": "false", "config": "false",
 	"tools": "false", "skills": "false", "mcp": "false", "mcp-call": "false", "rounds": "",
 	"routes": "false",

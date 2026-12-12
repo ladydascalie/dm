@@ -234,14 +234,16 @@ func (s *server) movePane(id, target, dir string) error {
 
 // splitSpec is one split request: the pane to split, the side the new pane
 // takes, the folder and the program it opens, the name the pane carries from
-// its first state, the shelf group it joins when it is shelved, whether it
-// keeps the focus, and whether it goes to the shelf instead of the grid.
+// its first state, the shelf group it joins when it is shelved, who owns it,
+// whether it keeps the focus, and whether it goes to the shelf instead of the
+// grid.
 type splitSpec struct {
 	target    string
 	dir       string
 	cwd       string
 	name      string
 	group     string
+	owner     string
 	ratio     float64
 	noFocus   bool
 	shelf     bool
@@ -295,14 +297,16 @@ func (s *server) split(spec splitSpec) (string, error) {
 	layout.SplitLeaf(win.Root, target, spec.dir, id, spec.ratio)
 	win.Layout = ""
 	s.addPaneStateAt(id, cwd, spec.argv, spec.pluginEnv)
-	// The name and the shelf group land with the first state, so the shelf
-	// chip and the rail row say which run the pane is instead of its id, and
-	// the rail draws a shelved pane under its group's subheader.
+	// The name, the shelf group and the owner land with the first state, so
+	// the shelf chip and the rail row say which run the pane is instead of its
+	// id, the rail draws a shelved pane under its group's subheader, and a
+	// sweep can tell a live pane from an orphan. The owner is opaque here.
 	if ps := s.st.Panes[id]; ps != nil {
 		if spec.name != "" {
 			ps.Name = spec.name
 		}
 		ps.Group = spec.group
+		ps.Owner = spec.owner
 	}
 	if spec.shelf {
 		// The pane never reaches the grid: the split gave the window a pane

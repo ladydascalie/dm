@@ -77,6 +77,11 @@ const devShelfFlag = "--shelf"
 // draws it under that group's own subheader. Absent means the default group.
 const devGroupFlag = "--group"
 
+// devOwnerFlag puts an owner mark on the shelved pane. dm stores the string and
+// echoes it: the vocabulary is sin's, and dm reads no meaning into it. Absent
+// sends no mark, which is a pane a sweep must leave alone.
+const devOwnerFlag = "--owner"
+
 // devTaskFlag is the word a declared task's pane carries ahead of its command.
 const devTaskFlag = "--task"
 
@@ -94,7 +99,7 @@ func devShelf(root string, args []string) error {
 	if session == "" || pane == "" {
 		return fmt.Errorf("dev --shelf: DM_SESSION and DM_PANE must be set: the shelf is a session surface")
 	}
-	group, args, err := devShelfGroup(args)
+	shelf, args, err := devShelfFlags(args)
 	if err != nil {
 		return err
 	}
@@ -116,7 +121,7 @@ func devShelf(root string, args []string) error {
 	m, err := transport.RPCAt(root, session, wire.Msg{
 		Action: "split", Target: pane, Dir: "right",
 		Name:  devPaneName(cwd, args),
-		Shelf: true, NoFocus: true, Argv: argv, Group: group,
+		Shelf: true, NoFocus: true, Argv: argv, Group: shelf.group, Owner: shelf.owner,
 	})
 	if err != nil {
 		return err
@@ -132,22 +137,37 @@ func devShelf(root string, args []string) error {
 	return nil
 }
 
-// devShelfGroup peels the shelf group's flags off the front of the command,
-// the way an explicit -- ends them. A group needs its name, and a group named
-// nowhere leaves the pane in the default group.
-func devShelfGroup(args []string) (string, []string, error) {
-	group := ""
+// devShelfOpts is what the shelf flag does to the split: the group the pane
+// joins and the owner mark it carries. Both empty is the default group and an
+// unowned pane.
+type devShelfOpts struct {
+	group string
+	owner string
+}
+
+// devShelfFlags peels the shelf's own flags off the front of the command, the
+// way an explicit -- ends them. Both flags come before the command and may
+// appear in either order, so a caller writes what it means. A flag needs its
+// value; a flag named nowhere leaves its field empty.
+func devShelfFlags(args []string) (devShelfOpts, []string, error) {
+	var o devShelfOpts
 	for len(args) > 0 && args[0] != "--" {
-		if args[0] != devGroupFlag {
-			break
+		switch args[0] {
+		case devGroupFlag, devOwnerFlag:
+			if len(args) < 2 || args[1] == "" {
+				return devShelfOpts{}, nil, fmt.Errorf("dev --shelf %s needs a value", args[0])
+			}
+			if args[0] == devGroupFlag {
+				o.group = args[1]
+			} else {
+				o.owner = args[1]
+			}
+			args = args[2:]
+		default:
+			return o, args, nil
 		}
-		if len(args) < 2 || args[1] == "" {
-			return "", nil, fmt.Errorf("dev --shelf --group needs a name")
-		}
-		group = args[1]
-		args = args[2:]
 	}
-	return group, args, nil
+	return o, args, nil
 }
 
 // maxDevPaneName caps the name a shelved dev pane carries. It matches the

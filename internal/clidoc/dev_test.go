@@ -61,7 +61,7 @@ func TestDevRowCarriesTheCommandShape(t *testing.T) {
 		t.Errorf("dev args = %q, want <command> [args...]", c.args)
 	}
 	want := map[string][]string{
-		"dev":       {"shelf", "group", "task"},
+		"dev":       {"shelf", "group", "owner", "task"},
 		"dev up":    {"json", "no-wait"},
 		"dev down":  {},
 		"dev tasks": {"json"},

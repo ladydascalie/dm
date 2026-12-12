@@ -13,6 +13,7 @@ var devCommands = []cliCommand{
 		flags: []cliFlag{
 			{"shelf", "", "run the command in its own shelved pane"},
 			{"group", "name", "with --shelf: the shelf group the pane joins"},
+			{"owner", "value", "with --shelf: an owner mark on the pane; dm stores it and reads no meaning into it"},
 			{"task", "name", "the declared task this run belongs to, ahead of the command"},
 		},
 		example: `dm dev go run .`,

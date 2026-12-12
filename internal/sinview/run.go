@@ -284,6 +284,12 @@ func openFor(cfg sin.Config, sessions string, o Options, id string, w agentWirin
 		return opened{}, err
 	}
 	reportSession(o, w, log)
+	// The shelf sweep runs once per process, on the first log this run opens.
+	// It sits here, not in Run, because this is the first point that holds both
+	// the config and a log to record a close against, and because Run reaches
+	// this through every door: the live view, a switch and a one-shot. A /new
+	// opens another log but does not sweep again: sweepShelfOnce is one pass.
+	sweepShelfOnce(cfg, log)
 	runner := newRunner(cfg, log)
 	// One status channel per session, built here and passed to both the loop
 	// and the view. The loop writes its own progress to it; the view writes the
