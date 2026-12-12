@@ -19,6 +19,7 @@ var errRecordLaneScreen = errors.New("this client is on the record lane: it draw
 var reqHandlers = map[string]func(*server, *client, wire.Msg){
 	"ping":              (*server).reqPing,
 	"term-colours":      (*server).reqTermColours,
+	"stats":             (*server).reqStats,
 	"list":              (*server).reqList,
 	"ls":                (*server).reqList,
 	"layout":            (*server).reqLayout,

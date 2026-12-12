@@ -297,3 +297,13 @@ func runExecVerb(root, verb string, args []string) error {
 	}
 	return printRPC(c.session, req)
 }
+
+// runCensusVerb runs the census verb: its own flag set, rooted where the
+// session tree is.
+func runCensusVerb(root, verb string, args []string) error {
+	c := newFlagsAt(root, "census")
+	if err := c.parse(args); err != nil {
+		return err
+	}
+	return runCensus(c)
+}

@@ -16,6 +16,7 @@ type actionExample struct {
 var actionExamples = []actionExample{
 	{"ping", `{"action":"ping"}`},
 	{"term-colours", `{"action":"term-colours","fg":"#c0c0c0","bg":"#101010"}`},
+	{"stats", `{"action":"stats"}`},
 	{"list", `{"action":"list"}`},
 	{"read", `{"action":"read","target":"w1p1"}`},
 	{"screen", `{"action":"screen","target":"w1p1"}`},

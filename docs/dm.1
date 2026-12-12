@@ -252,6 +252,15 @@ print panes as a table, or the raw tree with --json
 .br
 \fB--json\fP print JSON
 .TP
+\fBdm census [-s name] [--json]\fP
+print the real load of every session: panes, ring budget and measured bytes per second
+.br
+\fB--s name\fP session name; without it every session on the machine
+.br
+\fB--json\fP print the rows as JSON
+.br
+Example: \fBdm census -s main\fP
+.TP
 \fBdm dash [-s name]\fP
 print the palette rows
 .br
@@ -880,6 +889,11 @@ The action field names one of these. Each example is one JSON object, carrying o
 \fBterm-colours\fP
 .nf
 {"action":"term-colours","fg":"#c0c0c0","bg":"#101010"}
+.fi
+.TP
+\fBstats\fP
+.nf
+{"action":"stats"}
 .fi
 .TP
 \fBlist\fP

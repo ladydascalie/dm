@@ -64,7 +64,7 @@ var manActionFields = []manField{
 
 // manActionNames is every action the server accepts through dm exec.
 var manActionNames = []string{
-	"ping", "term-colours", "list", "read", "screen", "history", "yank", "replay", "status",
+	"ping", "term-colours", "stats", "list", "read", "screen", "history", "yank", "replay", "status",
 	"write-to", "exec", "keys",
 	"split", "zoom-pane", "set-rail", "reload", "restart", "resize-split",
 	"focus", "focus-dir", "next-pane", "prev-pane", "close-pane",

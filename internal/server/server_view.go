@@ -346,6 +346,9 @@ func (s *server) paneExited(id string) {
 	delete(s.statusChangedAt, id)
 	delete(s.paneSpawn, id)
 	delete(s.paneWatch, id)
+	// The pane's forwarded count goes with it: a row for an id that is gone
+	// would read as a pane still producing zero bytes.
+	delete(s.produced, id)
 	// A shelf member's exit leaves the shelf: a row naming a dead id would
 	// focus nothing. The active index follows the member it named.
 	s.st.DropShelf(id)
