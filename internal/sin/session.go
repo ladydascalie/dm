@@ -43,11 +43,16 @@ type Session struct {
 	// compactAt is how many messages the current summary stands in for.
 	compactAt int
 	summary   string
-	// trace is the trace id of the turn in flight. Every record written while
-	// it is set carries it, so a timetable row points at the span tree behind
-	// the turn. Empty outside a turn, which is why a record written between
-	// turns carries none.
-	trace string
+	// trace is the trace id the log is inside right now. Every record written
+	// while it is set carries it, so a timetable row points at the span tree
+	// behind the turn. Empty outside a turn, which is why a record written
+	// between turns carries none.
+	//
+	// holder is the turn that set it, and it is how one turn's end cannot clear
+	// another turn's id: release only fires for the value its own turn put
+	// there. Both fields are guarded by mu.
+	trace  string
+	holder any
 }
 
 // Record is one line of the log, and the unit the timetable reads.

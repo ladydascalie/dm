@@ -5,12 +5,16 @@ package sin
 //
 // The loop holds a trace.Tracer and nothing else. A nil tracer, or a tracer
 // that hands back a no-op, draws nothing: every call site here reads a span it
-// opens and closes, and a non-recording span costs a method call.
+// opens and closes, and a non-recording span costs the call that opens it.
 //
 // Nothing secret reaches an attribute. Message content, reasoning, tool
 // arguments, tool results and command lines stay out; this file records lengths,
 // names and counts. The pane path runs secrets through this harness, and a
 // trace backend is a second place they must not land.
+//
+// A tool's name is the one attribute the model chooses, so it is not trusted:
+// only a name the registry declares reaches the span, and any other name is
+// recorded as refused. See startTool.
 
 import (
 	"context"
@@ -58,18 +62,22 @@ const genAISystem = "openrouter"
 
 // noopSpan is what a call site gets when there is no tracer. It is a span with
 // no parent and nothing recording it: End, SetAttributes and SetStatus on it do
-// nothing, so an untraced session pays one method call per span.
+// nothing, and IsRecording reports false, which is what tells a caller the span
+// is not worth feeding.
 var noopSpan = trace.SpanFromContext(context.Background())
 
 // startSpan opens a child span on the agent's tracer. It returns ctx unchanged
 // and a non-recording span when the agent has no tracer, so every call site can
 // read the same two values whether tracing is on or off.
 func (a *Agent) startSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
-	if a == nil || a.trace == nil {
-		return ctx, noopSpan
-	}
+	// The nil context is normalized before the guard, not after it: a caller
+	// that hands one over must fail the same way traced and untraced, and the
+	// untraced path is the one that carries it into the request.
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if a == nil || a.trace == nil {
+		return ctx, noopSpan
 	}
 	return a.trace.Start(ctx, name, trace.WithAttributes(attrs...))
 }
@@ -98,20 +106,29 @@ func (a *Agent) sessionID() string {
 }
 
 // turnSpan is the root of one turn: the span, the context its children hang
-// from, and the two facts that are only known when the turn closes.
+// from, and the facts that are only known once the turn stops.
 type turnSpan struct {
 	agent  *Agent
 	span   trace.Span
 	ctx    context.Context
 	rounds int
 	reason string
-	// start is the log index the turn began at, so the bill the turn ran up is
-	// the usage records written after it.
+	// number is this turn's own label, minted once by this turn.
+	number int
+	// start is the log index the turn began at, so the bill it ran up is the
+	// usage records written after it. It is startUnknown until the turn reaches
+	// the point where that index means something: a turn that failed before
+	// then spent nothing this turn, and billing it the whole session would be a
+	// number nobody measured.
 	start int
-	// release clears the session's current trace id. It is a no-op when the
-	// turn set none, which is the untraced case.
+	// release gives the session's trace id back. It is a no-op when the turn
+	// set none, which is the untraced case.
 	release func()
 }
+
+// startUnknown marks a turn that never reached the point where its own bill
+// begins.
+const startUnknown = -1
 
 // beginTurn opens the turn's root span and stamps the session with its trace
 // id, so every record the turn writes carries the id of the tree it belongs to.
@@ -119,25 +136,70 @@ type turnSpan struct {
 // The root is a child of whatever ctx already holds, so a host that runs a turn
 // inside a span of its own gets the turn under it.
 func (a *Agent) beginTurn(ctx context.Context, typed string) *turnSpan {
-	t := &turnSpan{ctx: ctx, reason: endAnswered}
+	t := &turnSpan{ctx: normalizeCtx(ctx), reason: endAnswered, start: startUnknown}
 	if a == nil {
 		return t
 	}
-	a.turns++
 	t.agent = a
-	ctx, span := a.startSpan(ctx, spanTurn,
+	// The number is this turn's, minted by this turn. A shared counter would be
+	// read and written by two turns at once the moment a caller runs two, and
+	// the number would then name neither of them.
+	t.number = a.nextTurnNumber()
+	ctx, span := a.startSpan(t.ctx, spanTurn,
 		attribute.String(attrGenAIRequestModel, a.modelName()),
 		attribute.String(attrSession, a.sessionID()),
-		attribute.Int(attrTurn, a.turns),
+		attribute.Int(attrTurn, t.number),
 		attribute.Int(attrInputChars, len(typed)),
 	)
 	t.ctx, t.span = ctx, span
-	if a.log != nil && span != nil {
-		if sc := span.SpanContext(); sc.IsValid() {
-			t.release = a.log.holdTrace(sc.TraceID().String())
-		}
+	if a.log != nil {
+		// The id is held for the record writer even when nothing records a
+		// span: a provider that samples nothing still leaves the log pointing
+		// at the trace it decided not to keep, which is honest.
+		t.release = a.log.holdTrace(t.traceID(), t)
 	}
 	return t
+}
+
+// normalizeCtx turns the nil context a caller may hand over into a background
+// one, so every path below reads a context and none of them has to ask.
+func normalizeCtx(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+// nextTurnNumber mints the number a turn's span is labelled with. It is guarded
+// because TurnTyped is exported and nothing stops a caller running two turns at
+// once.
+func (a *Agent) nextTurnNumber() int {
+	a.turnsMu.Lock()
+	defer a.turnsMu.Unlock()
+	a.turns++
+	return a.turns
+}
+
+// traceID is the id of the tree this turn draws, empty when nothing recorded
+// it.
+func (t *turnSpan) traceID() string {
+	if t == nil {
+		return ""
+	}
+	return spanTraceID(t.span)
+}
+
+// spanTraceID is the trace a span belongs to, empty when the span records
+// nothing. It is what a log record is stamped with.
+func spanTraceID(span trace.Span) string {
+	if span == nil {
+		return ""
+	}
+	sc := span.SpanContext()
+	if !sc.IsValid() {
+		return ""
+	}
+	return sc.TraceID().String()
 }
 
 // close ends the root span. The round count and the end reason are set here
@@ -165,7 +227,11 @@ func (t *turnSpan) close(err error) {
 		attribute.Int(attrRound, t.rounds),
 		attribute.String(attrTurnEnd, reason),
 	)
-	if t.agent != nil && t.agent.log != nil {
+	// A span nothing is recording has nothing to read the attribute, so the
+	// bill is not worth a copy of the log. This is the untraced default: the
+	// no-op tracer hands back a span that is not recording, and skipping here
+	// is what keeps that session free of a per-turn allocation.
+	if t.span.IsRecording() && t.agent != nil && t.agent.log != nil && t.start != startUnknown {
 		recs := t.agent.log.Transcript()
 		if t.start < len(recs) {
 			t.span.SetAttributes(attribute.Float64(attrCost, turnCost(recs[t.start:])))
@@ -219,8 +285,30 @@ func endModelCall(span trace.Span, usage *Usage) {
 	span.End()
 }
 
-// startTool opens the span around one tool call in a batch. The name is the
-// tool's, never its arguments.
+// toolRefused is the name a tool span carries when the model named a tool the
+// registry does not declare. It is a word sin writes, not a word the model
+// wrote, so a hostile answer cannot put anything of its own in the attribute.
+const toolRefused = "refused"
+
+// toolName is the name a tool span may carry. A tool call's name is model
+// output: it arrives in the same JSON object as the arguments, nothing validates
+// it, and the registry would refuse a name it does not know. Writing it straight
+// into an attribute would export whatever the model put there, up to and
+// including a secret, so only a declared name is passed through and everything
+// else is recorded as refused.
+func (a *Agent) toolName(name string) string {
+	if a == nil || a.tools == nil {
+		return toolRefused
+	}
+	if a.tools.exists(name) {
+		return name
+	}
+	return toolRefused
+}
+
+// startTool opens the span around one tool call in a batch. The name has already
+// been through toolName, so it is either a name the registry declares or the
+// word refused; the arguments never reach an attribute, only their length.
 func (a *Agent) startTool(ctx context.Context, round int, name string, args string) (context.Context, trace.Span) {
 	return a.startSpan(ctx, spanTool,
 		attribute.String(attrToolName, name),
@@ -270,24 +358,30 @@ func (a *Agent) startFold(ctx context.Context, messages, bytes int) (context.Con
 	)
 }
 
-// holdTrace stamps the session's current trace id and returns the function that
-// puts it back. A record written from the key path while a turn runs carries
-// the turn's id, because write reads the same field under the same lock.
+// holdTrace stamps the session's current trace id for owner, and returns the
+// function that gives it back. A record written from the key path while a turn
+// runs carries the turn's id, because write reads the same field under the same
+// lock.
 //
-// It returns a no-op function when there is nothing to stamp, so a caller never
-// branches on whether tracing is on.
-func (s *Session) holdTrace(id string) func() {
-	if s == nil || id == "" {
+// The owner is what makes two overlapping holders safe: a release only clears
+// the field when the id still there is the one its own holder put there. The
+// second holder to arrive wins, and the first to leave cannot clear an id that
+// is no longer its own, so no id is ever restored from a stale reading.
+//
+// An empty id is the untraced case: the call still takes ownership, so a turn
+// running untraced inside a traced one clears the outer id for its duration and
+// gives it back after, rather than inheriting a tree it does not belong to.
+func (s *Session) holdTrace(id string, owner any) func() {
+	if s == nil {
 		return func() {}
 	}
 	s.mu.Lock()
-	prev := s.trace
-	s.trace = id
+	s.trace, s.holder = id, owner
 	s.mu.Unlock()
 	return func() {
 		s.mu.Lock()
-		if s.trace == id {
-			s.trace = prev
+		if s.holder == owner {
+			s.trace, s.holder = "", nil
 		}
 		s.mu.Unlock()
 	}

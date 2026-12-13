@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
@@ -56,9 +57,11 @@ type Agent struct {
 	// session with no endpoint has, so an untraced turn is the same turn with a
 	// nil field.
 	trace trace.Tracer
-	// turns counts the turns this agent has run, so a span says which one it
-	// is in the session. Only the turn goroutine adds to it.
-	turns int
+	// turns counts the turns this agent has run, so a span says which one it is
+	// in the session. turnsMu guards it: TurnTyped is exported, so nothing in
+	// the package stops a caller running two turns at once.
+	turns   int
+	turnsMu sync.Mutex
 }
 
 // Steer queues a line for the turn in flight. The loop appends it as a user
@@ -429,7 +432,9 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 	a.gates = 0
 
 	// Every usage record this turn writes counts against the cap, the fold
-	// included: the sum is measured, never estimated.
+	// included: the sum is measured, never estimated. This is also where the
+	// turn's own bill begins, so a turn that failed before it spent nothing and
+	// is not billed the session.
 	start := len(a.log.Transcript())
 	turn.start = start
 
@@ -480,6 +485,10 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		// The span wraps the call itself, so its duration is measured rather
 		// than inferred from the log's timestamps, and it ends as the call
 		// returns, before anything here decides what the failure means.
+		// The round is set before the call that runs in it, so a turn that makes
+		// one call and no tool batch reports round 1 rather than the zero it
+		// started at.
+		turn.rounds = round + 1
 		callCtx, callSpan := a.startModelCall(ctx, round+1, chars)
 		answer, usage, err := a.client.Chat(callCtx, msgs, decls, sink)
 		endModelCall(callSpan, usage)
@@ -538,7 +547,7 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 		for _, call := range answer.ToolCalls {
 			a.report(Turn{Kind: "tool", Name: call.Function.Name, Text: call.Function.Arguments})
-			toolCtx, toolSpan := a.startTool(ctx, round+1, call.Function.Name, call.Function.Arguments)
+			toolCtx, toolSpan := a.startTool(ctx, round+1, a.toolName(call.Function.Name), call.Function.Arguments)
 			result := a.tools.run(withCallID(toolCtx, call.ID), call.Function.Name, call.Function.Arguments)
 			endTool(toolSpan, result)
 			// The log first: the screen renders from it, so the result must be
@@ -891,6 +900,10 @@ func turnCost(recs []Record) float64 {
 // remembers changes only when someone asks for it. The summary stands in for
 // every message but the last few, which stay verbatim.
 func (a *Agent) Fold(ctx context.Context) error {
+	// A fold is not a turn, so it draws its own root, and the two records it
+	// writes carry that root's id: without it the timetable could not point a
+	// fold's row at the tree behind it.
+	ctx = normalizeCtx(ctx)
 	const keep = 6
 	abs := a.log.messages()
 	if len(abs) < keep+4 {
@@ -914,6 +927,11 @@ func (a *Agent) Fold(ctx context.Context) error {
 
 	foldCtx, foldSpan := a.startFold(ctx, len(old), b.Len())
 	defer endSpan(foldSpan)
+	// The fold holds the id for its own records and gives it back when it
+	// returns, whether it succeeded or failed.
+	release := a.log.holdTrace(spanTraceID(foldSpan), foldSpan)
+	defer release()
+	ctx = foldCtx
 	// The fold's call is the one a host reads as the expensive part, so it gets
 	// a model.call of its own under the fold span.
 	callCtx, callSpan := a.startModelCall(foldCtx, 0, ReqChars{Sys: len(a.prompts.Fold), Msgs: b.Len()})

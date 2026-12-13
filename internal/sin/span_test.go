@@ -402,7 +402,7 @@ func TestZeroAgentIsSafe(t *testing.T) {
 	finishGate(nil, gateCarry)
 
 	var nilSession *Session
-	nilSession.holdTrace("abc")()
+	nilSession.holdTrace("abc", nil)()
 	if got := nilSession.TraceID(); got != "" {
 		t.Fatalf("TraceID on a nil session = %q", got)
 	}
@@ -475,7 +475,7 @@ func TestKeyPathRecordCarriesTheTurnTrace(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = log.Close() })
 
-	release := log.holdTrace("4bf92f3577b34da6a3ce929d0e0e4736")
+	release := log.holdTrace("4bf92f3577b34da6a3ce929d0e0e4736", "owner")
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		if err := log.Note("key", "typed"); err != nil {
@@ -501,7 +501,7 @@ func TestTraceSurvivesReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release := log.holdTrace("0af7651916cd43dd8448eb211c80319c")
+	release := log.holdTrace("0af7651916cd43dd8448eb211c80319c", "owner")
 	if err := log.appendInput(Message{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}

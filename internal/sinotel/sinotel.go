@@ -19,13 +19,17 @@ package sinotel
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/sdk/resource"
@@ -78,6 +82,15 @@ type Config struct {
 	// http://localhost:4318, or a bare host:port read as plain HTTP. Empty
 	// leaves the exporter to read its own environment.
 	Endpoint string
+	// Report receives what the SDK itself has to say: a failed export, a
+	// dropped batch. Nil discards it.
+	//
+	// The SDK's own default writes to os.Stderr through the standard logger,
+	// which lands between two frame writes on a live terminal and smears the
+	// screen. Every line that reaches here is the host's to place, and the host
+	// writes it once so a collector that restarted cannot repaint the frame four
+	// times in one turn.
+	Report io.Writer
 	// Version is dm's build stamp, dm/internal/version.String(). It becomes the
 	// service.version resource attribute, so a trace says which build produced
 	// it.
@@ -108,6 +121,21 @@ func Start(ctx context.Context, cfg Config) (*Provider, error) {
 	if endpoint == "" && configuredEndpoint() == "" {
 		return off(), nil
 	}
+	// A value that names no collector is refused here rather than passed to the
+	// exporter, which would accept it and post to a host that does not exist.
+	// The caller reports the refusal once and runs untraced, which is what the
+	// docs promise: a log is never stamped with ids that name nothing in any
+	// backend.
+	if endpoint != "" {
+		if err := validEndpoint(endpoint); err != nil {
+			return nil, err
+		}
+	}
+
+	// The SDK's default handler logs to os.Stderr, where a live view is painting.
+	// The host's writer takes its place before the exporter exists, so no line
+	// ever escapes to the terminal unasked.
+	installErrorHandler(cfg.Report)
 
 	opts := []otlptracehttp.Option{
 		otlptracehttp.WithTimeout(requestTimeout),
@@ -184,6 +212,72 @@ func configuredEndpoint() string {
 		return v
 	}
 	return strings.TrimSpace(os.Getenv(envTracesFallBack))
+}
+
+// Configured reports whether Start would build an exporter, without building
+// one. It is the same question Start asks in the same order, so a host that
+// wants to say "traces are on" or "traces are off" cannot disagree with the
+// exporter it is describing.
+func Configured(endpoint string) bool {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		return configuredEndpoint() != ""
+	}
+	return validEndpoint(endpoint) == nil
+}
+
+// errNotACollector is the reason a malformed endpoint is refused.
+var errNotACollector = errors.New("not a collector address")
+
+// validEndpoint checks that an endpoint names something the exporter can post
+// to. A bare host:port is accepted, because that is the local collector case; a
+// URL needs a scheme and a host. Anything else is refused, and this is the one
+// place that decides, so the code and the docs cannot disagree.
+func validEndpoint(endpoint string) error {
+	if endpoint == "" {
+		return fmt.Errorf("%w: %q", errNotACollector, endpoint)
+	}
+	// A bare host:port is checked before the URL parse, because that parse reads
+	// "localhost:4318" as the scheme "localhost" with the opaque part "4318" and
+	// reports no error at all. The split only answers the bare form: "http://"
+	// also splits, into the host "http" and no port, and that is a URL a
+	// collector cannot live behind.
+	if !strings.Contains(endpoint, "://") {
+		host, port, err := net.SplitHostPort(endpoint)
+		if err != nil {
+			return fmt.Errorf("%w: %q wants host:port or a URL", errNotACollector, endpoint)
+		}
+		if host == "" || port == "" {
+			return fmt.Errorf("%w: %q names no host or no port", errNotACollector, endpoint)
+		}
+		return nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return fmt.Errorf("%w: %q: %v", errNotACollector, endpoint, err)
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("%w: %q wants host:port or a URL", errNotACollector, endpoint)
+	}
+	switch u.Scheme {
+	case "http", "https":
+		return nil
+	}
+	return fmt.Errorf("%w: %q wants http or https", errNotACollector, endpoint)
+}
+
+// installErrorHandler points the SDK's own error handling at the host's writer.
+//
+// A nil writer is silent rather than a stream of lines nobody placed: the SDK
+// logs every failed export, and a collector that is down would otherwise repeat
+// itself for the life of the process.
+func installErrorHandler(w io.Writer) {
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		if w == nil || err == nil {
+			return
+		}
+		fmt.Fprintf(w, "sin: trace: %v\n", err)
+	}))
 }
 
 // endpointOption turns an endpoint into the exporter's own options.
