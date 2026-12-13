@@ -12,12 +12,23 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"dm/internal/sin"
 	"dm/internal/sinotel"
 	"dm/internal/version"
+)
+
+// The environment doors sinotel's exporter reads when sin names no endpoint of
+// its own. They are named here a second time for one reason only: the frame has
+// to answer "is this run traced" before a turn has run and before any exporter
+// exists. The order is sinotel's.
+var (
+	tracesEndpointEnv = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+	endpointEnv       = "OTEL_EXPORTER_OTLP_ENDPOINT"
 )
 
 // traceFlushTimeout bounds the flush at exit. The turn is over by then, so the
@@ -80,6 +91,24 @@ func (t *tracing) provider() *sinotel.Provider {
 	}
 	t.otel = p
 	return p
+}
+
+// configured reports whether this run has a collector to send to, without
+// building one. It reads the same three doors sinotel.Start reads, and the
+// answer is what the timeline header turns into one hint.
+func (t *tracing) configured() bool {
+	if t == nil {
+		return false
+	}
+	if strings.TrimSpace(t.cfg.OtelEndpoint) != "" {
+		return true
+	}
+	for _, name := range []string{tracesEndpointEnv, endpointEnv} {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // enable puts the process's tracer on a loop's options. A run with no exporter

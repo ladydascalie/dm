@@ -46,6 +46,15 @@ func newCollector(t *testing.T) (*httptest.Server, *collector) {
 	return srv, c
 }
 
+// quietPath empties PATH, so building a loop discovers no external tool and
+// starts no probe process. Discovery shells out, and a probe still running when
+// the test ends writes into the temporary HOME after cleanup has begun, which
+// fails the test on a directory that is not empty.
+func quietPath(t *testing.T) {
+	t.Helper()
+	t.Setenv("PATH", t.TempDir())
+}
+
 // tracedConfig is the config a test loads, with the endpoint it asks for. A key
 // is set because the loader resolves one, and tracing has nothing to do with it.
 func tracedConfig(t *testing.T, endpoint string) sin.Config {
@@ -86,6 +95,48 @@ func TestTracingOffDrawsNothing(t *testing.T) {
 	}
 	if !tr.wasClosed() {
 		t.Fatal("the exit path did not reach the holder")
+	}
+}
+
+// TestTracingConfiguredReadsEveryDoor proves the frame's answer to "is this run
+// traced" comes from the same three doors sinotel.Start reads, in sin's order.
+func TestTracingConfiguredReadsEveryDoor(t *testing.T) {
+	sinHome(t, "model \"test/model\"\n")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+
+	cases := []struct {
+		name     string
+		endpoint string
+		generic  string
+		traces   string
+		want     bool
+	}{
+		{name: "nothing set", want: false},
+		{name: "sin's own door", endpoint: "http://127.0.0.1:4318", want: true},
+		{name: "the generic door", generic: "http://127.0.0.1:4318", want: true},
+		{name: "the traces door", traces: "http://127.0.0.1:4318/v1/traces", want: true},
+		{name: "whitespace is off", endpoint: "   ", generic: " ", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", tc.generic)
+			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", tc.traces)
+			cfg := sin.Config{}
+			cfg.OtelEndpoint = tc.endpoint
+			tr := newTracing(cfg, &bytes.Buffer{})
+			if got := tr.configured(); got != tc.want {
+				t.Fatalf("configured = %v, want %v", got, tc.want)
+			}
+			// Building nothing is the point: the answer costs no exporter.
+			if tr.otel != nil {
+				t.Fatal("configured built a provider")
+			}
+		})
+	}
+	var nilTracing *tracing
+	if nilTracing.configured() {
+		t.Fatal("a nil holder reported a collector")
 	}
 }
 
@@ -185,6 +236,7 @@ func TestOtelEndpointReachesTheConfig(t *testing.T) {
 func TestOneShotDoorEnablesTheTracer(t *testing.T) {
 	sinHome(t, "model \"test/model\"\n")
 	t.Setenv("OPENROUTER_API_KEY", "k")
+	quietPath(t)
 	t.Chdir(t.TempDir())
 	srv, _ := newCollector(t)
 
@@ -245,6 +297,7 @@ func TestHeadlessDoorFlushes(t *testing.T) {
 func TestLiveDoorEnablesTheTracer(t *testing.T) {
 	sinHome(t, "model \"test/model\"\n")
 	t.Setenv("OPENROUTER_API_KEY", "k")
+	quietPath(t)
 	t.Chdir(t.TempDir())
 	srv, _ := newCollector(t)
 
@@ -285,6 +338,7 @@ func TestLiveDoorEnablesTheTracer(t *testing.T) {
 func TestBothDoorsShareOneProvider(t *testing.T) {
 	sinHome(t, "model \"test/model\"\n")
 	t.Setenv("OPENROUTER_API_KEY", "k")
+	quietPath(t)
 	t.Chdir(t.TempDir())
 	srv, _ := newCollector(t)
 

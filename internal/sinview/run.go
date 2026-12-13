@@ -182,6 +182,10 @@ func Run(ctx context.Context, o Options) int {
 	m.modelID = cfg.Model
 	m.window = cfg.Window
 	m.workspace = cfg.Workspace
+	// A run with a collector can point a timetable row at its span tree; the one
+	// without says how to get there. The holder answers for all three endpoint
+	// doors, so the frame knows before the first turn runs.
+	m.traced = o.trace.configured()
 
 	// A session belongs to the workspace it was opened in, so the same name in
 	// two checkouts is two logs.

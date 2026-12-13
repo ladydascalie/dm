@@ -172,6 +172,10 @@ type model struct {
 	workspace string
 	// state is where the session logs live, so /session can list them.
 	state string
+	// traced says this run has a collector configured. The /timeline header
+	// names the way to turn traces on when it is false, and says nothing when it
+	// is true: a run that already traces needs no hint.
+	traced bool
 
 	// prompt is the line being typed; caret is an index into it.
 	prompt []rune
@@ -1688,6 +1692,10 @@ func (m *model) showKeybindings() {
 }
 
 // showTimeline puts the timetable over the transcript until the next key.
+//
+// The header carries one hint beyond the keys: a run with no collector cannot
+// produce the trace ids a row pastes into a backend, so it names the one
+// variable that turns them on. A run that already traces says nothing.
 func (m *model) showTimeline() {
 	if m.log == nil {
 		m.notice, m.noticeErr = "no session open", true
@@ -1695,8 +1703,19 @@ func (m *model) showTimeline() {
 	}
 	var b strings.Builder
 	sin.BuildStats(m.log.Transcript()).Render(&b, m.session)
-	header := "timetable  pgup/pgdown scroll  any key closes"
-	m.openPanel(append([]string{header}, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...))
+	lines := []string{"timetable  pgup/pgdown scroll  any key closes"}
+	lines = append(lines, traceHint(m.traced)...)
+	lines = append(lines, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...)
+	m.openPanel(lines)
+}
+
+// traceHint is what the timeline header adds when this run has no endpoint, and
+// nothing at all when it has one.
+func traceHint(traced bool) []string {
+	if traced {
+		return nil
+	}
+	return []string{"no trace endpoint: set SIN_OTEL_ENDPOINT to a collector to record spans"}
 }
 
 // newSession opens a fresh log under a new id, or the named one if the operator
