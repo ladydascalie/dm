@@ -63,6 +63,17 @@ func runHeadless(ctx context.Context, o Options, id string) int {
 	if o.Rounds > 0 {
 		cfg.Rounds = o.Rounds
 	}
+	// One exporter for the whole run, built on the first turn and flushed when
+	// this door returns. A report door never starts a turn, so it never builds
+	// one and the flush is a no-op. A caller that already made the holder keeps
+	// it: Run builds one for the live path, and a test builds its own.
+	if o.trace == nil {
+		o.trace = newTracing(cfg, o.ErrOut)
+	}
+	// The flush is the door's, whoever built the holder: a caller that already
+	// made one still needs it flushed before this function returns. Closing
+	// twice is harmless, so the live path's own defer cannot double-flush.
+	defer o.trace.close()
 	if cfg.State == "" {
 		fmt.Fprintf(o.ErrOut, "sin: no session directory: %v\n", cfgErr)
 		return 1

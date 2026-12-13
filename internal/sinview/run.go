@@ -38,6 +38,11 @@ type Options struct {
 	Out      io.Writer
 	ErrOut   io.Writer
 	Headless Headless
+	// trace is the process's span exporter. Run builds it once the config is
+	// read, because the endpoint lives there, and hands the same value to every
+	// door that starts a turn: the live view and a one-shot. Nil is a run with
+	// no exporter, which is every door that prints a report.
+	trace *tracing
 }
 
 // streamBuffer is what a turn writes between ticks: the answer and the
@@ -160,6 +165,11 @@ func Run(ctx context.Context, o Options) int {
 	if refuseConfig(o.ErrOut, cfgErr) {
 		return 1
 	}
+	// One exporter per process, built on the first turn and flushed on the way
+	// out. It is built here, once the endpoint is known, and the same value
+	// reaches the live view and a one-shot.
+	o.trace = newTracing(cfg, o.ErrOut)
+	defer o.trace.close()
 	interactive := !o.Once && tui.IsTerminal(o.Out)
 	if cfg.State == "" {
 		fmt.Fprintf(o.ErrOut, "sin: no session directory: %v\n", cfgErr)
@@ -267,12 +277,17 @@ type agentWiring struct {
 // so the one value the command sets about the loop travels here and nowhere
 // else.
 func agentOptions(cfg sin.Config, o Options, prompts *sin.Prompts) sin.Options {
-	return sin.Options{
+	opt := sin.Options{
 		Asker:   newAsker(cfg),
 		DM:      newDoor(cfg),
 		Prompts: prompts,
 		Rounds:  o.Rounds,
 	}
+	// The tracer is the process's, not the session's, so a switch to another log
+	// keeps writing to the same exporter and the same trace id space. An absent
+	// exporter leaves the field nil, which the loop reads as no spans.
+	o.trace.enable(&opt)
+	return opt
 }
 
 // openFor opens one session's log and loop, and resumes it before anything is
