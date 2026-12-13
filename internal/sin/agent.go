@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Agent is the loop: send the log, stream the answer, run the tools, append
@@ -50,6 +52,13 @@ type Agent struct {
 	// it has no id of its own; the counter is what makes two gates in one turn
 	// distinct without pretending either is a tool call.
 	gates int
+	// trace is where the turn's spans go. Nil draws nothing, which is what a
+	// session with no endpoint has, so an untraced turn is the same turn with a
+	// nil field.
+	trace trace.Tracer
+	// turns counts the turns this agent has run, so a span says which one it
+	// is in the session. Only the turn goroutine adds to it.
+	turns int
 }
 
 // Steer queues a line for the turn in flight. The loop appends it as a user
@@ -158,6 +167,10 @@ type Options struct {
 	MCP *MCPConfig
 	// Git is how a resumed session reads the tree. Nil runs the git on PATH.
 	Git Git
+	// Trace draws the span tree of a turn. Nil, or a tracer that returns a
+	// no-op, emits nothing: the loop still runs its call sites and pays a
+	// method call for each.
+	Trace trace.Tracer
 }
 
 // NewAgent wires one session: the log, the tools confined to the workspace, and
@@ -196,6 +209,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		limit:   cfg.TurnLimit,
 		rounds:  rounds,
 		git:     o.Git,
+		trace:   o.Trace,
 	}
 	// One router per session, so every turn shares one endpoint list and one
 	// cache. It answers for whichever model the client names, because a model
@@ -385,7 +399,15 @@ func (a *Agent) Turn(ctx context.Context, input string) error {
 // differ for a skill: the content is the expanded instructions, the typed line
 // is /skill:name, and that is what the input history recalls. Images are local
 // paths the request turns into content parts.
-func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []string) error {
+func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []string) (err error) {
+	// The root span opens before anything below can fail, and the defer is what
+	// ends it: every early return in this function, the eight a.fail calls
+	// included, leaves through that defer with the error it carries. The happy
+	// path is not what closes the tree.
+	turn := a.beginTurn(ctx, typed)
+	defer func() { turn.close(err) }()
+	ctx = turn.ctx
+
 	if input != "" || len(images) > 0 {
 		if err := a.log.appendInput(Message{Role: "user", Content: input, Images: images}, typed); err != nil {
 			return a.fail("turn", err)
@@ -409,6 +431,7 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 	// Every usage record this turn writes counts against the cap, the fold
 	// included: the sum is measured, never estimated.
 	start := len(a.log.Transcript())
+	turn.start = start
 
 	// The allowance is a block, and a Continue extends it by the same block, so
 	// the operator's answer is about how much longer, never a fraction of it.
@@ -435,7 +458,7 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		if spent := turnTokens(a.log.Transcript()[start:]); limit > 0 && spent > limit {
 			bill := turnCost(a.log.Transcript()[start:])
 			after := fmt.Sprintf("%d tokens of %d", spent, limit)
-			end, err := a.askGate(ctx, capQuestion(spent, limit, bill), gateBoundary(after, round, allowance, bill))
+			end, err := a.askGate(ctx, round, capQuestion(spent, limit, bill), gateBoundary(after, round, allowance, bill))
 			if err != nil {
 				// The ask answered but its own record failed to write, so no
 				// gate record carries this failure.
@@ -443,6 +466,7 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 				return a.fail("gate", err)
 			}
 			if end != gateCarry {
+				turn.reason = endGate
 				return a.closeTurn(ctx, round, end, fmt.Sprintf("the %d token cap was passed", limit))
 			}
 			limit *= 2
@@ -453,7 +477,12 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		decls := a.tools.decls()
 		chars := requestChars(msgs, decls, len(a.prompts.System))
 		sink := StreamSink{Text: a.Stream, Think: a.Think}
-		answer, usage, err := a.client.Chat(ctx, msgs, decls, sink)
+		// The span wraps the call itself, so its duration is measured rather
+		// than inferred from the log's timestamps, and it ends as the call
+		// returns, before anything here decides what the failure means.
+		callCtx, callSpan := a.startModelCall(ctx, round+1, chars)
+		answer, usage, err := a.client.Chat(callCtx, msgs, decls, sink)
+		endModelCall(callSpan, usage)
 		if err != nil {
 			// A refusal on size is the operator's decision, not the harness's:
 			// the turn fails naming the two ways forward, and nothing rewrites
@@ -509,7 +538,9 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 		for _, call := range answer.ToolCalls {
 			a.report(Turn{Kind: "tool", Name: call.Function.Name, Text: call.Function.Arguments})
-			result := a.tools.run(withCallID(ctx, call.ID), call.Function.Name, call.Function.Arguments)
+			toolCtx, toolSpan := a.startTool(ctx, round+1, call.Function.Name, call.Function.Arguments)
+			result := a.tools.run(withCallID(toolCtx, call.ID), call.Function.Name, call.Function.Arguments)
+			endTool(toolSpan, result)
 			// The log first: the screen renders from it, so the result must be
 			// there before the step tells the view to redraw.
 			if err := a.log.append(Message{
@@ -529,6 +560,7 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 
 		round++
+		turn.rounds = round
 		// No allowance is no round gate: the turn runs until the model stops
 		// asking for tools or the operator aborts it. esc is what bounds it,
 		// and the turn is still one goroutine, so an unlimited turn is still
@@ -539,13 +571,14 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		// The boundary: the allowance is spent and the model still wants tools.
 		// The turn asks before it gives up, and a Continue buys another block.
 		bill := turnCost(a.log.Transcript()[start:])
-		end, err := a.askGate(ctx, roundQuestion(round, allowance, bill),
+		end, err := a.askGate(ctx, round, roundQuestion(round, allowance, bill),
 			gateBoundary(fmt.Sprintf("%d rounds", round), round, allowance, bill))
 		if err != nil {
 			a.reportHeld()
 			return a.fail("gate", err)
 		}
 		if end != gateCarry {
+			turn.reason = endGate
 			return a.closeTurn(ctx, round, end, "the round allowance was spent")
 		}
 		allowance += allowance
@@ -688,7 +721,15 @@ func money(c float64) string {
 // only place the Asker is asked outside the ask tool, and the only place a gate
 // is marked, so a host can tell the two doors apart. The question never enters
 // the model's messages: the turn asks the operator, not the conversation.
-func (a *Agent) askGate(ctx context.Context, q Question, b Boundary) (gateEnd, error) {
+//
+// round names the round the boundary closed. The span records the decision and
+// nothing else: what the operator was asked, and what they typed back, are the
+// transcript's business.
+func (a *Agent) askGate(ctx context.Context, round int, q Question, b Boundary) (end gateEnd, err error) {
+	gateCtx, gateSpan := a.startGate(ctx, round)
+	defer func() { finishGate(gateSpan, end) }()
+	ctx = gateCtx
+
 	if a.asker == nil {
 		// No asker has no answer to log, but the boundary still happened.
 		if err := a.log.gate(q.Question, "no asker", ""); err != nil {
@@ -712,7 +753,8 @@ func (a *Agent) askGate(ctx context.Context, q Question, b Boundary) (gateEnd, e
 
 	// Anything but an explicit Continue hands off. The safe direction when the
 	// answer is unreadable, late or absent is to stop, not to run unattended.
-	end, note := gateClose, "hand off"
+	end = gateClose
+	note := "hand off"
 	if err != nil {
 		note = "hand off: " + err.Error()
 	} else if gateContinue(answer) {
@@ -737,11 +779,16 @@ const handoffPrompt = "The turn is being handed off. Say what is done, what is l
 
 // handoff makes the last call of a gated turn: no tool declarations, one
 // instruction, and the answer in the log so the operator reads it.
-func (a *Agent) handoff(ctx context.Context) error {
+//
+// round is the round the turn closed on, so its span sits at the same place in
+// the tree the boundary did.
+func (a *Agent) handoff(ctx context.Context, round int) error {
 	msgs := append(a.prompts.Messages(a.log.contextMessages()),
 		Message{Role: "user", Content: handoffPrompt})
 	chars := requestChars(msgs, nil, len(a.prompts.System))
-	answer, usage, err := a.client.Chat(ctx, msgs, nil, StreamSink{Text: a.Stream, Think: a.Think})
+	callCtx, callSpan := a.startModelCall(ctx, round, chars)
+	answer, usage, err := a.client.Chat(callCtx, msgs, nil, StreamSink{Text: a.Stream, Think: a.Think})
+	endModelCall(callSpan, usage)
 	if err != nil {
 		return a.fail("provider", fmt.Errorf("handoff: %w", err))
 	}
@@ -766,7 +813,7 @@ func (a *Agent) handoff(ctx context.Context) error {
 // truncated, because its answer is a handoff and a script must be able to tell
 // that from a finished turn.
 func (a *Agent) closeTurn(ctx context.Context, round int, end gateEnd, why string) error {
-	if err := a.handoff(ctx); err != nil {
+	if err := a.handoff(ctx, round); err != nil {
 		a.report(Turn{Kind: "result", Name: "handoff", Text: err.Error()})
 		// The turn ends here with whatever is still queued, so say so before
 		// the failure: a queued line is never dropped in silence.
@@ -865,10 +912,16 @@ func (a *Agent) Fold(ctx context.Context) error {
 		}
 	}
 
-	summary, usage, err := a.client.Chat(ctx, []Message{
+	foldCtx, foldSpan := a.startFold(ctx, len(old), b.Len())
+	defer endSpan(foldSpan)
+	// The fold's call is the one a host reads as the expensive part, so it gets
+	// a model.call of its own under the fold span.
+	callCtx, callSpan := a.startModelCall(foldCtx, 0, ReqChars{Sys: len(a.prompts.Fold), Msgs: b.Len()})
+	summary, usage, err := a.client.Chat(callCtx, []Message{
 		{Role: "system", Content: a.prompts.Fold},
 		{Role: "user", Content: b.String()},
 	}, nil, StreamSink{})
+	endModelCall(callSpan, usage)
 	if err != nil {
 		return a.fail("fold", fmt.Errorf("fold: %w", err))
 	}

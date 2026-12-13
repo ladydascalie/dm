@@ -43,6 +43,11 @@ type Session struct {
 	// compactAt is how many messages the current summary stands in for.
 	compactAt int
 	summary   string
+	// trace is the trace id of the turn in flight. Every record written while
+	// it is set carries it, so a timetable row points at the span tree behind
+	// the turn. Empty outside a turn, which is why a record written between
+	// turns carries none.
+	trace string
 }
 
 // Record is one line of the log, and the unit the timetable reads.
@@ -63,6 +68,10 @@ type Record struct {
 	// Prompt is what the harness asked the operator at a gate. It is not a
 	// message: the model reads the answer only as the turn it ends.
 	Prompt string `json:"prompt,omitempty"`
+	// Trace is the trace id of the turn that wrote the record, empty for a
+	// record written outside a turn. A log from before traces replays as a log
+	// with none, because the field is omitted when it is empty.
+	Trace string `json:"trace,omitempty"`
 }
 
 // SessionRoot is where one workspace keeps its logs: a directory under the
@@ -451,6 +460,9 @@ func (s *Session) write(r Record) error {
 	s.seq++
 	r.Seq = s.seq
 	r.TS = time.Now().UTC().Format(time.RFC3339Nano)
+	if r.Trace == "" {
+		r.Trace = s.trace
+	}
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
