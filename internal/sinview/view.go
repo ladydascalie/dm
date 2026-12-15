@@ -172,6 +172,18 @@ type model struct {
 	workspace string
 	// state is where the session logs live, so /session can list them.
 	state string
+	// traced says this run has a collector configured. The /timeline header
+	// names the way to turn traces on when it is false, and says nothing when it
+	// is true: a run that already traces needs no hint.
+	traced bool
+	// traceNotice is how the exporter reports itself to the operator. A live view
+	// shows the last complaint in the footer instead of writing it under a
+	// painting frame: os.Stderr and the frame are the same tty, so a line printed
+	// there smears the screen. Nil is a run with no exporter.
+	traceNotice func() string
+	// shownTrace is the exporter line already on the footer, so a complaint is
+	// raised once and not once per frame.
+	shownTrace string
 
 	// prompt is the line being typed; caret is an index into it.
 	prompt []rune
@@ -1225,6 +1237,24 @@ func (m *model) tick() {
 	if m.busy {
 		m.spin++
 	}
+	m.pollTrace()
+}
+
+// pollTrace raises the exporter's last complaint on the footer, once. The line
+// is the only place the SDK's text reaches a live view: written to os.Stderr it
+// would land between two frame writes on the same terminal and smear the screen.
+func (m *model) pollTrace() {
+	if m.traceNotice == nil {
+		return
+	}
+	line := m.traceNotice()
+	if line == "" || line == m.shownTrace {
+		return
+	}
+	m.shownTrace = line
+	if m.notice == "" || m.noticeErr {
+		m.notice, m.noticeErr = line, true
+	}
 }
 
 // clearStream drops the streamed tail and the rows styled for it. Every place
@@ -1688,6 +1718,10 @@ func (m *model) showKeybindings() {
 }
 
 // showTimeline puts the timetable over the transcript until the next key.
+//
+// The header carries one hint beyond the keys: a run with no collector cannot
+// produce the trace ids a row pastes into a backend, so it names the one
+// variable that turns them on. A run that already traces says nothing.
 func (m *model) showTimeline() {
 	if m.log == nil {
 		m.notice, m.noticeErr = "no session open", true
@@ -1695,8 +1729,19 @@ func (m *model) showTimeline() {
 	}
 	var b strings.Builder
 	sin.BuildStats(m.log.Transcript()).Render(&b, m.session)
-	header := "timetable  pgup/pgdown scroll  any key closes"
-	m.openPanel(append([]string{header}, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...))
+	lines := []string{"timetable  pgup/pgdown scroll  any key closes"}
+	lines = append(lines, traceHint(m.traced)...)
+	lines = append(lines, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...)
+	m.openPanel(lines)
+}
+
+// traceHint is what the timeline header adds when this run has no endpoint, and
+// nothing at all when it has one.
+func traceHint(traced bool) []string {
+	if traced {
+		return nil
+	}
+	return []string{"no trace endpoint: set SIN_OTEL_ENDPOINT to a collector to record spans"}
 }
 
 // newSession opens a fresh log under a new id, or the named one if the operator

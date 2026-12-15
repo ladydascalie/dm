@@ -193,12 +193,92 @@ harness no longer has, so sin prints one line saying it is not read and carries
 on (`internal/sin/config.go#LoadConfig`). Nothing in the tree folds on a budget:
 the header warns on the model's own window instead.
 
+`SIN_OTEL_ENDPOINT` is the other exception, and it has no node: a collector is a
+property of the machine more than of the conversation, so it lives in the
+environment alone (`internal/sin/config.go#Config.OtelEndpoint`). An empty value
+is off, and that is the default. A value that looks wrong is still not a config
+error: the exporter reports it and the session runs untraced. [Traces](#traces)
+says what the endpoint turns on.
+
 `route-context` is the routing floor and the newest node
 (`internal/sin/config.go#Config.RouteFloor`). It takes `500k`, `1m`, `250000` or
 `off`, and `ParseRouteFloor` (`internal/sin/config.go#ParseRouteFloor`) is the
 one parser the file, `SIN_ROUTE_CONTEXT` and the session's `/route-floor` share,
 so the three doors cannot drift. The default is 500 thousand tokens. What the
 floor does is in [Harnesses](13-harnesses.md#host-routing).
+
+## Traces
+
+sin can emit one span tree per turn as OTLP/HTTP. It is off until
+`SIN_OTEL_ENDPOINT` names a collector, and when it is off a turn draws no spans
+and the process starts no exporter.
+
+The gate is three doors in a fixed order. `Config.OtelEndpoint` is sin's own.
+When it is empty sin reads the exporter's own environment, taking
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` before `OTEL_EXPORTER_OTLP_ENDPOINT`. With
+none of the three set, `sinotel.Start` (`internal/sinotel/sinotel.go#Start`)
+returns a provider whose tracer is the no-op one, so a turn pays one method call
+per span and never waits on a collector.
+
+Every one of the three is validated before it is used
+(`internal/sinotel/sinotel.go#resolveEndpoint`), so a value that names no
+collector runs the session untraced whichever door carried it. Without that, a
+junk `OTEL_EXPORTER_OTLP_ENDPOINT` would build a live exporter and stamp the log
+with trace ids that resolve in no backend. `sinotel.Configured` asks the same
+resolver, so the frame's answer and the exporter's decision cannot disagree.
+
+sin is narrower than the exporter here: it accepts a full `http` or `https` URL
+such as `http://localhost:4318`, or a bare `host:port` read as plain HTTP, and
+refuses anything else. That is a deliberate narrowing of what the exporter
+itself would read, and it is why the code and this page both say "collector
+address" rather than "whatever the exporter accepts". A URL with no path keeps
+the exporter's `/v1/traces` append; a URL that names a path uses it as given.
+
+The exporter's own complaints, a failed export above all, go through a
+rate-limited handler (`internal/sinotel/sinotel.go#errorReporter`): one line a
+minute, with a count of what it suppressed. Where the line lands depends on the
+door, because the frame and the error stream are the same tty on a live view:
+
+| door | what happens to the line |
+| --- | --- |
+| the live view | it is recorded and raised as a footer notice only (`internal/sinview/view.go#model.pollTrace`); it is not written to the terminal at all |
+| `-p`, a report, a pipe | it is written to the error stream, behind the one lock |
+
+The live view sets that behaviour before the exporter is built
+(`internal/sinview/tracing.go#tracing.setQuiet`).
+
+The SDK's handler runs on the batch processor goroutine, and sin's own doors
+write the same error stream from several goroutines of their own, so that stream
+has one lock for every writer (`internal/sinview/tracing.go#syncWriter`). `Run`
+and `runHeadless` wrap it once at the top, and everything below them, the
+exporter's writer included, goes through that wrapper. A lock only one of two
+writers takes would not be a lock.
+
+The tree is one root per turn, from `TurnTyped`
+(`internal/sin/agent.go#Agent.TurnTyped`), with a child per model call, per tool call
+in a batch, per gate, and one for a fold. The root carries the session, the
+model, the typed line's length, the round count and the end reason;
+`model.call` carries the request sizes and, once the provider reports them, the
+token counts and the cost. Every attribute is a length, a name or a count. No
+message content, reasoning, tool argument, tool result or command line reaches
+one: a trace backend is a second place the pane path's secrets must not land.
+
+The `trace` field of a log record (`internal/sin/session.go#Record.Trace`)
+carries the turn's trace id, so a row of the timetable points at the span tree
+behind it. A record written outside a turn carries none, and a log from before
+traces replays unchanged.
+
+The exporter's holder is one per process, not one per session
+(`internal/sinview/tracing.go#tracing`): the live view's `openFor` and a
+one-shot's `openOneShot` both take the same tracer, so a session switch keeps
+writing to the same exporter. The exit path flushes it, bounded to two seconds,
+on both doors: Esc and `ctrl+c` leave through `Run`, and a finished `-p` leaves
+through `runOneShot`. A collector that is down costs that bounded wait at exit
+and never stalls a turn.
+
+`internal/sinotel` is the only package that imports the OpenTelemetry SDK or an
+exporter. The loop and the host hold a `trace.Tracer` and nothing else, and the
+layer model keeps it that way: `internal/sinotel` sits in the leaf layer.
 
 ## Load order and overrides
 

@@ -44,6 +44,29 @@ func TestArchitecture(t *testing.T) {
 	}
 }
 
+// TestLayerPageNamesTheEdgeCount pins the summary line of the prose page to the
+// graph it describes. The page said 243 edges while the tree had 245, and no
+// test noticed: TestPageTable checks the layer rows and not this sentence.
+func TestLayerPageNamesTheEdgeCount(t *testing.T) {
+	graph, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const page = "../../docs/internals/11-layers.md"
+	b, err := os.ReadFile(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("%d import edges", len(graph.Edges()))
+	if !strings.Contains(string(b), want) {
+		t.Fatalf("%s does not say %q: the page and the model disagree", page, want)
+	}
+	wantPkgs := fmt.Sprintf("%d packages", len(graph.Packages))
+	if !strings.Contains(string(b), wantPkgs) {
+		t.Fatalf("%s does not say %q", page, wantPkgs)
+	}
+}
+
 // TestEveryPackageInOneLayer fails when the tree gains a package that no layer
 // holds, when a layer holds a package twice, and when a layer names a package
 // the module does not have.
