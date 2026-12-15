@@ -358,44 +358,69 @@ func (a *Agent) startFold(ctx context.Context, messages, bytes int) (context.Con
 	)
 }
 
-// holdTrace stamps the session's current trace id for owner, and returns the
-// function that gives it back. A record written from the key path while a turn
-// runs carries the turn's id, because write reads the same field under the same
-// lock.
+// holdTrace pushes a trace id and returns the function that pops it. A record
+// written from the key path while a turn runs carries the turn's id, because
+// write reads the field under the same lock this holds.
 //
-// The owner is what makes two overlapping holders safe: a release only clears
-// the field when the id still there is the one its own holder put there. The
-// second holder to arrive wins, and the first to leave cannot clear an id that
-// is no longer its own, so no id is ever restored from a stale reading.
+// The holders are a stack, and the stack is what makes overlapping holds safe.
+// The id in force is the top entry's, so an inner holder's records carry the
+// inner id and an outer holder's carry the outer one; a release removes the
+// entry its own owner pushed and leaves every other entry alone. An inner hold
+// therefore cannot take the outer id away, and an outer release cannot clear an
+// id an inner hold is still using.
 //
-// An empty id is the untraced case: the call still takes ownership, so a turn
-// running untraced inside a traced one clears the outer id for its duration. It
-// does not restore it: the outer holder is still the owner, and the next record
-// it writes is stamped from its own id again. Clearing is enough because no
-// record is written between the inner release and the outer's next write without
-// passing through this lock.
+// An empty id is the untraced case and still takes a place on the stack: a turn
+// running untraced inside a traced one writes records with no id for its
+// duration, and the outer id is in force again when it pops.
+//
+// The common case is one entry. A stack is here because two holders can overlap
+// even though the TUI does not do it today: /fold is not a Reads command and a
+// turn cannot start during a turn, so nothing in the product nests them yet.
 func (s *Session) holdTrace(id string, owner any) func() {
 	if s == nil {
 		return func() {}
 	}
 	s.mu.Lock()
-	s.trace, s.holder = id, owner
+	s.holders = append(s.holders, traceHold{id: id, owner: owner})
 	s.mu.Unlock()
 	return func() {
 		s.mu.Lock()
-		if s.holder == owner {
-			s.trace, s.holder = "", nil
+		defer s.mu.Unlock()
+		// Remove the entry this owner pushed, from the top down. A release is
+		// not assumed to come back in stack order: an outer hold may pop before
+		// an inner one, and the inner one must still find and drop its own row.
+		for i := len(s.holders) - 1; i >= 0; i-- {
+			if s.holders[i].owner == owner {
+				s.holders = append(s.holders[:i], s.holders[i+1:]...)
+				return
+			}
 		}
-		s.mu.Unlock()
 	}
 }
 
-// TraceID is the trace the session is inside right now, empty outside a turn.
+// traceHold is one entry on the session's trace stack: the id a holder pushed and
+// the holder that pushed it.
+type traceHold struct {
+	id    string
+	owner any
+}
+
+// TraceID is the trace the session is inside right now: the id on top of the
+// stack, empty outside a turn.
 func (s *Session) TraceID() string {
 	if s == nil {
 		return ""
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.trace
+	return s.topTrace()
+}
+
+// topTrace is the id in force. It reads the stack, so a caller must hold the
+// lock.
+func (s *Session) topTrace() string {
+	if len(s.holders) == 0 {
+		return ""
+	}
+	return s.holders[len(s.holders)-1].id
 }

@@ -234,14 +234,25 @@ itself would read, and it is why the code and this page both say "collector
 address" rather than "whatever the exporter accepts". A URL with no path keeps
 the exporter's `/v1/traces` append; a URL that names a path uses it as given.
 
-The exporter's own complaints, a failed export above all, go to the host's error
-stream through a rate-limited handler
-(`internal/sinotel/sinotel.go#errorReporter`): one line a minute, with a count of
-what it suppressed. A live view does not print that line on the terminal at all,
-because the frame and the error stream are the same tty; it raises the text as a
-footer notice instead (`internal/sinview/view.go#model.pollTrace`). The SDK's
-handler runs on the batch processor goroutine, so the host's writer is behind a
-lock (`internal/sinview/tracing.go#reportWriter`).
+The exporter's own complaints, a failed export above all, go through a
+rate-limited handler (`internal/sinotel/sinotel.go#errorReporter`): one line a
+minute, with a count of what it suppressed. Where the line lands depends on the
+door, because the frame and the error stream are the same tty on a live view:
+
+| door | what happens to the line |
+| --- | --- |
+| the live view | it is recorded and raised as a footer notice only (`internal/sinview/view.go#model.pollTrace`); it is not written to the terminal at all |
+| `-p`, a report, a pipe | it is written to the error stream, behind the one lock |
+
+The live view sets that behaviour before the exporter is built
+(`internal/sinview/tracing.go#tracing.setQuiet`).
+
+The SDK's handler runs on the batch processor goroutine, and sin's own doors
+write the same error stream from several goroutines of their own, so that stream
+has one lock for every writer (`internal/sinview/tracing.go#syncWriter`). `Run`
+and `runHeadless` wrap it once at the top, and everything below them, the
+exporter's writer included, goes through that wrapper. A lock only one of two
+writers takes would not be a lock.
 
 The tree is one root per turn, from `TurnTyped`
 (`internal/sin/agent.go#Agent.TurnTyped`), with a child per model call, per tool call

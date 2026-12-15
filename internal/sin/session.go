@@ -43,16 +43,15 @@ type Session struct {
 	// compactAt is how many messages the current summary stands in for.
 	compactAt int
 	summary   string
-	// trace is the trace id the log is inside right now. Every record written
-	// while it is set carries it, so a timetable row points at the span tree
-	// behind the turn. Empty outside a turn, which is why a record written
-	// between turns carries none.
+	// holders is the trace stack. The id in force is the top entry's, and every
+	// record written while one is in force carries it, so a timetable row points
+	// at the span tree behind the turn. Empty outside a turn, which is why a
+	// record written between turns carries none.
 	//
-	// holder is the turn that set it, and it is how one turn's end cannot clear
-	// another turn's id: release only fires for the value its own turn put
-	// there. Both fields are guarded by mu.
-	trace  string
-	holder any
+	// A stack rather than one field, because two holders can overlap: an inner
+	// hold must not take the outer id away, and an outer release must not clear
+	// an id an inner hold is still using. Guarded by mu.
+	holders []traceHold
 }
 
 // Record is one line of the log, and the unit the timetable reads.
@@ -466,7 +465,7 @@ func (s *Session) write(r Record) error {
 	r.Seq = s.seq
 	r.TS = time.Now().UTC().Format(time.RFC3339Nano)
 	if r.Trace == "" {
-		r.Trace = s.trace
+		r.Trace = s.topTrace()
 	}
 	b, err := json.Marshal(r)
 	if err != nil {

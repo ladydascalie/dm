@@ -123,9 +123,10 @@ func Run(ctx context.Context, o Options) int {
 	if o.Out == nil {
 		o.Out = os.Stdout
 	}
-	if o.ErrOut == nil {
-		o.ErrOut = os.Stderr
-	}
+	// One lock over the error stream, taken here before anything can write to it.
+	// The host writes it from several goroutines and the exporter writes it from
+	// its own, so every path below shares this one writer.
+	serializeErr(&o)
 	// A run that names no session continues nothing. The id stays empty here and
 	// is resolved once the session root is known: a door that writes mints a
 	// fresh log, and a door that only reads reports the one this workspace
@@ -171,6 +172,10 @@ func Run(ctx context.Context, o Options) int {
 	o.trace = newTracing(cfg, o.ErrOut)
 	defer o.trace.close()
 	interactive := !o.Once && tui.IsTerminal(o.Out)
+	// A live view paints the frame on the same terminal the error stream names,
+	// so the exporter's text goes to the footer notice and nowhere else. The
+	// other paths, a pipe or a file, still write it through.
+	o.trace.setQuiet(interactive)
 	if cfg.State == "" {
 		fmt.Fprintf(o.ErrOut, "sin: no session directory: %v\n", cfgErr)
 		return 1

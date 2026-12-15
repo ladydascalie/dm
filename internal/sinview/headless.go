@@ -52,6 +52,10 @@ func (h Headless) Active() bool {
 // print what the config and the filesystem already say, and the timetable reads
 // the log without one.
 func runHeadless(ctx context.Context, o Options, id string) int {
+	// The same one lock the live door takes. Run wraps the stream, and this door
+	// is reachable on its own from a test, so it wraps too; serializeErr is
+	// idempotent.
+	serializeErr(&o)
 	cfg, cfgErr := sin.LoadConfig()
 	// A refused file answers no switch, not even the one that only prints: a
 	// report from a half-built config would be a guess dressed as a setting.

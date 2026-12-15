@@ -295,3 +295,102 @@ func (noopSpanForTest) AddLink(trace.Link)                      {}
 func (noopSpanForTest) RecordError(error, ...trace.EventOption) {}
 func (noopSpanForTest) SetName(string)                          {}
 func (noopSpanForTest) SetStatus(codes.Code, string)            {}
+
+// Finding C (round 3): an inner untraced hold used to take the outer id away and
+// never give it back, while the comment claimed the outer turn re-stamped from
+// its own id. The holds are a stack now, and the outer id comes back.
+func TestFindingCInnerHoldRestoresTheOuterID(t *testing.T) {
+	log, err := OpenSession(t.TempDir(), "stack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+
+	const outer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	outerRelease := log.holdTrace(outer, "outer")
+	if got := log.TraceID(); got != outer {
+		t.Fatalf("TraceID = %q, want the outer id", got)
+	}
+
+	// An inner untraced holder, which is the case the review reproduced.
+	innerRelease := log.holdTrace("", "inner")
+	if got := log.TraceID(); got != "" {
+		t.Fatalf("an inner untraced hold left %q in force", got)
+	}
+	// A record written while the inner hold runs carries no id.
+	if err := log.Note("inner", "record"); err != nil {
+		t.Fatal(err)
+	}
+	recs := log.Transcript()
+	if got := recs[len(recs)-1].Trace; got != "" {
+		t.Fatalf("a record inside the inner hold carries %q", got)
+	}
+
+	innerRelease()
+	if got := log.TraceID(); got != outer {
+		t.Fatalf("after the inner release TraceID = %q, want the outer id back", got)
+	}
+	// And the outer turn's next record carries its own id again, which is what
+	// the old comment claimed and the old code did not do.
+	if err := log.Note("outer", "record"); err != nil {
+		t.Fatal(err)
+	}
+	recs = log.Transcript()
+	if got := recs[len(recs)-1].Trace; got != outer {
+		t.Fatalf("the outer turn's next record carries %q, want %q", got, outer)
+	}
+
+	outerRelease()
+	if got := log.TraceID(); got != "" {
+		t.Fatalf("after the outer release TraceID = %q, want empty", got)
+	}
+}
+
+// The stack survives releases that do not come back in push order, which is what
+// an entanglement between a turn and a fold would look like.
+func TestFindingCOutOfOrderReleasesLeaveTheStackCorrect(t *testing.T) {
+	log, err := OpenSession(t.TempDir(), "order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+
+	first := log.holdTrace("11111111111111111111111111111111", "first")
+	second := log.holdTrace("22222222222222222222222222222222", "second")
+
+	// The outer holder releases first, out of stack order.
+	first()
+	if got := log.TraceID(); got != "22222222222222222222222222222222" {
+		t.Fatalf("TraceID = %q, want the inner id still in force", got)
+	}
+	second()
+	if got := log.TraceID(); got != "" {
+		t.Fatalf("TraceID after both releases = %q, want empty", got)
+	}
+	// A second call of a release is harmless.
+	first()
+	if got := log.TraceID(); got != "" {
+		t.Fatalf("a repeated release disturbed the stack: %q", got)
+	}
+}
+
+// The round-2 case still holds: the second holder wins, and the first to leave
+// disturbs nothing.
+func TestFindingCFirstReleaseDoesNotDisturbTheSecond(t *testing.T) {
+	log, err := OpenSession(t.TempDir(), "twice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+
+	first := log.holdTrace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "first")
+	second := log.holdTrace("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "second")
+	first()
+	if got := log.TraceID(); got != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+		t.Fatalf("the first release disturbed the field: %q", got)
+	}
+	second()
+	if got := log.TraceID(); got != "" {
+		t.Fatalf("TraceID after the last release = %q, want empty", got)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -48,30 +49,90 @@ type tracing struct {
 	// lastLine is the most recent line the exporter wrote about itself. A live
 	// view shows it as a footer notice instead of printing under the frame.
 	lastLine string
+	// quiet says a live view is painting the frame on the same terminal, so the
+	// exporter's text must not be written through to it. Guarded by mu.
+	quiet bool
 }
 
-// reportWriter serializes writes to the host's error stream.
+// setQuiet tells the holder whether a live view is painting. It is set once, on
+// the live path, before the provider is built.
+func (t *tracing) setQuiet(q bool) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.quiet = q
+	t.mu.Unlock()
+}
+
+// syncWriter is the one lock over the host's error stream.
 //
-// The SDK calls its error handler from the batch processor goroutine, and the
-// host writes the same stream from its own, so a plain io.Writer is a data race
-// the moment a host passes a buffer. Every write here takes one lock, which is
-// what makes Config.Report safe to hand over.
+// The host writes that stream from several goroutines, and the SDK's batch
+// processor writes it too through reportWriter. Serializing one of those paths
+// alone is not enough: a lock the other path does not take is decoration. Run
+// and runHeadless wrap the stream here once, and every writer below them,
+// Config.Report included, goes through it.
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func newSyncWriter(w io.Writer) *syncWriter { return &syncWriter{w: w} }
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	if s == nil || s.w == nil {
+		return len(p), nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+// serializeErr gives the error stream its one lock. It is idempotent, so a door
+// that runs inside another door does not wrap twice.
+func serializeErr(o *Options) {
+	if o.ErrOut == nil {
+		o.ErrOut = os.Stderr
+	}
+	o.ErrOut = asSyncWriter(o.ErrOut)
+}
+
+// asSyncWriter returns w behind the one lock, reusing the wrapper when w already
+// has one. Wrapping twice would be two locks over one stream, which is the race
+// this type exists to remove.
+func asSyncWriter(w io.Writer) *syncWriter {
+	if s, ok := w.(*syncWriter); ok {
+		return s
+	}
+	return newSyncWriter(w)
+}
+
+// reportWriter turns the exporter's own text into a footer line.
+//
+// The SDK calls its error handler from the batch processor goroutine. When a
+// live view is painting the frame on the same terminal, the line is recorded for
+// the footer and not written through: the frame and the error stream are one
+// tty, so writing there would smear the screen. Everywhere else, a pipe or a
+// log, it writes through to the serialized stream.
 type reportWriter struct {
-	mu  sync.Mutex
 	w   io.Writer
 	rec *tracing
 }
 
 func (r *reportWriter) Write(p []byte) (int, error) {
-	if r == nil || r.w == nil {
+	if r == nil {
 		return len(p), nil
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	toTerminal := true
 	if r.rec != nil {
 		r.rec.mu.Lock()
 		r.rec.lastLine = strings.TrimSpace(string(p))
+		toTerminal = !r.rec.quiet
 		r.rec.mu.Unlock()
+	}
+	if !toTerminal || r.w == nil {
+		// Consumed, so the SDK sees no error and does not retry the report.
+		return len(p), nil
 	}
 	return r.w.Write(p)
 }
@@ -92,7 +153,10 @@ func (t *tracing) notice() string {
 // doors are runs like that.
 func newTracing(cfg sin.Config, errOut io.Writer) *tracing {
 	t := &tracing{cfg: cfg, errOut: errOut}
-	t.reportW = &reportWriter{w: errOut, rec: t}
+	// The holder owns the guarantee, not the door: a caller that hands over a raw
+	// buffer, as every test does, still gets a serialized stream. A door that
+	// already wrapped it hands back the same wrapper, so there is one lock.
+	t.reportW = &reportWriter{w: asSyncWriter(errOut), rec: t}
 	return t
 }
 

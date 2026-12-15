@@ -9,6 +9,7 @@ package sinview
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -436,5 +437,102 @@ func TestExporterComplaintIsRaisedAsANotice(t *testing.T) {
 	m.tick()
 	if m.notice != "" {
 		t.Fatalf("the same complaint was raised again: %q", m.notice)
+	}
+}
+
+// Finding A (round 3): the exporter's text reached the live view's tty as well as
+// the footer. With a live view painting, the writer records the line and does not
+// write it through.
+func TestFindingAQuietWriterDoesNotReachTheTerminal(t *testing.T) {
+	var errOut bytes.Buffer
+	tr := newTracing(sin.Config{}, &errOut)
+	tr.setQuiet(true)
+
+	const line = "sin: trace: traces export: connection refused\n"
+	n, err := tr.reportW.Write([]byte(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != len(line) {
+		t.Fatalf("the writer reported %d of %d bytes, so the SDK would think it failed", n, len(line))
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("the live view's terminal got %q, want nothing", errOut.String())
+	}
+	if got := tr.notice(); !strings.Contains(got, "connection refused") {
+		t.Fatalf("notice = %q, want the line recorded for the footer", got)
+	}
+}
+
+// And a run that is not painting, a pipe or a log, still writes it through: the
+// quiet path is for the frame, not for every door.
+func TestFindingAUnquietWriterWritesThrough(t *testing.T) {
+	var errOut bytes.Buffer
+	tr := newTracing(sin.Config{}, &errOut)
+	tr.setQuiet(false)
+
+	const line = "sin: trace: traces export: connection refused\n"
+	if _, err := tr.reportW.Write([]byte(line)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errOut.String(), "connection refused") {
+		t.Fatalf("a pipe got %q, want the line", errOut.String())
+	}
+	if tr.notice() == "" {
+		t.Fatal("the line was not recorded for the notice either")
+	}
+}
+
+// Finding B (round 3): sinview writes the error stream directly in many places
+// and the exporter writes it from the batch processor goroutine. One lock over
+// both is what makes that safe. This writes through a direct host write and
+// through the exporter path at the same time, which is what the round-2 test
+// could not see.
+func TestFindingBDirectHostWriteAndExporterWriteDoNotRace(t *testing.T) {
+	var buf bytes.Buffer
+	o := Options{ErrOut: &buf}
+	serializeErr(&o)
+	tr := newTracing(sin.Config{}, o.ErrOut)
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				// The host's own path: what reportToolNotes and every other
+				// direct write in sinview does.
+				fmt.Fprintf(o.ErrOut, "sin: tool note\n")
+			}
+		})
+		wg.Go(func() {
+			for range 50 {
+				// The exporter's path.
+				_, _ = tr.reportW.Write([]byte("sin: trace: export failed\n"))
+			}
+		})
+	}
+	wg.Wait()
+	if lines := strings.Count(buf.String(), "\n"); lines != 800 {
+		t.Fatalf("%d lines survived, want 800", lines)
+	}
+}
+
+// serializeErr is idempotent, so a door inside a door does not wrap twice.
+func TestFindingBSerializeErrIsIdempotent(t *testing.T) {
+	var buf bytes.Buffer
+	o := Options{ErrOut: &buf}
+	serializeErr(&o)
+	first := o.ErrOut
+	serializeErr(&o)
+	if o.ErrOut != first {
+		t.Fatal("a second serializeErr replaced the writer")
+	}
+	if _, ok := o.ErrOut.(*syncWriter); !ok {
+		t.Fatalf("ErrOut is %T, want *syncWriter", o.ErrOut)
+	}
+	// A nil stream becomes one over os.Stderr rather than a nil panic.
+	empty := Options{}
+	serializeErr(&empty)
+	if empty.ErrOut == nil {
+		t.Fatal("a nil ErrOut stayed nil")
 	}
 }
