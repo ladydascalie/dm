@@ -38,6 +38,11 @@ type Options struct {
 	Out      io.Writer
 	ErrOut   io.Writer
 	Headless Headless
+	// trace is the process's span exporter. Run builds it once the config is
+	// read, because the endpoint lives there, and hands the same value to every
+	// door that starts a turn: the live view and a one-shot. Nil is a run with
+	// no exporter, which is every door that prints a report.
+	trace *tracing
 }
 
 // streamBuffer is what a turn writes between ticks: the answer and the
@@ -118,9 +123,10 @@ func Run(ctx context.Context, o Options) int {
 	if o.Out == nil {
 		o.Out = os.Stdout
 	}
-	if o.ErrOut == nil {
-		o.ErrOut = os.Stderr
-	}
+	// One lock over the error stream, taken here before anything can write to it.
+	// The host writes it from several goroutines and the exporter writes it from
+	// its own, so every path below shares this one writer.
+	serializeErr(&o)
 	// A run that names no session continues nothing. The id stays empty here and
 	// is resolved once the session root is known: a door that writes mints a
 	// fresh log, and a door that only reads reports the one this workspace
@@ -160,7 +166,16 @@ func Run(ctx context.Context, o Options) int {
 	if refuseConfig(o.ErrOut, cfgErr) {
 		return 1
 	}
+	// One exporter per process, built on the first turn and flushed on the way
+	// out. It is built here, once the endpoint is known, and the same value
+	// reaches the live view and a one-shot.
+	o.trace = newTracing(cfg, o.ErrOut)
+	defer o.trace.close()
 	interactive := !o.Once && tui.IsTerminal(o.Out)
+	// A live view paints the frame on the same terminal the error stream names,
+	// so the exporter's text goes to the footer notice and nowhere else. The
+	// other paths, a pipe or a file, still write it through.
+	o.trace.setQuiet(interactive)
 	if cfg.State == "" {
 		fmt.Fprintf(o.ErrOut, "sin: no session directory: %v\n", cfgErr)
 		return 1
@@ -172,6 +187,13 @@ func Run(ctx context.Context, o Options) int {
 	m.modelID = cfg.Model
 	m.window = cfg.Window
 	m.workspace = cfg.Workspace
+	// A run with a collector can point a timetable row at its span tree; the one
+	// without says how to get there. The holder answers for all three endpoint
+	// doors, so the frame knows before the first turn runs.
+	m.traced = o.trace.configured()
+	// The exporter's own complaints come to the footer. Written to the error
+	// stream they would land on the same tty the frame paints.
+	m.traceNotice = o.trace.notice
 
 	// A session belongs to the workspace it was opened in, so the same name in
 	// two checkouts is two logs.
@@ -267,12 +289,17 @@ type agentWiring struct {
 // so the one value the command sets about the loop travels here and nowhere
 // else.
 func agentOptions(cfg sin.Config, o Options, prompts *sin.Prompts) sin.Options {
-	return sin.Options{
+	opt := sin.Options{
 		Asker:   newAsker(cfg),
 		DM:      newDoor(cfg),
 		Prompts: prompts,
 		Rounds:  o.Rounds,
 	}
+	// The tracer is the process's, not the session's, so a switch to another log
+	// keeps writing to the same exporter and the same trace id space. An absent
+	// exporter leaves the field nil, which the loop reads as no spans.
+	o.trace.enable(&opt)
+	return opt
 }
 
 // openFor opens one session's log and loop, and resumes it before anything is

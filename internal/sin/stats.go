@@ -39,6 +39,10 @@ type turnStats struct {
 	in     int
 	out    int
 	cost   float64
+	// trace is the trace id of the turn, read off the records it wrote. Empty
+	// for a turn that ran with no endpoint, which is what an untraced session
+	// writes: no trace field at all.
+	trace string
 }
 
 // ReqChars is what one request was made of, in characters.
@@ -113,6 +117,10 @@ func BuildStats(recs []Record) *Stats {
 		// call writes one too, and that one belongs to no turn's model event.
 		attach := prevAssistant
 		prevAssistant = false
+		// Every record a traced turn writes carries the turn's trace id, so the
+		// first one names the tree. The turn may be opened by this record, which
+		// is why this reads the value after the switch below sets cur.
+		trace := r.Trace
 
 		switch r.Kind {
 		case "compact":
@@ -239,6 +247,10 @@ func BuildStats(recs []Record) *Stats {
 			cur.events = append(cur.events, ev)
 			cur.end = ts
 			st.locals++
+		}
+
+		if cur != nil && cur.trace == "" && trace != "" {
+			cur.trace = trace
 		}
 	}
 	if !st.first.IsZero() {
@@ -404,8 +416,16 @@ func (s *Stats) Render(w io.Writer, id string) {
 
 	fmt.Fprintln(w, "\ntimetable")
 	for _, t := range s.turns {
-		fmt.Fprintf(w, "\nturn %d · %s · %s · $%.5f\n",
+		// A traced turn names its trace, all 32 hex characters, so a row pastes
+		// into a backend's search. An untraced turn prints no column at all,
+		// which is the same rule the model row follows for a log that names no
+		// model.
+		line := fmt.Sprintf("turn %d · %s · %s · $%.5f",
 			t.n, t.start.Local().Format("15:04:05"), dur(t.end.Sub(t.start)), t.cost)
+		if t.trace != "" {
+			line += " · trace " + t.trace
+		}
+		fmt.Fprintf(w, "\n%s\n", line)
 		if t.prompt != "" {
 			fmt.Fprintf(w, "  \"%s\"\n", clipLine(t.prompt, 96))
 		}

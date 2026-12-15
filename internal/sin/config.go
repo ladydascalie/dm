@@ -61,6 +61,11 @@ type Config struct {
 	// file it lives in is untouched, so pi keeps advertising the skills this
 	// runtime does not pay for on every call.
 	SkillsHide []string
+	// OtelEndpoint is SIN_OTEL_ENDPOINT: the collector sin sends its spans to.
+	// Empty is off, which is the default, and it is never a config error: the
+	// exporter reports a bad endpoint itself, and a broken trace must not stop
+	// a session.
+	OtelEndpoint string
 }
 
 // configName is the settings file inside sin's config dir.
@@ -207,6 +212,12 @@ func LoadConfig() (Config, error) {
 		return refuseLoad(c, err)
 	}
 	c.Runtime = runtime
+
+	// The trace endpoint is sin's own door and is taken as typed. A value that
+	// does not parse is the exporter's to report and the host's to survive, so
+	// this read never refuses a session: an endpoint that looks wrong leaves
+	// tracing off, and the turn runs untraced.
+	c.OtelEndpoint = strings.TrimSpace(os.Getenv("SIN_OTEL_ENDPOINT"))
 
 	wd, err := os.Getwd()
 	if err != nil {

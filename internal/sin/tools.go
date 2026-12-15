@@ -290,6 +290,20 @@ func (r *registry) decls() []ToolDecl {
 	return out
 }
 
+// exists reports whether the registry has a tool by this name at all, declared
+// or not. It is what a trace attribute is allowed to name: a name the registry
+// has never heard of is model invention and must not be written anywhere but the
+// log.
+func (r *registry) exists(name string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.fns[name]
+	return ok
+}
+
 // declared reports whether the model is offered this tool: its exposure is
 // direct, or a search loaded it.
 func (r *registry) declared(name string) bool {

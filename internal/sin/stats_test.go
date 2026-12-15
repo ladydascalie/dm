@@ -95,6 +95,91 @@ func TestStatsRender(t *testing.T) {
 	}
 }
 
+// tracedFixture is statsFixture with a trace id on the records the turn wrote,
+// which is what a session with an endpoint configured writes.
+func tracedFixture(id string) []Record {
+	recs := statsFixture()
+	for i := range recs {
+		recs[i].Trace = id
+	}
+	return recs
+}
+
+// TestStatsPrintsTheTraceID proves a traced turn names its trace on the header
+// line, whole, so a row pastes into a backend's search.
+func TestStatsPrintsTheTraceID(t *testing.T) {
+	const id = "4bf92f3577b34da6a3ce929d0e0e4736"
+	st := BuildStats(tracedFixture(id))
+	if len(st.turns) != 1 {
+		t.Fatalf("turns = %d, want 1", len(st.turns))
+	}
+	if st.turns[0].trace != id {
+		t.Fatalf("turn trace = %q, want %q", st.turns[0].trace, id)
+	}
+
+	var b bytes.Buffer
+	st.Render(&b, "t")
+	out := b.String()
+	if !strings.Contains(out, "turn 1 · ") {
+		t.Fatalf("the header line moved:\n%s", out)
+	}
+	if !strings.Contains(out, "trace "+id) {
+		t.Fatalf("render misses the trace id:\n%s", out)
+	}
+	// All 32 characters, on the header line, not a shortened form.
+	header := ""
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "turn 1 · ") {
+			header = line
+			break
+		}
+	}
+	if header == "" || !strings.Contains(header, id) {
+		t.Fatalf("the trace id is not on the turn's header:\n%s", out)
+	}
+}
+
+// TestStatsOmitsTheTraceColumnWithoutOne proves an untraced turn prints no
+// column, exactly as the models row prints nothing for a log that names no
+// model: an empty label would be a word the log never said.
+func TestStatsOmitsTheTraceColumnWithoutOne(t *testing.T) {
+	var b bytes.Buffer
+	BuildStats(statsFixture()).Render(&b, "t")
+	out := b.String()
+	if strings.Contains(out, "trace ") {
+		t.Fatalf("an untraced turn printed a trace column:\n%s", out)
+	}
+	if !strings.Contains(out, "turn 1 · ") {
+		t.Fatalf("the header line moved:\n%s", out)
+	}
+}
+
+// TestStatsTakesTheTraceFromTheTurnsOwnRecords proves the id comes from the
+// records the turn wrote, so a second turn's id does not leak onto the first.
+func TestStatsTakesTheTraceFromTheTurnsOwnRecords(t *testing.T) {
+	recs := statsFixture()
+	first := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for i := range recs {
+		recs[i].Trace = first
+	}
+	// A second turn, with its own id.
+	at := func(ms int) string {
+		return time.Date(2026, 12, 8, 22, 0, 0, ms*1000*1000, time.UTC).Format(time.RFC3339Nano)
+	}
+	second := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	recs = append(recs,
+		Record{Kind: "msg", TS: at(4000), Trace: second, Msg: &Message{Role: "user", Content: "next"}},
+		Record{Kind: "msg", TS: at(5000), Trace: second, Msg: &Message{Role: "assistant", Content: "ok"}},
+	)
+	st := BuildStats(recs)
+	if len(st.turns) != 2 {
+		t.Fatalf("turns = %d, want 2", len(st.turns))
+	}
+	if st.turns[0].trace != first || st.turns[1].trace != second {
+		t.Fatalf("traces = %q, %q", st.turns[0].trace, st.turns[1].trace)
+	}
+}
+
 // failFixture is one session that hit the provider once and its own fold once.
 func failFixture(bodies ...string) []Record {
 	at := func(ms int) string {
