@@ -7,9 +7,11 @@ package sinotel
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // lockedBuffer is a writer an export goroutine and the test can share.
@@ -130,4 +132,90 @@ func TestConfiguredAgreesWithStart(t *testing.T) {
 			_ = p.Shutdown(context.Background())
 		}
 	}
+}
+
+// Finding 4 (round 2): the environment door was unvalidated. A junk value there
+// built a live provider and stamped the log with ids no backend could resolve.
+func TestJunkEnvironmentEndpointLeavesTheSessionUntraced(t *testing.T) {
+	for _, door := range []string{envTracesEndpoint, envTracesFallBack} {
+		t.Run(door, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(door, "not a url at all")
+
+			if Configured("") {
+				t.Fatalf("%s is junk but Configured says traces are on", door)
+			}
+			p, err := Start(context.Background(), Config{})
+			if err != nil {
+				// A refusal is also acceptable, as long as it is not a live
+				// provider; Start's contract lets a caller run untraced.
+				return
+			}
+			_, span := p.Tracer().Start(context.Background(), "turn")
+			if span.SpanContext().IsValid() {
+				t.Fatalf("%s is junk but the span carries trace %s", door, span.SpanContext().TraceID())
+			}
+			span.End()
+			_ = p.Shutdown(context.Background())
+		})
+	}
+}
+
+// The same door with a real value still works, so the validation did not shut
+// the environment path.
+func TestRealEnvironmentEndpointStillBuilds(t *testing.T) {
+	clearEnv(t)
+	t.Setenv(envTracesFallBack, "http://127.0.0.1:4318")
+	if !Configured("") {
+		t.Fatal("a real environment endpoint reads as off")
+	}
+	p, err := Start(context.Background(), Config{})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	_, span := p.Tracer().Start(context.Background(), "turn")
+	if !span.SpanContext().IsValid() {
+		t.Fatal("a real environment endpoint drew no span")
+	}
+	span.End()
+	_ = p.Shutdown(context.Background())
+}
+
+// Finding 4 (round 2): the handler wrote a line per failed export, which a dead
+// collector drives once a batch. It now writes at most once a window and counts
+// the rest.
+func TestErrorReporterIsRateLimited(t *testing.T) {
+	var buf strings.Builder
+	r := newErrorReporter(&buf)
+	err := errors.New("traces export: connection refused")
+
+	r.report(err)
+	if got := strings.Count(buf.String(), "sin: trace:"); got != 1 {
+		t.Fatalf("the first report wrote %d lines, want 1: %q", got, buf.String())
+	}
+	// Twenty more failures inside the window write nothing.
+	for range 20 {
+		r.report(err)
+	}
+	if got := strings.Count(buf.String(), "sin: trace:"); got != 1 {
+		t.Fatalf("the window let %d lines through, want 1: %q", got, buf.String())
+	}
+	// A report after the window writes once and names what it suppressed.
+	r.last = time.Now().Add(-2 * reportWindow)
+	r.report(err)
+	out := buf.String()
+	if got := strings.Count(out, "sin: trace:"); got != 2 {
+		t.Fatalf("%d lines after the window, want 2: %q", got, out)
+	}
+	if !strings.Contains(out, "20 more suppressed") {
+		t.Fatalf("the second line does not count the suppressed lines: %q", out)
+	}
+}
+
+// A nil writer stays silent rather than panicking or stacking up.
+func TestNilReportWriterIsSilent(t *testing.T) {
+	r := newErrorReporter(nil)
+	r.report(errors.New("boom"))
+	var nilReporter *errorReporter
+	nilReporter.report(errors.New("boom"))
 }

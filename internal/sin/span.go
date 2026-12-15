@@ -369,8 +369,11 @@ func (a *Agent) startFold(ctx context.Context, messages, bytes int) (context.Con
 // is no longer its own, so no id is ever restored from a stale reading.
 //
 // An empty id is the untraced case: the call still takes ownership, so a turn
-// running untraced inside a traced one clears the outer id for its duration and
-// gives it back after, rather than inheriting a tree it does not belong to.
+// running untraced inside a traced one clears the outer id for its duration. It
+// does not restore it: the outer holder is still the owner, and the next record
+// it writes is stamped from its own id again. Clearing is enough because no
+// record is written between the inner release and the outer's next write without
+// passing through this lock.
 func (s *Session) holdTrace(id string, owner any) func() {
 	if s == nil {
 		return func() {}

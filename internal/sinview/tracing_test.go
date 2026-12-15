@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -382,5 +383,58 @@ func TestBothDoorsShareOneProvider(t *testing.T) {
 	}
 	if tr.otel == nil {
 		t.Fatal("no provider was built for two traced sessions")
+	}
+}
+
+// Finding 3 (round 2): the SDK calls its error handler from the batch processor
+// goroutine while the host writes the same stream from its own. reportWriter is
+// what makes Config.Report safe to hand over; this is the -race cover.
+func TestReportWriterSerializesConcurrentWrites(t *testing.T) {
+	var buf bytes.Buffer
+	tr := newTracing(sin.Config{}, &buf)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				_, _ = tr.reportW.Write([]byte("sdk\n"))
+			}
+		})
+		wg.Go(func() {
+			for range 50 {
+				_, _ = tr.reportW.Write([]byte("host\n"))
+			}
+		})
+	}
+	wg.Wait()
+	if lines := strings.Count(buf.String(), "\n"); lines != 800 {
+		t.Fatalf("%d lines survived, want 800", lines)
+	}
+	// The last line is what the footer raises.
+	if tr.notice() == "" {
+		t.Fatal("the writer recorded no notice")
+	}
+}
+
+// Finding 2 (round 2): the exporter's text reaches the operator as a footer
+// notice, once, and not as a write under a painting frame.
+func TestExporterComplaintIsRaisedAsANotice(t *testing.T) {
+	var errOut bytes.Buffer
+	tr := newTracing(sin.Config{}, &errOut)
+	m := modelFor(t, fakeLog(t, "tn", userRecord("hi")), 100, 30)
+	m.traceNotice = tr.notice
+
+	// The exporter writes once through the serialized writer.
+	if _, err := tr.reportW.Write([]byte("sin: trace: connection refused\n")); err != nil {
+		t.Fatal(err)
+	}
+	m.tick()
+	if !m.noticeErr || !strings.Contains(m.notice, "connection refused") {
+		t.Fatalf("notice = %q (err %v), want the exporter's line", m.notice, m.noticeErr)
+	}
+	// The next tick does not raise it twice.
+	m.notice = ""
+	m.tick()
+	if m.notice != "" {
+		t.Fatalf("the same complaint was raised again: %q", m.notice)
 	}
 }

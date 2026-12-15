@@ -176,6 +176,14 @@ type model struct {
 	// names the way to turn traces on when it is false, and says nothing when it
 	// is true: a run that already traces needs no hint.
 	traced bool
+	// traceNotice is how the exporter reports itself to the operator. A live view
+	// shows the last complaint in the footer instead of writing it under a
+	// painting frame: os.Stderr and the frame are the same tty, so a line printed
+	// there smears the screen. Nil is a run with no exporter.
+	traceNotice func() string
+	// shownTrace is the exporter line already on the footer, so a complaint is
+	// raised once and not once per frame.
+	shownTrace string
 
 	// prompt is the line being typed; caret is an index into it.
 	prompt []rune
@@ -1228,6 +1236,24 @@ func (m *model) tick() {
 	}
 	if m.busy {
 		m.spin++
+	}
+	m.pollTrace()
+}
+
+// pollTrace raises the exporter's last complaint on the footer, once. The line
+// is the only place the SDK's text reaches a live view: written to os.Stderr it
+// would land between two frame writes on the same terminal and smear the screen.
+func (m *model) pollTrace() {
+	if m.traceNotice == nil {
+		return
+	}
+	line := m.traceNotice()
+	if line == "" || line == m.shownTrace {
+		return
+	}
+	m.shownTrace = line
+	if m.notice == "" || m.noticeErr {
+		m.notice, m.noticeErr = line, true
 	}
 }
 

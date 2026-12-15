@@ -931,7 +931,6 @@ func (a *Agent) Fold(ctx context.Context) error {
 	// returns, whether it succeeded or failed.
 	release := a.log.holdTrace(spanTraceID(foldSpan), foldSpan)
 	defer release()
-	ctx = foldCtx
 	// The fold's call is the one a host reads as the expensive part, so it gets
 	// a model.call of its own under the fold span.
 	callCtx, callSpan := a.startModelCall(foldCtx, 0, ReqChars{Sys: len(a.prompts.Fold), Msgs: b.Len()})

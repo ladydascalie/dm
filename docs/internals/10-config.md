@@ -213,17 +213,35 @@ sin can emit one span tree per turn as OTLP/HTTP. It is off until
 `SIN_OTEL_ENDPOINT` names a collector, and when it is off a turn draws no spans
 and the process starts no exporter.
 
-The gate is two reads in a fixed order. `Config.OtelEndpoint` is sin's own door.
-When it is empty the exporter reads its own environment, taking
+The gate is three doors in a fixed order. `Config.OtelEndpoint` is sin's own.
+When it is empty sin reads the exporter's own environment, taking
 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` before `OTEL_EXPORTER_OTLP_ENDPOINT`. With
 none of the three set, `sinotel.Start` (`internal/sinotel/sinotel.go#Start`)
 returns a provider whose tracer is the no-op one, so a turn pays one method call
 per span and never waits on a collector.
 
-The endpoint takes the shapes the exporter reads: a full URL such as
-`http://localhost:4318`, or a bare `host:port` read as plain HTTP. A URL with no
-path keeps the exporter's `/v1/traces` append; a URL that names a path uses it
-as given.
+Every one of the three is validated before it is used
+(`internal/sinotel/sinotel.go#resolveEndpoint`), so a value that names no
+collector runs the session untraced whichever door carried it. Without that, a
+junk `OTEL_EXPORTER_OTLP_ENDPOINT` would build a live exporter and stamp the log
+with trace ids that resolve in no backend. `sinotel.Configured` asks the same
+resolver, so the frame's answer and the exporter's decision cannot disagree.
+
+sin is narrower than the exporter here: it accepts a full `http` or `https` URL
+such as `http://localhost:4318`, or a bare `host:port` read as plain HTTP, and
+refuses anything else. That is a deliberate narrowing of what the exporter
+itself would read, and it is why the code and this page both say "collector
+address" rather than "whatever the exporter accepts". A URL with no path keeps
+the exporter's `/v1/traces` append; a URL that names a path uses it as given.
+
+The exporter's own complaints, a failed export above all, go to the host's error
+stream through a rate-limited handler
+(`internal/sinotel/sinotel.go#errorReporter`): one line a minute, with a count of
+what it suppressed. A live view does not print that line on the terminal at all,
+because the frame and the error stream are the same tty; it raises the text as a
+footer notice instead (`internal/sinview/view.go#model.pollTrace`). The SDK's
+handler runs on the batch processor goroutine, so the host's writer is behind a
+lock (`internal/sinview/tracing.go#reportWriter`).
 
 The tree is one root per turn, from `TurnTyped`
 (`internal/sin/agent.go#Agent.TurnTyped`), with a child per model call, per tool call

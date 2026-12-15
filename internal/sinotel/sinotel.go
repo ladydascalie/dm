@@ -86,10 +86,15 @@ type Config struct {
 	// dropped batch. Nil discards it.
 	//
 	// The SDK's own default writes to os.Stderr through the standard logger,
-	// which lands between two frame writes on a live terminal and smears the
-	// screen. Every line that reaches here is the host's to place, and the host
-	// writes it once so a collector that restarted cannot repaint the frame four
-	// times in one turn.
+	// which lands between two frame writes on a live terminal. This field moves
+	// the text to a writer the host chose, and the handler rate-limits it to one
+	// line per reportWindow with a count of what it suppressed, so a collector
+	// that is down cannot repaint the frame on every export.
+	//
+	// The writer is called from the SDK's batch processor goroutine as well as
+	// from any goroutine the host writes it on, so it must be safe for concurrent
+	// use. *os.File is. A bytes.Buffer is not, and a host that passes one owns
+	// the lock: sinview wraps its ErrOut in reportWriter for exactly this.
 	Report io.Writer
 	// Version is dm's build stamp, dm/internal/version.String(). It becomes the
 	// service.version resource attribute, so a trace says which build produced
@@ -117,25 +122,23 @@ type Provider struct {
 // when the exporter cannot be built; a collector that is down is not an error,
 // because the first span is not exported yet.
 func Start(ctx context.Context, cfg Config) (*Provider, error) {
-	endpoint := strings.TrimSpace(cfg.Endpoint)
-	if endpoint == "" && configuredEndpoint() == "" {
-		return off(), nil
+	// One resolver decides which collector this process talks to, and judges it.
+	// It reads sin's own door first and the exporter's two environment doors
+	// after, so a junk value is refused whichever of the three carried it: a log
+	// is never stamped with ids that name nothing in any backend.
+	endpoint, fromEnv, err := resolveEndpoint(cfg.Endpoint)
+	if err != nil {
+		return nil, err
 	}
-	// A value that names no collector is refused here rather than passed to the
-	// exporter, which would accept it and post to a host that does not exist.
-	// The caller reports the refusal once and runs untraced, which is what the
-	// docs promise: a log is never stamped with ids that name nothing in any
-	// backend.
-	if endpoint != "" {
-		if err := validEndpoint(endpoint); err != nil {
-			return nil, err
-		}
+	if endpoint == "" {
+		return off(), nil
 	}
 
 	// The SDK's default handler logs to os.Stderr, where a live view is painting.
-	// The host's writer takes its place before the exporter exists, so no line
-	// ever escapes to the terminal unasked.
-	installErrorHandler(cfg.Report)
+	// The host's writer takes its place before the exporter exists, and the
+	// handler bounds what it writes, so no line escapes to the terminal at a rate
+	// the collector can drive.
+	installErrorHandler(newErrorReporter(cfg.Report))
 
 	opts := []otlptracehttp.Option{
 		otlptracehttp.WithTimeout(requestTimeout),
@@ -149,7 +152,7 @@ func Start(ctx context.Context, cfg Config) (*Provider, error) {
 	// With no endpoint of our own, the exporter reads its environment and keeps
 	// its URL handling: a general endpoint gains /v1/traces, which a URL given
 	// here would suppress.
-	if endpoint != "" {
+	if !fromEnv {
 		opts = append(opts, endpointOption(endpoint)...)
 	}
 
@@ -206,24 +209,46 @@ func off() *Provider {
 	return &Provider{tracer: noop.NewTracerProvider().Tracer(TracerName)}
 }
 
-// configuredEndpoint reads the exporter's endpoint from the environment, traces first.
-func configuredEndpoint() string {
-	if v := strings.TrimSpace(os.Getenv(envTracesEndpoint)); v != "" {
-		return v
+// resolveEndpoint decides which collector this process talks to, and refuses a
+// value that names none.
+//
+// It answers three things: the endpoint in force (empty when there is none),
+// whether that endpoint came from the exporter's own environment rather than
+// from cfg, and the refusal when the value in force is not a collector address.
+// Having one resolver is the point: Start and Configured both ask it, so what
+// the frame says and what the exporter builds cannot drift apart.
+//
+// The order is sin's own door first, then OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
+// then OTEL_EXPORTER_OTLP_ENDPOINT. Every one of the three is validated, which
+// is what makes a junk environment variable run untraced instead of stamping
+// the log with ids nothing can resolve.
+func resolveEndpoint(cfgEndpoint string) (endpoint string, fromEnv bool, err error) {
+	if v := strings.TrimSpace(cfgEndpoint); v != "" {
+		if err := validEndpoint(v); err != nil {
+			return "", false, err
+		}
+		return v, false, nil
 	}
-	return strings.TrimSpace(os.Getenv(envTracesFallBack))
+	for _, name := range []string{envTracesEndpoint, envTracesFallBack} {
+		v := strings.TrimSpace(os.Getenv(name))
+		if v == "" {
+			continue
+		}
+		if err := validEndpoint(v); err != nil {
+			return "", false, fmt.Errorf("%s: %w", name, err)
+		}
+		return v, true, nil
+	}
+	return "", false, nil
 }
 
 // Configured reports whether Start would build an exporter, without building
-// one. It is the same question Start asks in the same order, so a host that
-// wants to say "traces are on" or "traces are off" cannot disagree with the
-// exporter it is describing.
+// one. It asks the same resolver, so a host that wants to say "traces are on" or
+// "traces are off" cannot disagree with the exporter it is describing, and a
+// junk environment endpoint reads as off here exactly as it does in Start.
 func Configured(endpoint string) bool {
-	endpoint = strings.TrimSpace(endpoint)
-	if endpoint == "" {
-		return configuredEndpoint() != ""
-	}
-	return validEndpoint(endpoint) == nil
+	got, _, err := resolveEndpoint(endpoint)
+	return err == nil && got != ""
 }
 
 // errNotACollector is the reason a malformed endpoint is refused.
@@ -266,18 +291,54 @@ func validEndpoint(endpoint string) error {
 	return fmt.Errorf("%w: %q wants http or https", errNotACollector, endpoint)
 }
 
-// installErrorHandler points the SDK's own error handling at the host's writer.
-//
-// A nil writer is silent rather than a stream of lines nobody placed: the SDK
-// logs every failed export, and a collector that is down would otherwise repeat
-// itself for the life of the process.
-func installErrorHandler(w io.Writer) {
-	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
-		if w == nil || err == nil {
-			return
-		}
-		fmt.Fprintf(w, "sin: trace: %v\n", err)
-	}))
+// reportWindow is how often the SDK's error handler may write. A dead collector
+// fails one export every batch timeout, and the text is the same line each time,
+// so a window is what turns four repaints of the frame into one.
+const reportWindow = time.Minute
+
+// errorReporter is the SDK's error handler. It rate-limits the text and counts
+// what it suppressed, and it serializes the write, because the SDK calls it from
+// the batch processor goroutine while the host may be writing the same writer.
+type errorReporter struct {
+	// mu guards the two fields below and holds the writer for the write itself.
+	mu   sync.Mutex
+	w    io.Writer
+	last time.Time
+	held int
+}
+
+// newErrorReporter returns the handler for w. A nil writer is silent rather than
+// a stream of lines nobody placed.
+func newErrorReporter(w io.Writer) *errorReporter {
+	return &errorReporter{w: w}
+}
+
+// report writes one line, at most once per reportWindow. The lines it drops are
+// counted, and the count rides on the next line that is written, so a long
+// outage says how long it was without repeating itself on the frame.
+func (r *errorReporter) report(err error) {
+	if r == nil || err == nil || r.w == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if !r.last.IsZero() && now.Sub(r.last) < reportWindow {
+		r.held++
+		return
+	}
+	line := fmt.Sprintf("sin: trace: %v", err)
+	if r.held > 0 {
+		line = fmt.Sprintf("%s (%d more suppressed)", line, r.held)
+	}
+	r.last, r.held = now, 0
+	fmt.Fprintln(r.w, line)
+}
+
+// installErrorHandler points the SDK's own error handling at the reporter, so
+// the SDK's text never reaches os.Stderr unasked.
+func installErrorHandler(r *errorReporter) {
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(r.report))
 }
 
 // endpointOption turns an endpoint into the exporter's own options.

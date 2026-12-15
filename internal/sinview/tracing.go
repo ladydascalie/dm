@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,13 +42,58 @@ type tracing struct {
 	// closed records that the exit path flushed. A test asserts it, because a
 	// flusher that is never called is the failure this seam exists to avoid.
 	closed bool
+	// reportW is the writer the SDK's own text goes to: errOut behind a lock, so
+	// the batch processor goroutine and the host's goroutines cannot corrupt it.
+	reportW io.Writer
+	// lastLine is the most recent line the exporter wrote about itself. A live
+	// view shows it as a footer notice instead of printing under the frame.
+	lastLine string
+}
+
+// reportWriter serializes writes to the host's error stream.
+//
+// The SDK calls its error handler from the batch processor goroutine, and the
+// host writes the same stream from its own, so a plain io.Writer is a data race
+// the moment a host passes a buffer. Every write here takes one lock, which is
+// what makes Config.Report safe to hand over.
+type reportWriter struct {
+	mu  sync.Mutex
+	w   io.Writer
+	rec *tracing
+}
+
+func (r *reportWriter) Write(p []byte) (int, error) {
+	if r == nil || r.w == nil {
+		return len(p), nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.rec != nil {
+		r.rec.mu.Lock()
+		r.rec.lastLine = strings.TrimSpace(string(p))
+		r.rec.mu.Unlock()
+	}
+	return r.w.Write(p)
+}
+
+// notice is the exporter's last complaint, for a live view to show in the footer
+// rather than printing it under a painting frame.
+func (t *tracing) notice() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lastLine
 }
 
 // newTracing returns the exporter holder for one process. It builds nothing:
 // a run that never starts a turn never pays for an exporter, and the report
 // doors are runs like that.
 func newTracing(cfg sin.Config, errOut io.Writer) *tracing {
-	return &tracing{cfg: cfg, errOut: errOut}
+	t := &tracing{cfg: cfg, errOut: errOut}
+	t.reportW = &reportWriter{w: errOut, rec: t}
+	return t
 }
 
 // provider builds the exporter on first use and returns the same one after.
@@ -71,9 +117,9 @@ func (t *tracing) provider() *sinotel.Provider {
 	p, err := sinotel.Start(ctx, sinotel.Config{
 		Endpoint: t.cfg.OtelEndpoint,
 		Version:  version.String(),
-		// The SDK's own complaints come here, not to os.Stderr, because the
-		// live view is painting that terminal.
-		Report: t.errOut,
+		// The SDK's own complaints come here, not to os.Stderr, because the live
+		// view is painting that terminal. reportW serializes them.
+		Report: t.reportW,
 	})
 	if err != nil {
 		// Once, because the exporter is built once: this line is the operator's

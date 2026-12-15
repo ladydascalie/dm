@@ -186,6 +186,9 @@ func Run(ctx context.Context, o Options) int {
 	// without says how to get there. The holder answers for all three endpoint
 	// doors, so the frame knows before the first turn runs.
 	m.traced = o.trace.configured()
+	// The exporter's own complaints come to the footer. Written to the error
+	// stream they would land on the same tty the frame paints.
+	m.traceNotice = o.trace.notice
 
 	// A session belongs to the workspace it was opened in, so the same name in
 	// two checkouts is two logs.
