@@ -77,8 +77,8 @@ func TestDiscoverSkillsFollowsLinksAndTheProject(t *testing.T) {
 	for _, s := range skills {
 		byName[s.Name] = s
 	}
-	// alpha, beta, gamma, hidden, then the two embedded kit skills.
-	if len(skills) != 6 {
+	// alpha, beta, gamma, hidden, then the three embedded kit skills.
+	if len(skills) != 7 {
 		t.Fatalf("skills = %d, want alpha, beta, gamma, hidden and the kit: %+v", len(skills), skills)
 	}
 	if byName["alpha"].Description != "project alpha" {
@@ -212,7 +212,7 @@ func TestDiscoverContextOutsideARepo(t *testing.T) {
 	}
 }
 
-// TestEmbeddedSkillsAreDiscoveredLast proves the kit's two skills are found
+// TestEmbeddedSkillsAreDiscoveredLast proves the kit's three skills are found
 // with no directory to hold them, are advertised, and load with their text and
 // the kit path. A project skill of the same name still wins.
 func TestEmbeddedSkillsAreDiscoveredLast(t *testing.T) {
@@ -220,20 +220,20 @@ func TestEmbeddedSkillsAreDiscoveredLast(t *testing.T) {
 	dirs := skillDirs(root, home)
 
 	skills := discoverSkills(dirs)
-	if len(skills) != 2 {
-		t.Fatalf("skills = %d, want dm-fleet and dungeon: %+v", len(skills), skills)
+	if len(skills) != 3 {
+		t.Fatalf("skills = %d, want dm-fleet, dungeon and sin-docs: %+v", len(skills), skills)
 	}
 	byName := map[string]Skill{}
 	for _, s := range skills {
 		byName[s.Name] = s
 	}
-	for _, name := range []string{"dm-fleet", "dungeon"} {
+	for _, name := range []string{"dm-fleet", "dungeon", "sin-docs"} {
 		if s, ok := byName[name]; !ok || !s.Embedded {
 			t.Fatalf("%s is not discovered from the kit: %+v", name, byName)
 		}
 	}
 	prompt := skillsPrompt(skills)
-	for _, name := range []string{"`dm-fleet`", "`dungeon`"} {
+	for _, name := range []string{"`dm-fleet`", "`dungeon`", "`sin-docs`"} {
 		if !strings.Contains(prompt, name) {
 			t.Fatalf("an embedded skill is not advertised: %q", prompt)
 		}

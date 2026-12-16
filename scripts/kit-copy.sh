@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# kit-copy.sh mirrors the four kit artefacts into internal/provision/kit.
+# kit-copy.sh mirrors the five kit artefacts into internal/provision/kit.
 #
 #   scripts/kit-copy.sh     rewrite the embedded copy from skills/
 #
@@ -23,6 +23,7 @@ artefacts=(
 	dm-agent/dm-agent.ts
 	dungeon
 	dm-fleet
+	sin-docs
 )
 
 for artefact in "${artefacts[@]}"; do
