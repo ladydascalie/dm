@@ -106,8 +106,8 @@ func TestSinHeadlessFlags(t *testing.T) {
 		{
 			name: "prompt prints the parts and both prompts",
 			args: []string{"sin", "--prompt"},
-			// demo plus the two built-in kit skills; quiet is hidden.
-			want: []string{"preamble  ", "context   ", "Test house rule.", "skills    3 advertised", "total     ", "--- fold  prompts/fold.md"},
+			// demo plus the three built-in kit skills; quiet is hidden.
+			want: []string{"preamble  ", "context   ", "Test house rule.", "skills    4 advertised", "total     ", "--- fold  prompts/fold.md"},
 		},
 		{
 			// No -s: the report names the log this workspace wrote last, which
@@ -147,8 +147,10 @@ func TestSinHeadlessFlags(t *testing.T) {
 				// checkout path rather than a directory discovery walked.
 				"advertised  dm-fleet",
 				"advertised  dungeon",
+				"advertised  sin-docs",
 				filepath.Join("internal", "provision", "kit", "dm-fleet", "SKILL.md"),
 				filepath.Join("internal", "provision", "kit", "dungeon", "SKILL.md"),
+				filepath.Join("internal", "provision", "kit", "sin-docs", "SKILL.md"),
 			},
 		},
 		{
