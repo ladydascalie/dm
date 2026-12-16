@@ -246,7 +246,7 @@ func manKeys(b *strings.Builder) {
 // manFiles is the FILES section.
 func manFiles(b *strings.Builder) {
 	b.WriteString(".SH FILES\n")
-	b.WriteString("Paths use $DM_STATE and $XDG_CONFIG_HOME as ENVIRONMENT describes.\n")
+	b.WriteString("Paths use $DM_STATE, $XDG_CONFIG_HOME, $XDG_STATE_HOME and $XDG_CACHE_HOME as ENVIRONMENT describes. A sin path is a sin-named file in dm's config directory, or a directory under $XDG_STATE_HOME/sin.\n")
 	for _, f := range docsFiles() {
 		b.WriteString(".TP\n")
 		b.WriteString(roffBold(f.Path))

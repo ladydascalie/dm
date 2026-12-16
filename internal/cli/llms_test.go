@@ -63,13 +63,16 @@ func TestLLMSCommandWritesFile(t *testing.T) {
 // actions joined the page, to 510 when the copy section did, to 512 when the
 // restart word took a command row and a keymap row, to 520 when the form verbs
 // and their actions joined, to 540 when the form payload did, to 560 when
-// the watch verb took a command row, and to 580 when the four dev verbs joined:
-// a caller cannot write a document from the verb rows alone. Each section
-// carries its own lines, so the page still reads in one pass.
+// the watch verb took a command row, to 580 when the four dev verbs joined, and
+// to 620 when sin's ten variables and nine files took a row each: a caller
+// cannot write a document from the verb rows alone. Each section carries its
+// own lines, so the page still reads in one pass. The sin rows stay one per
+// item, because the man page and the html page print them the same way and the
+// three surfaces must not disagree.
 func TestLLMSTextStaysOnePass(t *testing.T) {
 	t.Parallel()
-	if n := strings.Count(clidoc.LLMsText(), "\n"); n >= 580 {
-		t.Fatalf("llms.txt is %d lines, want under 580", n)
+	if n := strings.Count(clidoc.LLMsText(), "\n"); n >= 620 {
+		t.Fatalf("llms.txt is %d lines, want under 620", n)
 	}
 }
 

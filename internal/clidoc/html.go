@@ -553,7 +553,7 @@ func htmlFiles(ids *idGen) string {
 	var b strings.Builder
 	b.WriteString(`<section class="sec" id="sec-files">`)
 	b.WriteString(`<h2 id="files">Files</h2>`)
-	b.WriteString(`<p>Paths use <code>$DM_STATE</code> and <code>$XDG_CONFIG_HOME</code> as the Environment section describes.</p>`)
+	b.WriteString(`<p>Paths use <code>$DM_STATE</code>, <code>$XDG_CONFIG_HOME</code>, <code>$XDG_STATE_HOME</code> and <code>$XDG_CACHE_HOME</code> as the Environment section describes. A sin path is a sin-named file in dm's config directory, or a directory under <code>$XDG_STATE_HOME/sin</code>.</p>`)
 	b.WriteString("<table><thead><tr><th>Path</th><th>What it holds</th><th>dm writes it</th></tr></thead><tbody>")
 	for _, f := range docsFiles() {
 		write := "no"

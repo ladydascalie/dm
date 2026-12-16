@@ -177,6 +177,8 @@ var EnvVars = []EnvVar{
 	{Name: "XDG_STATE_HOME", Desc: "State directory base; dm uses $XDG_STATE_HOME/dm."},
 	// internal/keymap/config_load.go
 	{Name: "XDG_CONFIG_HOME", Desc: "Config directory base; dm reads $XDG_CONFIG_HOME/dm/config.kdl."},
+	// internal/sin/model.go
+	{Name: "XDG_CACHE_HOME", Desc: "Cache directory base; sin caches the OpenRouter model catalog at $XDG_CACHE_HOME/sin/models.json."},
 	// internal/keymap/config_load.go
 	{Name: "HOME", Desc: "Home directory base; dm reads $HOME/.config/dm and $HOME/.local/state/dm when the XDG variables are unset."},
 	// internal/cli/cli.go and internal/client/client_model.go
@@ -197,6 +199,26 @@ var EnvVars = []EnvVar{
 	{Name: "TMUX", Desc: "Set inside tmux; dm uses it to pick its terminal behaviour."},
 	// internal/esctest/esctest.go
 	{Name: "ESCTEST_DIR", Desc: "Test only: the esctest2 directory the conformance harness searches.", TestOnly: true},
+	// internal/sin/config.go
+	{Name: "SIN_MODEL", Desc: "sin only: the model to run for one run; overrides sin.kdl's model node and the built-in default (internal/sin/config.go)."},
+	// internal/sin/config.go
+	{Name: "SIN_TURN_LIMIT", Desc: "sin only: the tokens one turn may spend, which turns the cap on; overrides sin.kdl's turn-limit node (internal/sin/config.go)."},
+	// internal/sin/config.go
+	{Name: "SIN_ROUNDS", Desc: "sin only: the rounds a turn runs before the gate asks to carry on; overrides sin.kdl's rounds node, and a value below 1 is refused (internal/sin/config.go)."},
+	// internal/sin/config.go
+	{Name: "SIN_ROUTE_CONTEXT", Desc: "sin only: the context floor a routed host must hold, as 500k, 1m, 250000 or off; overrides sin.kdl's route-context node (internal/sin/config.go)."},
+	// internal/sin/run.go
+	{Name: "SIN_RUNTIME", Desc: "sin only: the interpreter the code tool drives, auto or one of python3, lua, node, deno; overrides sin.kdl's runtime node (internal/sin/run.go)."},
+	// internal/sin/config.go
+	{Name: "SIN_OTEL_ENDPOINT", Desc: "sin only: the collector sin sends its spans to; empty is off, and a value that looks wrong never refuses a session. It has no sin.kdl node (internal/sin/config.go)."},
+	// internal/sin/prompt.go
+	{Name: "SIN_PROMPT", Desc: "sin only: the system prompt file for one run; overrides sin-system.md in dm's config directory (internal/sin/prompt.go)."},
+	// internal/sin/external.go
+	{Name: "SIN_TOOLS", Desc: "sin only: a path list of directories to search for sin-tool-* wrappers, ahead of sin-tools/ in dm's config directory (internal/sin/external.go)."},
+	// internal/sin/mcp.go
+	{Name: "SIN_MCP_CONFIG", Desc: "sin only: the MCP server list to read; overrides sin.kdl's mcp-config node and sin-mcp.json. sin names it in MCPConfigEnv (internal/sin/mcp.go)."},
+	// internal/sin/config.go
+	{Name: "SIN_BUDGET", Desc: "sin only, and dead: it is read only to print one stderr line saying sin no longer reads it, because it named a fold threshold the harness does not have (internal/sin/config.go)."},
 }
 
 // Files lists the state and config files dm reads and writes.
@@ -230,6 +252,61 @@ var Files = []File{
 		Path:  "$XDG_CONFIG_HOME/dm/themes/<name>.kdl",
 		Desc:  "Theme palette, accents, glyphs and state styles.",
 		Write: false,
+	},
+	{
+		Path:  "$XDG_CONFIG_HOME/dm/sin.kdl",
+		Desc:  "sin's settings: model, turn-limit, rounds, route-context, runtime, mcp-config and skills-hide. sin reads it and never writes it.",
+		Write: false,
+	},
+	{
+		Path:  "$XDG_CONFIG_HOME/dm/sin-system.md",
+		Desc:  "sin's system prompt, in place of the embedded one.",
+		Write: false,
+	},
+	{
+		Path:  "$XDG_CONFIG_HOME/dm/sin-key",
+		Desc:  "sin's OpenRouter key, or a !command whose output is the key.",
+		Write: false,
+	},
+	{
+		Path:  "$XDG_CONFIG_HOME/dm/sin-mcp.json",
+		Desc:  "sin's MCP server list, in the shape every MCP client uses.",
+		Write: false,
+	},
+	{
+		Path:  "$XDG_CONFIG_HOME/dm/sin-tools/",
+		Desc:  "sin's own sin-tool-* wrappers; sin reads this directory and never writes it.",
+		Write: false,
+	},
+	{
+		Path:  "$XDG_STATE_HOME/sin/tools/",
+		Desc:  "The sin-tool-* wrappers sin ships, materialized on first use.",
+		Write: true,
+	},
+	{
+		Path:  "$XDG_STATE_HOME/sin/sessions/<workspace>/<session>.jsonl",
+		Desc:  "One sin conversation: a workspace's session log, one JSON record per line.",
+		Write: true,
+	},
+	{
+		Path:  "$XDG_STATE_HOME/sin/scratch/<session>/",
+		Desc:  "The files sin's tools write for one session, such as a code tool's script and its output.",
+		Write: true,
+	},
+	{
+		Path:  "$XDG_STATE_HOME/sin/mcp.log",
+		Desc:  "One line per MCP handshake and failure, rolled to mcp.log.1 at 5 MiB.",
+		Write: true,
+	},
+	{
+		Path:  "$XDG_CACHE_HOME/sin/models.json",
+		Desc:  "The OpenRouter model catalog: what sin measures a prompt against and names in its header.",
+		Write: true,
+	},
+	{
+		Path:  "$DM_STATE/sessions/<name>/mcp.sock",
+		Desc:  "Unix socket the MCP pool sin's host serves for the dm session listens on.",
+		Write: true,
 	},
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"dm/internal/kdl"
 	"dm/internal/keymap"
+	"dm/internal/sin"
 	"dm/internal/theme"
 )
 
@@ -385,12 +386,18 @@ func TestThemeSampleKDL(t *testing.T) {
 	}
 }
 
-// TestEnvVars proves every variable in the table is read by os.Getenv in a
-// non-test source file.
+// TestEnvVars proves every variable in the table is read by a source file: by
+// a literal os.Getenv call, by an env func the caller injects, or by a named
+// constant. sin reads SIN_TOOLS through an injected env func, so a search for
+// os.Getenv alone would either miss it or force the reader to spell the name
+// twice.
 func TestEnvVars(t *testing.T) {
 	root := repoRoot(t)
 	reads := map[string]bool{}
-	re := regexp.MustCompile(`os\.Getenv\("([A-Z0-9_]+)"\)`)
+	// sin.MCPConfigEnv is the one variable sin names as a constant, and its
+	// value is the table's row.
+	consts := map[string]bool{sin.MCPConfigEnv: true}
+	re := regexp.MustCompile(`(?:os\.Getenv|env)\(\s*"([A-Z0-9_]+)"\s*\)`)
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -417,8 +424,8 @@ func TestEnvVars(t *testing.T) {
 		t.Fatalf("walk: %v", err)
 	}
 	for _, e := range EnvVars {
-		if !reads[e.Name] {
-			t.Errorf("%s has no os.Getenv read in a source file", e.Name)
+		if !reads[e.Name] && !consts[e.Name] {
+			t.Errorf("%s has no os.Getenv or env() read and no constant in a source file", e.Name)
 		}
 	}
 }
@@ -455,6 +462,17 @@ func TestFilesConfigKDL(t *testing.T) {
 		"$DM_STATE/sessions/<name>/panes/<id>.log",
 		"$XDG_CONFIG_HOME/dm/config.kdl",
 		"$XDG_CONFIG_HOME/dm/themes/<name>.kdl",
+		"$XDG_CONFIG_HOME/dm/sin.kdl",
+		"$XDG_CONFIG_HOME/dm/sin-system.md",
+		"$XDG_CONFIG_HOME/dm/sin-key",
+		"$XDG_CONFIG_HOME/dm/sin-mcp.json",
+		"$XDG_CONFIG_HOME/dm/sin-tools/",
+		"$XDG_STATE_HOME/sin/tools/",
+		"$XDG_STATE_HOME/sin/sessions/<workspace>/<session>.jsonl",
+		"$XDG_STATE_HOME/sin/scratch/<session>/",
+		"$XDG_STATE_HOME/sin/mcp.log",
+		"$XDG_CACHE_HOME/sin/models.json",
+		"$DM_STATE/sessions/<name>/mcp.sock",
 	}
 	if !reflect.DeepEqual(paths, want) {
 		t.Errorf("Files paths = %v, want %v", paths, want)

@@ -1865,7 +1865,7 @@ a second answer to one form
 \fBnot_found\fP
 an id the store does not hold
 .SH FILES
-Paths use $DM_STATE and $XDG_CONFIG_HOME as ENVIRONMENT describes.
+Paths use $DM_STATE, $XDG_CONFIG_HOME, $XDG_STATE_HOME and $XDG_CACHE_HOME as ENVIRONMENT describes. A sin path is a sin-named file in dm's config directory, or a directory under $XDG_STATE_HOME/sin.
 .TP
 \fB$DM_STATE/sessions/<name>/state.json\fP
 Session state: workspaces, windows, panes, layouts and names.
@@ -1885,6 +1885,39 @@ Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-w
 \fB$XDG_CONFIG_HOME/dm/themes/<name>.kdl\fP
 Theme palette, accents, glyphs and state styles.
 .TP
+\fB$XDG_CONFIG_HOME/dm/sin.kdl\fP
+sin's settings: model, turn-limit, rounds, route-context, runtime, mcp-config and skills-hide. sin reads it and never writes it.
+.TP
+\fB$XDG_CONFIG_HOME/dm/sin-system.md\fP
+sin's system prompt, in place of the embedded one.
+.TP
+\fB$XDG_CONFIG_HOME/dm/sin-key\fP
+sin's OpenRouter key, or a !command whose output is the key.
+.TP
+\fB$XDG_CONFIG_HOME/dm/sin-mcp.json\fP
+sin's MCP server list, in the shape every MCP client uses.
+.TP
+\fB$XDG_CONFIG_HOME/dm/sin-tools/\fP
+sin's own sin-tool-* wrappers; sin reads this directory and never writes it.
+.TP
+\fB$XDG_STATE_HOME/sin/tools/\fP
+The sin-tool-* wrappers sin ships, materialized on first use.
+.TP
+\fB$XDG_STATE_HOME/sin/sessions/<workspace>/<session>.jsonl\fP
+One sin conversation: a workspace's session log, one JSON record per line.
+.TP
+\fB$XDG_STATE_HOME/sin/scratch/<session>/\fP
+The files sin's tools write for one session, such as a code tool's script and its output.
+.TP
+\fB$XDG_STATE_HOME/sin/mcp.log\fP
+One line per MCP handshake and failure, rolled to mcp.log.1 at 5 MiB.
+.TP
+\fB$XDG_CACHE_HOME/sin/models.json\fP
+The OpenRouter model catalog: what sin measures a prompt against and names in its header.
+.TP
+\fB$DM_STATE/sessions/<name>/mcp.sock\fP
+Unix socket the MCP pool sin's host serves for the dm session listens on.
+.TP
 \fB$XDG_CONFIG_HOME/dm/layouts/<name>.json\fP
 A captured layout: workspaces, windows, split trees and each pane's launch cwd and argv. Written by dm layout save.
 .SH ENVIRONMENT
@@ -1897,6 +1930,9 @@ State directory base; dm uses $XDG_STATE_HOME/dm.
 .TP
 \fBXDG_CONFIG_HOME\fP
 Config directory base; dm reads $XDG_CONFIG_HOME/dm/config.kdl.
+.TP
+\fBXDG_CACHE_HOME\fP
+Cache directory base; sin caches the OpenRouter model catalog at $XDG_CACHE_HOME/sin/models.json.
 .TP
 \fBHOME\fP
 Home directory base; dm reads $HOME/.config/dm and $HOME/.local/state/dm when the XDG variables are unset.
@@ -1924,6 +1960,36 @@ The shell a new pane runs.
 .TP
 \fBTMUX\fP
 Set inside tmux; dm uses it to pick its terminal behaviour.
+.TP
+\fBSIN_MODEL\fP
+sin only: the model to run for one run; overrides sin.kdl's model node and the built-in default (internal/sin/config.go).
+.TP
+\fBSIN_TURN_LIMIT\fP
+sin only: the tokens one turn may spend, which turns the cap on; overrides sin.kdl's turn-limit node (internal/sin/config.go).
+.TP
+\fBSIN_ROUNDS\fP
+sin only: the rounds a turn runs before the gate asks to carry on; overrides sin.kdl's rounds node, and a value below 1 is refused (internal/sin/config.go).
+.TP
+\fBSIN_ROUTE_CONTEXT\fP
+sin only: the context floor a routed host must hold, as 500k, 1m, 250000 or off; overrides sin.kdl's route-context node (internal/sin/config.go).
+.TP
+\fBSIN_RUNTIME\fP
+sin only: the interpreter the code tool drives, auto or one of python3, lua, node, deno; overrides sin.kdl's runtime node (internal/sin/run.go).
+.TP
+\fBSIN_OTEL_ENDPOINT\fP
+sin only: the collector sin sends its spans to; empty is off, and a value that looks wrong never refuses a session. It has no sin.kdl node (internal/sin/config.go).
+.TP
+\fBSIN_PROMPT\fP
+sin only: the system prompt file for one run; overrides sin-system.md in dm's config directory (internal/sin/prompt.go).
+.TP
+\fBSIN_TOOLS\fP
+sin only: a path list of directories to search for sin-tool-* wrappers, ahead of sin-tools/ in dm's config directory (internal/sin/external.go).
+.TP
+\fBSIN_MCP_CONFIG\fP
+sin only: the MCP server list to read; overrides sin.kdl's mcp-config node and sin-mcp.json. sin names it in MCPConfigEnv (internal/sin/mcp.go).
+.TP
+\fBSIN_BUDGET\fP
+sin only, and dead: it is read only to print one stderr line saying sin no longer reads it, because it named a fold threshold the harness does not have (internal/sin/config.go).
 
 A shell dm starts, a pane's or a float's, inherits a short allowlist of the server's environment: PATH, HOME, USER, LOGNAME, SHELL, TERM, TERM_PROGRAM, COLORTERM, LANG, LC_*, TZ, TMPDIR, XDG_*, WAYLAND_DISPLAY, DISPLAY, SSH_AUTH_SOCK, XAUTHORITY and DM_STATE, plus a *_SOCK name with an absolute path value when the name is not credential-shaped. Everything else is dropped, and dm sets DM_PANE and DM_SESSION itself. Each entry is a name a shell, a terminal or an X client needs before the shell reads its rc file, or the dm state root that a dm command in the shell needs; the rc file can re-export what else a session needs.
 .SH SEE ALSO
