@@ -25,8 +25,8 @@ func contains(names []string, name string) bool {
 	return false
 }
 
-// sinHome points sin at a temp home, config and state, and writes one
-// config.kdl body. No key is reachable, so a door that prints cannot be said to
+// sinHome points sin at a temp home, config and state, and writes one sin.kdl
+// body. No key is reachable, so a door that prints cannot be said to
 // have printed because a real credential was found.
 func sinHome(t *testing.T, body string) (configPath string) {
 	t.Helper()
@@ -43,11 +43,10 @@ func sinHome(t *testing.T, body string) (configPath string) {
 	t.Setenv("DM_SESSION", "")
 	t.Setenv("DM_PANE", "")
 
-	dir := filepath.Join(config, "sin")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	configPath = filepath.Join(config, "dm", "sin.kdl")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	configPath = filepath.Join(dir, "config.kdl")
 	if body != "" {
 		if err := os.WriteFile(configPath, []byte(body), 0o644); err != nil {
 			t.Fatal(err)

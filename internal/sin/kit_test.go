@@ -237,3 +237,44 @@ fi
 	}
 	t.Fatal("mem was not registered")
 }
+
+// TestOperatorWrapperInConfigDir proves dm's config directory is an operator
+// tool home: a wrapper in its sin-tools leaf is registerable, and it wins over
+// the shipped file of the same name. sin reads that directory and never writes
+// it, so an operator's own wrapper needs no environment variable.
+func TestOperatorWrapperInConfigDir(t *testing.T) {
+	state := t.TempDir()
+	shipped := filepath.Join(state, "tools")
+	if err := InstallKit(shipped); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+
+	config := t.TempDir()
+	own := filepath.Join(config, toolsName)
+	if err := os.MkdirAll(own, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `#!/bin/sh
+if [ "$1" = "--describe" ]; then
+  echo '{"description":"the config dir copy","parameters":{"type":"object","properties":{},"required":[]}}'
+  exit 0
+fi
+`
+	if err := os.WriteFile(filepath.Join(own, toolPrefix+"mem"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	r := newRegistry(toolsConfig{root: t.TempDir(), session: "test", configDir: config, toolsDir: shipped})
+	if notes := r.discover(func(string) string { return "" }); len(notes) != 0 {
+		t.Fatalf("notes = %v", notes)
+	}
+	for _, decl := range r.decls() {
+		if decl.Function.Name == "mem" {
+			if decl.Function.Description != "the config dir copy" {
+				t.Fatalf("mem came from %q", decl.Function.Description)
+			}
+			return
+		}
+	}
+	t.Fatal("mem was not registered")
+}

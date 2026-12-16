@@ -25,7 +25,9 @@ type Config struct {
 	Model     string
 	Key       string
 	Workspace string
-	// Dir is sin's own config directory: prompt override, key, config file.
+	// Dir is dm's config directory, the same one dm reads its own config from.
+	// sin keeps no directory of its own: its settings, its prompt override, its
+	// key, its tools and its MCP list are sin-named files in this one.
 	Dir     string
 	State   string
 	KeyFrom string
@@ -68,12 +70,24 @@ type Config struct {
 	OtelEndpoint string
 }
 
-// configName is the settings file inside sin's config dir.
-const configName = "config.kdl"
+// configName is sin's settings file inside dm's config directory. sin keeps no
+// directory of its own: every file it reads from the config root is a dm file
+// with a sin prefix, so there is one config dir to back up, one to document and
+// one to inspect.
+const configName = "sin.kdl"
 
-// staleConfigName is the JSON file sin used to read. It is named on stderr when
-// it is the only settings file present, and never parsed.
-const staleConfigName = "config.json"
+// The other leaves sin reads from the config root. Each one is a dm file whose
+// name says whose it is, so nothing in the config root is sin's alone.
+const (
+	// promptName overrides the embedded system prompt.
+	promptName = "sin-system.md"
+	// keyName holds the OpenRouter key, or a !command that prints it.
+	keyName = "sin-key"
+	// toolsName is the operator's own sin-tool-* directory. sin only reads it.
+	toolsName = "sin-tools"
+	// mcpName is the MCP server list, in the shape every MCP client uses.
+	mcpName = "sin-mcp.json"
+)
 
 // ConfigError is a refused settings file: the path it was read from, the line
 // the bad setting sits on, and what is wrong with it. It is distinct from every
@@ -149,8 +163,8 @@ func refuseLoad(c Config, err error) (Config, error) {
 	return c, err
 }
 
-// fileSettings is what Dir/config.kdl may set. Env wins over it, so a one-off
-// run never needs an edit.
+// fileSettings is what sin.kdl in dm's config directory may set. Env wins over
+// it, so a one-off run never needs an edit.
 type fileSettings struct {
 	Model      string
 	TurnLimit  *int
@@ -166,7 +180,7 @@ type fileSettings struct {
 // LoadConfig resolves the config: the file, then the environment, then the
 // defaults, and the key last because resolving it may run a command.
 func LoadConfig() (Config, error) {
-	dir := filepath.Join(configHome(), "sin")
+	dir := dmConfigDir()
 	c := Config{
 		Model:      os.Getenv("SIN_MODEL"),
 		Dir:        dir,
@@ -174,7 +188,7 @@ func LoadConfig() (Config, error) {
 		Runtime:    RuntimeAuto,
 		RouteFloor: RouteFloorDefault,
 	}
-	fs, err := readSettings(dir)
+	fs, err := readSettings(filepath.Join(dir, configName))
 	if err != nil {
 		return refuseLoad(c, err)
 	}
@@ -291,7 +305,7 @@ func turnCaps(fs fileSettings) (TurnCaps, error) {
 // without resolving the key, the model or the prompts. A lane calls it at the
 // start of a turn, so a raised allowance takes effect without a respawn.
 func ReadTurnCaps() (TurnCaps, error) {
-	fs, err := readSettings(filepath.Join(configHome(), "sin"))
+	fs, err := readSettings(filepath.Join(dmConfigDir(), configName))
 	if err != nil {
 		return TurnCaps{}, err
 	}
@@ -343,18 +357,12 @@ func (r *CapsReloader) Reload() {
 	r.agent.ApplyTurnCaps(caps, r.rounds)
 }
 
-// readSettings reads Dir/config.kdl. A missing file is zero settings, not an
-// error. A stale config.json beside it is named once, and never read: when the
-// KDL file is absent the loader warns and keeps the defaults, and when the KDL
-// file is present it says nothing. A malformed file is an error naming the path.
-func readSettings(dir string) (fileSettings, error) {
-	path := filepath.Join(dir, configName)
+// readSettings reads one settings file. A missing file is zero settings, not an
+// error. A malformed file is an error naming the path.
+func readSettings(path string) (fileSettings, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			if fileExists(filepath.Join(dir, staleConfigName)) {
-				fmt.Fprintf(os.Stderr, "sin: %s is no longer read; settings live in %s\n", staleConfigName, configName)
-			}
 			return fileSettings{}, nil
 		}
 		return fileSettings{}, fmt.Errorf("%s: %w", path, err)
@@ -556,15 +564,16 @@ func RouteFloorLabel(floor int) string {
 	return ContextSize(floor)
 }
 
-// apiKey resolves the OpenRouter key: env first, then sin's own config, then
-// pi's auth store so the two harnesses share one credential.
+// apiKey resolves the OpenRouter key: env first, then sin's key file in dm's
+// config directory, then pi's auth store so the two harnesses share one
+// credential.
 func apiKey(dir string) (key, from string, err error) {
 	if k := os.Getenv("OPENROUTER_API_KEY"); k != "" {
 		k, err = resolveSecret(k)
 		return k, "OPENROUTER_API_KEY", err
 	}
 
-	path := filepath.Join(dir, "key")
+	path := filepath.Join(dir, keyName)
 	if fileExists(path) {
 		b, err := os.ReadFile(path)
 		if err != nil {
@@ -579,7 +588,7 @@ func apiKey(dir string) (key, from string, err error) {
 	authPath := filepath.Join(homeDir(), ".pi", "agent", "auth.json")
 	b, err := os.ReadFile(authPath)
 	if err != nil {
-		return "", "", errors.New("no OpenRouter key: set OPENROUTER_API_KEY or write " + filepath.Join(dir, "key"))
+		return "", "", errors.New("no OpenRouter key: set OPENROUTER_API_KEY or write " + path)
 	}
 	var store map[string]struct {
 		Key string `json:"key"`
@@ -635,11 +644,14 @@ func stateHome() string {
 	return filepath.Join(homeDir(), ".local", "state")
 }
 
-func configHome() string {
+// dmConfigDir is dm's own config directory: $XDG_CONFIG_HOME/dm, or
+// ~/.config/dm when XDG_CONFIG_HOME is unset. It is the one directory sin reads
+// its settings from, because sin has no config directory of its own.
+func dmConfigDir() string {
 	if v := os.Getenv("XDG_CONFIG_HOME"); v != "" {
-		return v
+		return filepath.Join(v, "dm")
 	}
-	return filepath.Join(homeDir(), ".config")
+	return filepath.Join(homeDir(), ".config", "dm")
 }
 
 func homeDir() string {

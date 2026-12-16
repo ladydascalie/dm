@@ -121,15 +121,16 @@ func TestParseSettingsRefuses(t *testing.T) {
 // what the file says, and a malformed file names its own path and line.
 func TestReadSettings(t *testing.T) {
 	dir := t.TempDir()
-	if fs, err := readSettings(dir); err != nil || fs.Model != "" || fs.TurnLimit != nil {
+	path := filepath.Join(dir, configName)
+	if fs, err := readSettings(path); err != nil || fs.Model != "" || fs.TurnLimit != nil {
 		t.Fatalf("missing file = %+v, %v", fs, err)
 	}
 
 	body := "model \"someone/else\"\nturn-limit 1500\n"
-	if err := os.WriteFile(filepath.Join(dir, configName), []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fs, err := readSettings(dir)
+	fs, err := readSettings(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,52 +138,15 @@ func TestReadSettings(t *testing.T) {
 		t.Fatalf("settings = %+v", fs)
 	}
 
-	path := filepath.Join(dir, configName)
 	if err := os.WriteFile(path, []byte("rounds 2\ncolour \"red\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err = readSettings(dir)
+	_, err = readSettings(path)
 	if err == nil {
 		t.Fatal("a malformed config file was accepted")
 	}
 	if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "line 2") {
 		t.Fatalf("err = %v, want the path and the line", err)
-	}
-}
-
-// TestReadSettingsStaleJSON proves a config.json beside an absent config.kdl is
-// named exactly once and never parsed, and that a present config.kdl says
-// nothing about the stale file.
-func TestReadSettingsStaleJSON(t *testing.T) {
-	dir := t.TempDir()
-	// A JSON body no KDL loader could read: it is present only to be ignored.
-	if err := os.WriteFile(filepath.Join(dir, staleConfigName), []byte(`{"budget":1500}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	var fs fileSettings
-	var err error
-	out := captureStderr(t, func() { fs, err = readSettings(dir) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fs.TurnLimit != nil || fs.Model != "" || fs.Runtime != "" {
-		t.Fatalf("settings = %+v, want the defaults: the JSON file is not parsed", fs)
-	}
-	const want = "sin: config.json is no longer read; settings live in config.kdl\n"
-	if out != want {
-		t.Fatalf("stderr = %q, want exactly %q", out, want)
-	}
-	if n := strings.Count(out, "config.json"); n != 1 {
-		t.Fatalf("the stale warning names config.json %d times, want once", n)
-	}
-
-	if err := os.WriteFile(filepath.Join(dir, configName), []byte("rounds 5\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out = captureStderr(t, func() { _, _ = readSettings(dir) })
-	if out != "" {
-		t.Fatalf("stderr = %q, want nothing when config.kdl is present", out)
 	}
 }
 
@@ -266,7 +230,7 @@ func TestLoadConfigMalformedNamesThePath(t *testing.T) {
 	if err == nil {
 		t.Fatal("a malformed config.kdl was accepted")
 	}
-	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sin", configName)
+	path := filepath.Join(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dm"), configName)
 	if !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "line 2") {
 		t.Fatalf("err = %v, want %s and line 2", err, path)
 	}
@@ -313,7 +277,7 @@ func TestLoadConfigRounds(t *testing.T) {
 // name.
 func TestLoadConfigRefusesZeroRounds(t *testing.T) {
 	seamHome(t, "turn-limit 1000\nrounds 0\n")
-	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sin", configName)
+	path := filepath.Join(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dm"), configName)
 
 	cfg, err := LoadConfig()
 	if err == nil {
@@ -345,7 +309,7 @@ func TestLoadConfigRefusesZeroRounds(t *testing.T) {
 // edit looks like to a running lane.
 func rewriteConfig(t *testing.T, body string) {
 	t.Helper()
-	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sin", configName)
+	path := filepath.Join(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dm"), configName)
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -607,7 +571,7 @@ func TestLoadConfigRouteFloor(t *testing.T) {
 func TestLoadConfigRefusesRouteFloor(t *testing.T) {
 	t.Setenv("SIN_ROUTE_CONTEXT", "")
 	seamHome(t, "turn-limit 1000\nroute-context 500kk\n")
-	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sin", configName)
+	path := filepath.Join(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dm"), configName)
 
 	cfg, err := LoadConfig()
 	if err == nil {

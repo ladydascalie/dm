@@ -23,12 +23,13 @@ type toolDescription struct {
 	Parameters  map[string]any `json:"parameters"`
 }
 
-// discover walks SIN_TOOLS, then the shipped set under <cfg.State>/tools, then
-// PATH, and registers every sin-tool-* it finds. A tool that fails to describe
-// itself is skipped and reported, never guessed.
+// discover walks SIN_TOOLS, then the operator's own sin-tools directory in dm's
+// config directory, then the shipped set under <cfg.State>/tools, then PATH, and
+// registers every sin-tool-* it finds. A tool that fails to describe itself is
+// skipped and reported, never guessed.
 //
-// The order is the operator's: their own wrapper in SIN_TOOLS still wins, and
-// the shipped set always works without an install step.
+// The order is the operator's: their own wrapper in SIN_TOOLS or in the config
+// directory wins, and the shipped set always works without an install step.
 func (r *registry) discover(env func(string) string) []string {
 	notes := append([]string(nil), r.notes...)
 	seen := map[string]bool{}
@@ -37,6 +38,9 @@ func (r *registry) discover(env func(string) string) []string {
 	dirs := []string{}
 	if v := env("SIN_TOOLS"); v != "" {
 		dirs = append(dirs, filepath.SplitList(v)...)
+	}
+	if r.configDir != "" {
+		dirs = append(dirs, filepath.Join(r.configDir, toolsName))
 	}
 	if r.toolsDir != "" {
 		dirs = append(dirs, r.toolsDir)

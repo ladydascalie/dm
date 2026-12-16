@@ -22,7 +22,8 @@ import (
 	"time"
 )
 
-// readMCPFile parses sin's mcp.json. A missing file is no MCP, not an error.
+// readMCPFile parses sin's sin-mcp.json. A missing file is no MCP, not an
+// error.
 func readMCPFile(path string) ([]MCPServer, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {

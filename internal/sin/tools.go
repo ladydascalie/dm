@@ -39,16 +39,19 @@ type registry struct {
 	// mu guards the tool surface: fns and notes. The background MCP connect
 	// writes them while the turn goroutine reads them. A reader copies what it
 	// needs and lets the lock go, so no dial and no tool run holds it.
-	mu       sync.RWMutex
-	fns      map[string]toolSpec
-	sh       Runner
-	shelf    ShelfRunner
-	dm       DM
-	asker    Asker
-	hooks    Hooks
-	skills   map[string]Skill
-	session  string
-	toolsDir string
+	mu      sync.RWMutex
+	fns     map[string]toolSpec
+	sh      Runner
+	shelf   ShelfRunner
+	dm      DM
+	asker   Asker
+	hooks   Hooks
+	skills  map[string]Skill
+	session string
+	// configDir is dm's config directory, where the operator's own
+	// sin-tool-* wrappers live under toolsName. sin reads it, never writes it.
+	configDir string
+	toolsDir  string
 	// scratch is the session's directory outside the workspace, where a probe
 	// file belongs. Empty means the session has no state root and no absolute
 	// path is allowed.
@@ -96,6 +99,9 @@ type toolsConfig struct {
 	hooks   Hooks
 	skills  map[string]Skill
 	session string
+	// configDir is dm's config directory. The operator's own wrappers live in
+	// its sin-tools leaf, which sin reads and never writes. Empty reads none.
+	configDir string
 	// toolsDir is where the shipped wrappers are materialized. Empty means
 	// ship nothing, which is what a test with no state directory wants.
 	toolsDir string
@@ -135,6 +141,7 @@ func newRegistry(c toolsConfig) *registry {
 		hooks:      hooks,
 		skills:     c.skills,
 		session:    c.session,
+		configDir:  c.configDir,
 		toolsDir:   c.toolsDir,
 		scratch:    ScratchDir(c.stateDir, c.session),
 		runtime:    c.runtime,

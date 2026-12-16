@@ -22,7 +22,7 @@ const kitDir = "tools"
 
 // InstallKit materializes the embedded wrappers into dir as executable files.
 // dir is regenerable state, never the operator's config directory: the shipped
-// copy lands under <cfg.State>/tools, so ~/.config/sin is untouched.
+// copy lands under <cfg.State>/tools, so dm's config directory is untouched.
 //
 // A file is rewritten only when its content differs, so a second build writes
 // nothing and the caller's mtimes stay put.

@@ -18,14 +18,14 @@ import (
 // MCPConfigEnv points sin at its MCP file.
 const MCPConfigEnv = "SIN_MCP_CONFIG"
 
-// mcpName is sin's own MCP file inside its config directory. The name and the
-// shape follow the client convention, so a block pasted from a README works.
-const mcpName = "mcp.json"
+// mcpName is sin's MCP file in dm's config directory. The name and the shape
+// follow the client convention, so a block pasted from a README works. It is
+// declared with the other sin-named config leaves, in config.go.
 
 // defaultMCPTimeout is the request timeout a server that names none gets.
 const defaultMCPTimeout = 60 * time.Second
 
-// MCPServer is one mcpServers entry of sin's mcp.json, resolved for use. A
+// MCPServer is one mcpServers entry of sin's sin-mcp.json, resolved for use. A
 // command selects the stdio transport, a url selects streamable HTTP, and the
 // exposure decides how far each of its tools reaches.
 type MCPServer struct {
@@ -98,8 +98,8 @@ func refuse(server, key string, format string, args ...any) *MCPRefusal {
 // mcp-config setting moves the path and the environment wins over it. A
 // missing file is no MCP, not an error.
 func LoadMCP() (MCPConfig, error) {
-	dir := filepath.Join(configHome(), "sin")
-	fs, err := readSettings(dir)
+	dir := dmConfigDir()
+	fs, err := readSettings(filepath.Join(dir, configName))
 	if err != nil {
 		return MCPConfig{}, err
 	}

@@ -140,7 +140,7 @@ func TestLoadConfigRuntime(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("SIN_RUNTIME", "")
 
-	dir := filepath.Join(cfgHome, "sin")
+	dir := filepath.Join(cfgHome, "dm")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

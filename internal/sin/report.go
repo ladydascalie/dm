@@ -51,7 +51,7 @@ func ReportConfig(w io.Writer, cfg Config) {
 	runtimeRow(w, cfg.Runtime)
 	fmt.Fprintf(w, "dir      %s\n", cfg.Dir)
 	presence(w, "config", filepath.Join(cfg.Dir, configName))
-	presence(w, "prompt", filepath.Join(cfg.Dir, "system.md"))
+	presence(w, "prompt", filepath.Join(cfg.Dir, promptName))
 	// The embedded and fold prompts are compiled in, so they are present in
 	// every build and have no path of their own to stat.
 	carried(w, "embedded", "prompts/system.md")
@@ -59,7 +59,7 @@ func ReportConfig(w io.Writer, cfg Config) {
 	// The catalog is where the window comes from, so a row that reads unknown
 	// is explained by the row beneath it being absent.
 	presence(w, "catalog", ModelsCachePath())
-	presence(w, "key", filepath.Join(cfg.Dir, "key"))
+	presence(w, "key", filepath.Join(cfg.Dir, keyName))
 	if cfg.KeyFrom != "" {
 		fmt.Fprintf(w, "%-8s %s\n", "key from", cfg.KeyFrom)
 	}
@@ -67,7 +67,7 @@ func ReportConfig(w io.Writer, cfg Config) {
 	// Two tool homes, named apart: the operator's own directory, which sin
 	// only ever reads, and the shipped set dm materializes into state. The
 	// shipped row stays absent until a registry build installs the kit.
-	presence(w, "tools", filepath.Join(cfg.Dir, "tools"))
+	presence(w, "tools", filepath.Join(cfg.Dir, toolsName))
 	presence(w, "shipped", filepath.Join(cfg.State, "tools"))
 	presence(w, "state", cfg.State)
 	// The scratch root is where a session's probe files live. A config verb
@@ -190,17 +190,18 @@ func ReportTools(w io.Writer, cfg Config, o Options, session string) []string {
 	}
 	mcp, mcpNote := mcpForBuild(o.MCP)
 	r := newRegistry(toolsConfig{
-		root:     cfg.Workspace,
-		sh:       runner,
-		dm:       o.DM,
-		asker:    o.Asker,
-		hooks:    hooks,
-		skills:   prompts.SkillMap(),
-		session:  session,
-		toolsDir: toolsDir,
-		mcp:      mcp,
-		mcpNote:  mcpNote,
-		stateDir: cfg.State,
+		root:      cfg.Workspace,
+		sh:        runner,
+		dm:        o.DM,
+		asker:     o.Asker,
+		hooks:     hooks,
+		skills:    prompts.SkillMap(),
+		session:   session,
+		configDir: cfg.Dir,
+		toolsDir:  toolsDir,
+		mcp:       mcp,
+		mcpNote:   mcpNote,
+		stateDir:  cfg.State,
 		// The same runtime a live agent passes, so the run tool described by
 		// the listing names the default the config row names.
 		runtime: cfg.Runtime,

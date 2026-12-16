@@ -58,7 +58,7 @@ func DefaultPromptPaths(cfg Config) PromptPaths {
 		Root:     cfg.Workspace,
 		Home:     homeDir(),
 		Agents:   filepath.Join(homeDir(), ".agents", "AGENTS.md"),
-		Override: filepath.Join(cfg.Dir, "system.md"),
+		Override: filepath.Join(cfg.Dir, promptName),
 		Hide:     cfg.SkillsHide,
 	}
 }

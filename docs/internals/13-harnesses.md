@@ -85,10 +85,11 @@ sent, because OpenRouter refuses it as an unknown key under `provider` with HTTP
 send the body with no `provider` key at all, so a routing failure costs money
 and never a turn. That is the one place the port is deliberately permissive.
 
-The context floor is the one knob. It is `route-context` in sin's config file,
-`SIN_ROUTE_CONTEXT` in the environment for a run, and `/route-floor` in a live
-session (`internal/sin/config.go#Config.RouteFloor`). All three parse one
-grammar, `500k`, `1m`, `250000` or `off`, through `ParseRouteFloor`
+The context floor is the one knob. It is `route-context` in sin's `sin.kdl`
+inside dm's config directory, `SIN_ROUTE_CONTEXT` in the environment for a run,
+and `/route-floor` in a live session
+(`internal/sin/config.go#Config.RouteFloor`). All three parse one grammar,
+`500k`, `1m`, `250000` or `off`, through `ParseRouteFloor`
 (`internal/sin/config.go#ParseRouteFloor`), so a value one door accepts cannot
 be refused by another. The default is `RouteFloorDefault`
 (`internal/sin/route.go#RouteFloorDefault`), 500 thousand tokens. Moving the

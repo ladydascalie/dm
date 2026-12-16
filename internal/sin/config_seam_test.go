@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// seamHome points the config at an empty temp home with a given config.kdl
-// body. Every setting the two seams share is cleared, so each test sets only
-// what it means to prove.
+// seamHome points the config at an empty temp home with a given sin.kdl body.
+// Every setting the two seams share is cleared, so each test sets only what it
+// means to prove.
 func seamHome(t *testing.T, file string) {
 	t.Helper()
 	t.Setenv("OPENROUTER_API_KEY", "test-key")
@@ -27,7 +27,7 @@ func seamHome(t *testing.T, file string) {
 	t.Setenv("SIN_MODEL", "")
 	t.Setenv("SIN_ROUNDS", "")
 
-	dir := filepath.Join(cfgHome, "sin")
+	dir := filepath.Join(cfgHome, "dm")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -209,5 +209,44 @@ func TestLoadConfigSeamWindow(t *testing.T) {
 	}
 	if got.Window != 0 {
 		t.Fatalf("Window = %d: SIN_BUDGET is not a window", got.Window)
+	}
+}
+
+// TestConfigLivesInDmsDirectory pins the layout: sin keeps no config directory
+// of its own. Every path the loader resolves is a sin-named file in dm's config
+// directory, so one dir holds the settings that outlive a session, whichever
+// harness reads them.
+func TestConfigLivesInDmsDirectory(t *testing.T) {
+	seamHome(t, "")
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dm")
+	if cfg.Dir != root {
+		t.Fatalf("Dir = %q, want dm's config directory %q", cfg.Dir, root)
+	}
+	leaves := map[string]string{
+		"config": configName,
+		"prompt": promptName,
+		"key":    keyName,
+		"tools":  toolsName,
+		"mcp":    mcpName,
+	}
+	for what, name := range leaves {
+		if got, want := filepath.Join(cfg.Dir, name), filepath.Join(root, name); got != want {
+			t.Errorf("%s leaf = %q, want %q", what, got, want)
+		}
+		// A leaf named after sin is what keeps one config dir readable: an
+		// unprefixed name would read as dm's own.
+		if !strings.HasPrefix(name, "sin") {
+			t.Errorf("%s leaf %q does not carry the sin prefix", what, name)
+		}
+	}
+	// The prompt sin would send comes from the same directory: a leaf that
+	// stayed behind would be a second config directory by another name.
+	if got := DefaultPromptPaths(cfg).Override; got != filepath.Join(root, promptName) {
+		t.Errorf("prompt override = %q, want the config directory's leaf", got)
 	}
 }

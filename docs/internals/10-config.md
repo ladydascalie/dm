@@ -170,12 +170,25 @@ table here, with the keymaps and the theme keys, as one page in the browser.
 
 ## sin's config file
 
-sin keeps its settings in a second file under its own directory, not in dm's:
-`$XDG_CONFIG_HOME/sin/config.kdl`, or `$HOME/.config/sin/config.kdl` when
-`XDG_CONFIG_HOME` is unset. `LoadConfig` (`internal/sin/config.go#LoadConfig`)
-reads it, and `readSettings` (`internal/sin/config.go#readSettings`) is the
-reader. It is the same KDL shape as dm's, one node per line, but it parses
-through sin's own scanner rather than dm's keymap parser.
+sin keeps no config directory of its own. Its settings are a file in dm's config
+directory, beside dm's own: `$XDG_CONFIG_HOME/dm/sin.kdl`, or
+`$HOME/.config/dm/sin.kdl` when `XDG_CONFIG_HOME` is unset. `LoadConfig`
+(`internal/sin/config.go#LoadConfig`) reads it, and `readSettings`
+(`internal/sin/config.go#readSettings`) is the reader. Every other file sin reads
+from the config root is a dm file with a sin prefix, so one directory holds the
+settings that outlive a session whichever harness reads them:
+
+| leaf | role |
+| --- | --- |
+| `sin.kdl` | the settings, the same KDL shape as dm's `config.kdl` |
+| `sin-mcp.json` | the MCP server list, in the shape every MCP client uses |
+| `sin-system.md` | the prompt override, in place of the embedded prompt |
+| `sin-key` | the OpenRouter key, or a `!command` that prints it |
+| `sin-tools/` | the operator's own `sin-tool-*` wrappers; sin reads it, never writes it |
+
+`sin.kdl` parses through sin's own scanner rather than dm's keymap parser: one
+node per line, the same KDL `internal/kdl` reads. sin's prompt override and its
+settings are separate files because a prompt is prose and the settings are names.
 
 The nodes are `model`, `turn-limit`, `rounds`, `route-context`, `runtime`,
 `mcp-config` and `skills-hide` (`internal/sin/config.go#parseSettings`). A node

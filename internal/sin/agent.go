@@ -166,7 +166,7 @@ type Options struct {
 	// environment, so a test can say "none".
 	Env func(string) string
 	// MCP overrides the MCP definition the tool surface connects. Nil reads
-	// sin's mcp.json.
+	// sin's sin-mcp.json.
 	MCP *MCPConfig
 	// Git is how a resumed session reads the tree. Nil runs the git on PATH.
 	Git Git
@@ -224,21 +224,22 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 	}
 	mcp, mcpNote := mcpForBuild(o.MCP)
 	a.tools = newRegistry(toolsConfig{
-		root:     cfg.Workspace,
-		sh:       runner,
-		dm:       o.DM,
-		asker:    o.Asker,
-		hooks:    hooks,
-		skills:   prompts.SkillMap(),
-		session:  log.ID(),
-		toolsDir: toolsDir,
-		runtime:  cfg.Runtime,
-		mcp:      mcp,
-		mcpWarm:  true,
-		mcpNote:  mcpNote,
-		log:      log,
-		loaded:   loadedTools(log),
-		stateDir: cfg.State,
+		root:      cfg.Workspace,
+		sh:        runner,
+		dm:        o.DM,
+		asker:     o.Asker,
+		hooks:     hooks,
+		skills:    prompts.SkillMap(),
+		session:   log.ID(),
+		configDir: cfg.Dir,
+		toolsDir:  toolsDir,
+		runtime:   cfg.Runtime,
+		mcp:       mcp,
+		mcpWarm:   true,
+		mcpNote:   mcpNote,
+		log:       log,
+		loaded:    loadedTools(log),
+		stateDir:  cfg.State,
 	})
 	env := o.Env
 	if env == nil {

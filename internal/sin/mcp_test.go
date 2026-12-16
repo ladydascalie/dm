@@ -28,9 +28,9 @@ func mcpHome(t *testing.T) string {
 	return home
 }
 
-// mcpPath is sin's own MCP file under a temp home.
+// mcpPath is sin's MCP file in dm's config directory under a temp home.
 func mcpPath(home string) string {
-	return filepath.Join(home, ".config", "sin", "mcp.json")
+	return filepath.Join(home, ".config", "dm", mcpName)
 }
 
 // writeMCPAt writes sin's MCP file under a temp home.
@@ -575,7 +575,7 @@ func TestMCPConfigOverride(t *testing.T) {
 
 	// The environment is cleared; the config key carries the same path.
 	t.Setenv(MCPConfigEnv, "")
-	dir := filepath.Join(home, ".config", "sin")
+	dir := filepath.Join(home, ".config", "dm")
 	writeMCPFileAt(t, filepath.Join(dir, configName), "mcp-config \""+path+"\"\n")
 	m, err = LoadMCP()
 	if err != nil {

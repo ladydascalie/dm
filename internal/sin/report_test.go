@@ -23,7 +23,7 @@ func TestReports(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 
-	dir := filepath.Join(home, ".config", "sin")
+	dir := filepath.Join(home, ".config")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -85,12 +85,12 @@ func TestReports(t *testing.T) {
 				"rounds   off",
 				"dir      " + dir,
 				line("config", filepath.Join(dir, configName), "present"),
-				line("prompt", filepath.Join(dir, "system.md"), "absent"),
+				line("prompt", filepath.Join(dir, promptName), "absent"),
 				line("embedded", "prompts/system.md", "present"),
 				line("fold", "prompts/fold.md", "present"),
-				line("key", filepath.Join(dir, "key"), "absent"),
+				line("key", filepath.Join(dir, keyName), "absent"),
 				line("agents", filepath.Join(home, ".agents", "AGENTS.md"), "absent"),
-				line("tools", filepath.Join(dir, "tools"), "absent"),
+				line("tools", filepath.Join(dir, toolsName), "absent"),
 				line("shipped", filepath.Join(cfg.State, "tools"), "absent"),
 				line("state", cfg.State, "absent"),
 				line("scratch", filepath.Join(cfg.State, "scratch"), "absent"),
@@ -188,7 +188,7 @@ func TestReportShippedTools(t *testing.T) {
 	home := t.TempDir()
 	cfg := Config{
 		Model:     "test/model",
-		Dir:       filepath.Join(home, ".config", "sin"),
+		Dir:       filepath.Join(home, ".config"),
 		State:     t.TempDir(),
 		Workspace: t.TempDir(),
 	}
