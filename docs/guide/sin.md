@@ -157,6 +157,8 @@ A refused settings file answers no report, not even the one that only prints. si
 
 sin keeps no directory of its own. Its settings are sin-named files in dm's config directory, so one place holds them whatever harness reads them.
 
+The `sin-docs` skill carries the same settings in the form an agent reads. dm compiles it into the binary with the kit, so it needs no install. An agent loads it to answer how to change sin.
+
 `sin.kdl` takes one node per line, in the KDL shape dm's own `config.kdl` uses. A node sin does not know is refused with its line. So is a node set twice, and so is a value of the wrong type.
 
 | node | values | what it changes |
@@ -240,5 +242,6 @@ A turn emits one root span. Each model call, tool call, round-cap ask and summar
 - [Keybindings](keybindings.md) explains how a key is named, and what a keymap mode is.
 - [Message log](message-log.md) explains the key sin posts to when it runs beside other agents.
 - [Scripting](scripting.md) explains the shell door into a pane, for a script that drives one.
+- `skills/sin-docs/SKILL.md` is the sin-docs skill. It carries these facts in the form the model reads, so an agent asked how to change sin answers from the skill. An agent reads this page for the detail.
 - `docs/internals/13-harnesses.md` explains why sin is compiled in and provision is not.
 - `dm man` and `dm llms` carry the same switches beside the verbs, and `dm html` renders them as a page.

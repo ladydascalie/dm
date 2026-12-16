@@ -36,10 +36,14 @@ complete install.
 ## sin is not a mount
 
 sin is dm's own harness, so dm compiles what sin needs into its binary. The
-capabilities are builtin tools over dm's CLI, and the `dm-fleet` and `dungeon`
-skills are the files in `internal/provision/kit` (`internal/provision/kit/kit.go#FS`).
+capabilities are builtin tools over dm's CLI. The embedded tree in
+`internal/provision/kit` (`internal/provision/kit/kit.go#FS`) carries three
+skills: `dm-fleet`, `dungeon` and `sin-docs`.
 `internal/sin/skills.go#discoverSkills` reads that embedded tree last, after
 every skill directory, so a project or user skill of the same name still wins.
+sin discovers every `SKILL.md` the embed holds
+(`internal/sin/skills.go#findKitSkillFiles`). A new skill therefore needs one
+row in the kit and no provision mount.
 
 The rule this sets: sin's capabilities and its skills are compiled into dm's
 binary, so provision stays pi and claude, and a mount exists only for a harness
