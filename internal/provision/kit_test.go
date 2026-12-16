@@ -19,6 +19,7 @@ var kitSources = []string{
 	"skills/dm-agent/dm-agent.ts",
 	"skills/dungeon",
 	"skills/dm-fleet",
+	"skills/sin-docs",
 }
 
 // kitRepo is the repo root as this package sees it: the test runs in
