@@ -1,0 +1,244 @@
+# sin
+
+`dm sin` is dm's own chat loop over OpenRouter. The pane holds the conversation, and the tools read, edit and run commands in the workspace. Read this page to start a session, to type at one, and to find the file behind each setting.
+
+sin is dm's harness, so dm compiles it into the binary. It needs no install and no `dm provision` run. A dm update moves sin and its skills with the binary.
+
+The loop reads a session log, calls a model and runs tools. The frame shows the conversation, the line you type into, and the queue a turn has not read yet.
+
+## Start a session
+
+```sh
+dm sin                       # a fresh log for this workspace
+dm sin -s refactor-api       # open that log, or continue it
+dm sin --resume              # pick one of this workspace's logs first
+dm sin --once                # print one frame and exit
+dm sin -p 'what changed?'    # one turn, the answer on stdout
+```
+
+| switch | what it does |
+| --- | --- |
+| `-s name` | names the session log; without it a writing run starts a fresh one |
+| `--resume` | opens this workspace's session picker before the frame, and opens no log until you choose |
+| `--once` | prints one frame and exits |
+| `-p text` | sends one turn, streams the answer to stdout and exits |
+| `--rounds N` | caps this turn at N rounds, so sin asks whether to carry on |
+
+`dm sin -h` prints the same switches with the argument each takes. A session belongs to the directory it was opened in. The same name in two checkouts is two conversations.
+
+A turn needs an OpenRouter key, and so does `--routes`, because the host table carries throughput. A frame and the other reports need none. sin reads the key from `OPENROUTER_API_KEY`, then from `sin-key`, then from pi's `~/.pi/agent/auth.json`. A value that starts with `!` runs as a shell command, and sin uses its output as the key.
+
+`--rounds` sets the round cap for this run. At the cap sin asks Continue or Hand off. Every other setting that decides a turn lives in the config, below.
+
+## The frame keys
+
+`/keybindings` prints this list inside a session. The footer never does.
+
+| key | what it does |
+| --- | --- |
+| `enter` | send the line, or run the command it names |
+| `!` | the shell runs the rest of the line. The model reads the line and its output, and it costs no turn |
+| `esc` | cancel: drop the line, or abort the turn in flight |
+| `ctrl+c` | quit, or abort the turn in flight |
+| `shift+enter` | break the line |
+| `up` / `down` | recall a sent line, newest first |
+| `left` / `right` | move the cursor |
+| `ctrl+a` / `ctrl+e` | cursor to the start or the end of the line |
+| `ctrl+w` | delete the word before the cursor |
+| `ctrl+u` | clear the line |
+| `pgup` / `pgdown` | scroll the conversation half a screen |
+| `home` / `end` | jump to the top or the tail |
+| `ctrl+end` | jump to the tail without losing your place first |
+| `ctrl+g` | edit the line in `$EDITOR` |
+| `ctrl+v` | attach a clipboard image |
+| `ctrl+x` | drop the attachments |
+| `ctrl+t` | show or hide thinking |
+| `ctrl+o` | expand or collapse tool output |
+| `b` | in the timetable panel: open its browser page, or turn following on and off |
+| `s` | in the timetable panel: stop the page |
+| `/` | list the commands |
+| `@` | list the workspace's files |
+
+The command list owns the keys while the line starts with `/`.
+
+| key | what it does |
+| --- | --- |
+| `up` / `down` | move the selection |
+| `tab` | complete the highlighted command |
+| `enter` | run the highlighted command |
+
+The file list owns the keys while the cursor sits in an `@word`. The picker section below carries them.
+
+The session picker owns the keys at `/session` and at `--resume`.
+
+| key | what it does |
+| --- | --- |
+| `enter` | open the session |
+| `ctrl+d` | delete its log |
+| `esc` | close the list, or quit the start-up picker |
+
+## The commands
+
+| command | what it does |
+| --- | --- |
+| `/new [name]` | start a session, or open the named one |
+| `/session [name]` | switch to a session, or list them |
+| `/system-prompt` | show the prompt every call sends |
+| `/timeline` | show the session's timetable |
+| `/keybindings` | show the keys the frame answers |
+| `/fold` | fold the conversation into a summary |
+| `/model` | switch the session's model |
+| `/route` | show the hosts this model could route to |
+| `/reroute` | read the host list again and pin what it ranks |
+| `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
+
+`/sessions` is the plural that dispatches `/session`.
+
+`/timeline` builds the timetable from the log and puts it over the transcript. Inside that panel `b` writes the same table to a page beside the log and opens it in the browser. The page opens held still, so you can read an expanded row. Press `b` again to follow the running turn, then reload the tab once. Press `s` to stop the page from either live state. `pgup` and `pgdown` scroll, and any other key closes the panel.
+
+## The file picker
+
+A typed `@` opens the workspace's files, ranked by the word after it. The tree is read once per workspace and kept, so a second `@` costs nothing. A very large workspace keeps the head of the list and says it was cut.
+
+| key | what it does |
+| --- | --- |
+| `up` / `down` | move the selection |
+| `tab` | complete the highlighted path |
+| `enter` | complete the highlighted path, then a space |
+| `esc` | close the list and leave the line as it is |
+
+A mention is a run of non-space characters whose first character is `@`. The run ends at the next space. Punctuation after a path therefore rides on the token, and that token names no file. End a clause after the mention, or put the punctuation after a space.
+
+A sent line carries the content of every file its mentions name. The line itself arrives as typed, mention and all. Each file arrives beside it as its own part.
+
+| bound | value |
+| --- | --- |
+| one file | 64 KB |
+| one turn | 256 KB |
+
+Files are taken in the order you named them, so a late file may find the turn's budget spent. A part a bound cut carries a line naming the file's real size. A missing file, a directory and a binary file each attach nothing: the token stays a plain word, and the turn's report says why. A relative path is resolved against the workspace. An absolute path is refused unless it sits under the session's scratch directory.
+
+The log keeps paths and not bytes, so each request re-reads the files. An edit after a turn changes what the model reads on the next round.
+
+`ctrl+v` attaches a clipboard image that the same turn carries. `SIN_IMAGE_DIR` moves where the image lands on disk.
+
+## Steering a turn
+
+A turn holds the transcript while it runs. You still have three doors into it.
+
+| line | what happens |
+| --- | --- |
+| plain `enter` | queues a steer. The model reads it after the tool batch it just finished, so it changes the work in flight |
+| `alt+enter` | queues a follow-up. The model reads it when it asks for no more tools, so the turn runs one more call |
+| `alt+up` | takes every queued line back into the line, oldest first, and empties the queue |
+
+The queue paints above the line, so you see what the turn has not read yet. A slash command that only reads runs at once, because it asks the log for what the log already holds. Every other command line refuses with `busy: finish or esc first`. So does every `!` line, because the turn uses the same shell.
+
+`esc` aborts the turn in flight and drops the line. `ctrl+c` does the same, and quits when nothing runs.
+
+## Headless reports
+
+Each switch answers one report and exits. None of them calls the model. Only `--routes` and `-p` need the key.
+
+| switch | what it prints | one command |
+| --- | --- | --- |
+| `--prompt` | the preamble, the context, the skills, the system prompt and the prompt `/fold` sends | `dm sin --prompt` |
+| `--stats` | the timetable of `-s`, or of the log this workspace wrote last | `dm sin --stats -s 20261211-103846` |
+| `--config` | the model, the window, the caps, the directory and each path, present or absent | `dm sin --config` |
+| `--tools` | every registered tool, its exposure and its origin | `dm sin --tools` |
+| `--skills` | every discovered skill, advertised, hidden or unlisted | `dm sin --skills` |
+| `--mcp` | sin's MCP servers and their exposure, with secrets redacted | `dm sin --mcp` |
+| `--routes` | the host table for the current model: the pick, its prices, context, tok/s and latency | `dm sin --routes` |
+| `--mcp-call` | one server, one tool and its text, with no model and no key | `dm sin --mcp-call chrome-devtools list_pages '{}'` |
+
+A refused settings file answers no report, not even the one that only prints. sin prints the file and the line on stderr, and exits non-zero.
+
+## The config
+
+sin keeps no directory of its own. Its settings are sin-named files in dm's config directory, so one place holds them whatever harness reads them.
+
+`sin.kdl` takes one node per line, in the KDL shape dm's own `config.kdl` uses. A node sin does not know is refused with its line. So is a node set twice, and so is a value of the wrong type.
+
+| node | values | what it changes |
+| --- | --- | --- |
+| `model` | a model id | the model every call sends; the default is `deepseek/deepseek-v4.1-flash-1017` |
+| `turn-limit` | an integer of at least 0 | the tokens one turn may spend; unset is no cap |
+| `rounds` | an integer of at least 1 | the rounds before sin asks whether to carry on; unset is no cap |
+| `route-context` | `500k`, `1m`, `250000` or `off` | the context window a routed host must hold |
+| `runtime` | `python3`, `python`, `lua`, `node`, `deno` or `auto` | the interpreter the run tool drives |
+| `mcp-config` | a path | the MCP file this run reads |
+| `skills-hide` | one or more patterns | the skills sin leaves out of the advertisement, by name or glob |
+
+`budget` is refused with a line of its own. sin warns on the model's window instead of summarising on a budget.
+
+Every setting that can move for one run has an environment override. The environment wins over the file.
+
+| variable | what it sets |
+| --- | --- |
+| `SIN_MODEL` | the model |
+| `SIN_TURN_LIMIT` | the turn's token cap |
+| `SIN_ROUNDS` | the round cap; below 1 is refused |
+| `SIN_ROUTE_CONTEXT` | the context floor, in the same grammar as `route-context` |
+| `SIN_RUNTIME` | the interpreter |
+| `SIN_PROMPT` | a prompt file that replaces the embedded prompt and `sin-system.md` |
+| `SIN_TOOLS` | directories of `sin-tool-*` wrappers, read before the config directory |
+| `SIN_MCP_CONFIG` | the MCP file, ahead of `mcp-config` |
+| `SIN_OTEL_ENDPOINT` | the collector that receives sin's spans |
+| `SIN_IMAGE_DIR` | where a pasted image lands |
+| `SIN_BOX` | set it to `0` and sin posts nothing to the message log |
+| `SIN_BUDGET` | dead: sin prints one line saying it is not read |
+
+The frame re-reads `rounds` and `SIN_ROUNDS` at the start of each turn, so a raised allowance lands without a restart. A file that breaks mid-session keeps the last good values and warns once.
+
+## The files
+
+The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm` when `XDG_CONFIG_HOME` is unset. The state directory is `$XDG_STATE_HOME/sin`, or `$HOME/.local/state/sin`. The cache directory is `$XDG_CACHE_HOME/sin`, or `$HOME/.cache/sin`.
+
+| path | what it holds |
+| --- | --- |
+| `sin.kdl` | the settings |
+| `sin-mcp.json` | the MCP server list, in the shape every MCP client uses |
+| `sin-system.md` | the prompt that replaces the embedded one |
+| `sin-key` | the OpenRouter key, or a `!command` that prints it |
+| `sin-tools/` | your own `sin-tool-*` wrappers; sin reads this and never writes it |
+| `<state>/tools` | the wrappers dm ships, written by a registry build |
+| `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and the timeline page beside it |
+| `<cache>/sin/models.json` | the model catalog, which the model picker reads |
+
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes. `dm sin --config` prints each of these paths and whether it exists.
+
+The registry reads every wrapper it finds, in this order: `SIN_TOOLS`, then `sin-tools/`, then `<state>/tools`, then `PATH`. Your own wrapper therefore wins over the shipped copy. The shipped copy needs no install.
+
+## The MCP pool
+
+sin reaches MCP servers through one host per dm session. The host holds one connection per enabled server on one unix socket. Every sin pane in the session asks the host instead of starting its own copy. Four servers over twelve panes therefore cost four processes.
+
+A pane starts the host in the background through `dm mcp ensure`. A host that does not answer is not an error: the pane dials the server itself for that call. A broken pool therefore costs one call and never the session. `dm mcp status -s main` reads the socket and each server's tool count.
+
+`sin-mcp.json` takes the shape every MCP client uses, so a block pasted from a client's README works unchanged. sin adds four keys: `exposure`, `toolExposure`, `timeout` and `description`. A `command` selects stdio and a `url` selects streamable HTTP. A server that names both is refused.
+
+Each server's tools reach the model in one of four ways.
+
+| exposure | what it means |
+| --- | --- |
+| `direct` | declared to the model on every request |
+| `deferred` | not declared; a tool search loads it into a request |
+| `codemode` | not declared; a code script calls it by name |
+| `hidden` | registered and listed, and no door reaches it; `--mcp-call` refuses it |
+
+A server that names no exposure gives its tools `codemode`. `toolExposure` sets one tool or a pattern, and an exact name beats every pattern.
+
+## Trace spans
+
+`SIN_OTEL_ENDPOINT` names the collector sin sends spans to. Unset is off, which is the default. A value that looks wrong leaves tracing off rather than failing the session. Until you set the variable, the timetable panel says `no trace endpoint: set SIN_OTEL_ENDPOINT to a collector to record spans`.
+
+A turn emits one root span. Each model call, tool call, round-cap ask and summary is a child of it. The attributes carry lengths, names and counts: the characters sent, the tokens used, the cost, the argument bytes and the result bytes. They also carry the answer you gave at an ask. They never carry message content, reasoning, tool arguments, tool results or command lines.
+
+## Where the rest is
+
+- [Config](config.md) explains dm's own `config.kdl`, the file beside `sin.kdl`.
+- [Keybindings](keybindings.md) explains how a key is named, and what a keymap mode is.
+- [Message log](message-log.md) explains the key sin posts to when it runs beside other agents.
+- [Scripting](scripting.md) explains the shell door into a pane, for a script that drives one.
+- `docs/internals/13-harnesses.md` explains why sin is compiled in and provision is not.
+- `dm man` and `dm llms` carry the same switches beside the verbs, and `dm html` renders them as a page.
