@@ -17,8 +17,13 @@ import (
 //
 // The worktrunk pin is here for the tests that cut a worktree: worktrunk runs
 // the operator's post-start hook, and that hook outlives the wt command dm
-// waits for. It writes .git/wt into the repo the test is about to remove, so
-// the test must not run the operator's hooks at all.
+// waits for, so it lands after dm's command has returned. The pin is what keeps
+// the operator's hooks from running in the test repo at all.
+//
+// The pin is not what keeps .git/wt out: worktrunk v0.85.1 writes
+// .git/wt/switch-history.json whether or not the pin is set (measured in a
+// scratch repo). TestCutWorktreeSpawnsNoUserHook asserts on an ignored file for
+// that reason, and this pin is what makes that file's absence mean anything.
 func TestMain(m *testing.M) {
 	for _, kv := range []string{
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,

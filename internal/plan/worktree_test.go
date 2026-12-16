@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"dm/internal/testutil"
 )
 
 // hideWorktrunk puts only git on PATH, so the fallback is exercised even on a
@@ -242,10 +244,26 @@ func TestIntegrationWorktreeAttachesAnExistingBranch(t *testing.T) {
 }
 
 // TestCutWorktreeSpawnsNoUserHook proves the cut leaves the operator's
-// worktrunk hooks behind. Those hooks are asynchronous: wt returns before its
-// post-start hook finishes, so a hook writes .git/wt into the test repo after
-// dm's command has returned, and t.TempDir removal then fails with ENOTEMPTY.
-// The wait below is the point: an immediate absence proves nothing.
+// worktrunk hooks behind. The probe is an ignored file, because copying ignored
+// files is what a post-start hook does here: this host's config runs
+// `wt step copy-ignored`. A cut that let the hook run carries the file into the
+// new worktree; a cut that suppresses the hook leaves it behind.
+//
+// The probe is not .git/wt, because .git/wt is written either way. Measured on
+// worktrunk v0.85.1 in a scratch repo, with the same wt argv cutWorktree
+// builds: `wt switch --create` under WORKTRUNK_CONFIG_PATH=/dev/null still
+// writes .git/wt/switch-history.json, holding the source branch and path. So
+// .git/wt appearing is the tool recording where the switch came from, not a
+// hook firing, and the assertion that used to live here could never hold on a
+// host with wt.
+//
+// The limit: this catches a hook that copies ignored files. A hook that only
+// created a path would slip through, so the probe is as specific as the
+// operator's config is.
+//
+// The wait below is the point: wt returns before its post-start hook finishes,
+// so the operator's copy lands after dm's command has returned, and an
+// immediate absence would prove nothing.
 func TestCutWorktreeSpawnsNoUserHook(t *testing.T) {
 	// Name the pin before the race can hide it: without the TestMain entry the
 	// cut below inherits the operator's user config and runs their hooks.
@@ -254,18 +272,35 @@ func TestCutWorktreeSpawnsNoUserHook(t *testing.T) {
 	}
 
 	repo := gitRepo(t)
+	// Only the operator's config would copy this: it is ignored here, so plain
+	// git never checks it out and a hook is the one thing that carries it over.
+	const ignored = "operator-only.ignored"
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(ignored+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ignored), []byte("payload\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", ".gitignore"}, {"commit", "-q", "-m", "ignore"}} {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = testutil.GitEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
 	path := filepath.Join(t.TempDir(), "enc-hook")
 	if err := EnsureIntegrationWorktree(repo, "main", path, "enc/hook"); err != nil {
 		t.Fatal(err)
 	}
 
 	// Not which tool cut the worktree: without wt installed the cut falls back
-	// to plain git, and the assertion still holds.
-	logs := filepath.Join(repo, ".git", "wt")
+	// to plain git, and the copied file never appears either way.
+	copied := filepath.Join(path, ignored)
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(logs); err == nil {
-			t.Fatalf("a worktrunk hook ran in the test repo and wrote %s", logs)
+		if _, err := os.Stat(copied); err == nil {
+			t.Fatalf("the operator's post-start hook ran and copied %s into %s", ignored, path)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
