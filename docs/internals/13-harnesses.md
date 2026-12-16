@@ -42,8 +42,13 @@ skills: `dm-fleet`, `dungeon` and `sin-docs`.
 `internal/sin/skills.go#discoverSkills` reads that embedded tree last, after
 every skill directory, so a project or user skill of the same name still wins.
 sin discovers every `SKILL.md` the embed holds
-(`internal/sin/skills.go#findKitSkillFiles`). A new skill therefore needs one
-row in the kit and no provision mount.
+(`internal/sin/skills.go#findKitSkillFiles`). A new skill therefore needs two
+kit rows, one test row and no provision mount. Give it a row in
+`scripts/kit-copy.sh`, and a word in the `go:embed` line
+(`internal/provision/kit/kit.go#FS`). Add the row in `kitSources`
+(`internal/provision/kit_test.go#kitSources`) that the kit test reads. A skill
+the copy script carries and the embed line omits reaches the tree on disk and
+never the binary.
 
 The rule this sets: sin's capabilities and its skills are compiled into dm's
 binary, so provision stays pi and claude, and a mount exists only for a harness

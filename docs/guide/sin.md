@@ -26,7 +26,7 @@ dm sin -p 'what changed?'    # one turn, the answer on stdout
 
 `dm sin -h` prints the same switches with the argument each takes. A session belongs to the directory it was opened in. The same name in two checkouts is two conversations.
 
-A turn needs an OpenRouter key, and so does `--routes`, because the host table carries throughput. A frame and the other reports need none. sin reads the key from `OPENROUTER_API_KEY`, then from `sin-key`, then from pi's `~/.pi/agent/auth.json`. A value that starts with `!` runs as a shell command, and sin uses its output as the key.
+A turn needs an OpenRouter key, and so does `--routes`, because the host table carries throughput. A frame on a terminal needs the same key. A piped `--once` frame and the other reports need none. sin reads the key from `OPENROUTER_API_KEY`, then from `sin-key`, then from pi's `~/.pi/agent/auth.json`. A value that starts with `!` runs as a shell command, and sin uses its output as the key.
 
 `--rounds` sets the round cap for this run. At the cap sin asks Continue or Hand off. Every other setting that decides a turn lives in the config, below.
 
@@ -147,7 +147,7 @@ Each switch answers one report and exits. None of them calls the model. Only `--
 | `--config` | the model, the window, the caps, the directory and each path, present or absent | `dm sin --config` |
 | `--tools` | every registered tool, its exposure and its origin | `dm sin --tools` |
 | `--skills` | every discovered skill, advertised, hidden or unlisted | `dm sin --skills` |
-| `--mcp` | sin's MCP servers and their exposure, with secrets redacted | `dm sin --mcp` |
+| `--mcp` | sin's MCP servers and their exposure, with each `!command` value redacted | `dm sin --mcp` |
 | `--routes` | the host table for the current model: the pick, its prices, context, tok/s and latency | `dm sin --routes` |
 | `--mcp-call` | one server, one tool and its text, with no model and no key | `dm sin --mcp-call chrome-devtools list_pages '{}'` |
 
@@ -207,7 +207,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm` when `XDG_C
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and the timeline page beside it |
 | `<cache>/sin/models.json` | the model catalog, which the model picker reads |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes. `dm sin --config` prints each of these paths and whether it exists.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`.
 
 The registry reads every wrapper it finds, in this order: `SIN_TOOLS`, then `sin-tools/`, then `<state>/tools`, then `PATH`. Your own wrapper therefore wins over the shipped copy. The shipped copy needs no install.
 
@@ -218,6 +218,8 @@ sin reaches MCP servers through one host per dm session. The host holds one conn
 A pane starts the host in the background through `dm mcp ensure`. A host that does not answer is not an error: the pane dials the server itself for that call. A broken pool therefore costs one call and never the session. `dm mcp status -s main` reads the socket and each server's tool count.
 
 `sin-mcp.json` takes the shape every MCP client uses, so a block pasted from a client's README works unchanged. sin adds four keys: `exposure`, `toolExposure`, `timeout` and `description`. A `command` selects stdio and a `url` selects streamable HTTP. A server that names both is refused.
+
+`dm sin --mcp` redacts an `env` or header value that starts with `!`, and prints any other value in clear. A literal secret in that file therefore reaches the report.
 
 Each server's tools reach the model in one of four ways.
 
