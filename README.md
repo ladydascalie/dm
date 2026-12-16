@@ -11,6 +11,11 @@ agents: a pane reports its state, asks the reader a question, and posts to a
 message log. Every surface drives one JSON action set, so a script or an agent
 works the screen you work.
 
+dm carries its own harness, so one install gives you an agent as well as a
+multiplexer. `dm sin` opens a conversation in the pane, with tools that read,
+edit and run commands in the working directory. It is compiled into the binary:
+there is nothing to install and nothing to link.
+
 ## Install
 
 One line installs the latest release:
@@ -81,6 +86,7 @@ dm restart -s work      # restart server and clients; panes keep running
 dm kill -s work         # stop the server; panes keep running
 dm purge                # remove dead sessions whose panes are gone
 dm reset -s work --force  # discard a session and its panes for a full restart
+dm sin                  # a conversation with dm's own agent, in the pane
 dm plan init            # a plan of units, one worker agent per unit
 dm man                  # the man page, docs/dm.1
 dm llms                 # the one-pass teaching document, docs/llms.txt
@@ -157,6 +163,7 @@ shows.
 | [Panes](docs/guide/panes.md) | How do I split, focus, zoom and close a pane? |
 | [Message log](docs/guide/message-log.md) | How does a pane tell another pane what happened? |
 | [Asks](docs/guide/asks.md) | How does an agent put a question to me? |
+| [sin](docs/guide/sin.md) | How do I talk to the agent dm carries? |
 | [Config](docs/guide/config.md) | Where do I set a node, and what does it change? |
 | [Web](docs/guide/web.md) | How do I watch a session from a browser? |
 
