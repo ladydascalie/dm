@@ -93,7 +93,9 @@ sin resolves the OpenRouter key in this order, and stops at the first hit:
 2. the `sin-key` file in dm's config directory.
 3. the `openrouter` entry in pi's `~/.pi/agent/auth.json`.
 
-A value that starts with `!` runs the rest as a shell command, and sin uses that command's output as the key. A turn needs a key, and so does `--routes`. A frame, `--prompt`, `--stats`, `--config`, `--tools`, `--skills`, `--mcp` and `--mcp-call` need none.
+A value that starts with `!` runs the rest as a shell command, and sin uses that command's output as the key.
+
+An interactive frame in a terminal needs a key. With no key it prints `sin: no OpenRouter key: set OPENROUTER_API_KEY or write <config>/sin-key` and exits 1. `--once` answers with no key, in a terminal or through a pipe, and so do `--prompt`, `--stats`, `--config`, `--tools`, `--skills`, `--mcp` and `--mcp-call`. `--routes`, `-p` and the `/model` picker do.
 
 ## Where sin keeps its files
 
@@ -113,7 +115,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm`. The state 
 | `<state>/mcp.log` | one line per MCP handshake and failure | yes |
 | `<cache>/sin/models.json` | the model catalog the picker and the window read | yes |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. `dm sin --config` prints every one of these paths and whether it exists.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. `dm sin --config` prints the config, prompt, catalog, key, agents, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`.
 
 sin reads the wrappers in this order, and the first `sin-tool-*` that names a tool wins: `SIN_TOOLS`, then `<config>/sin-tools/`, then `<state>/tools/`, then `PATH`. Your own wrapper therefore beats the shipped copy.
 
@@ -187,11 +189,13 @@ Each switch answers one report and exits. None of them calls the model.
 | `--config` | the model, the route floor, the window, the caps, the directory and each path, present or absent | no |
 | `--tools` | every registered tool, its exposure and its origin | no |
 | `--skills` | every discovered skill, advertised, hidden or unlisted | no |
-| `--mcp` | sin's MCP servers and their exposure, with secrets redacted | no |
+| `--mcp` | sin's MCP servers and their exposure | no |
 | `--routes` | the host table for the current model: the pick, its prices, context, tok/s and latency | yes |
 | `--mcp-call` | one server, one tool and its text | no |
 
 `-p text` is the other headless door: one turn, the answer on stdout, and it needs a key. `dm sin --mcp-call chrome-devtools list_pages '{}'` takes three positionals: server, tool, JSON arguments.
+
+`--mcp` redacts a value that is a `!command`, and prints a literal secret in `env` or `headers` in clear. Keep a literal key out of `sin-mcp.json`, or know that `--mcp` prints it.
 
 ## Tools and skills
 

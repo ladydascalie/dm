@@ -146,28 +146,46 @@ func acceptedKDLNodes(t *testing.T, path string) []string {
 	return out
 }
 
-// citedKDLNodes reads every node the skill's settings section names: the first
-// node on each table row, the first word of each line of a kdl block, and every
-// node-shaped code span in the section's prose. The scan is scoped to that
-// section because "model", "rounds" and "runtime" are also a command, a key and
-// a word, and a whole-file scan cannot tell the three apart.
+// nodeLine is a sin.kdl node as a reader writes it: a kebab-case identifier at
+// the start of a line of a KDL block, or the first token of a backticked node
+// citation. That shape is the whole rule, so a word in prose that happens to
+// look like a node is never a citation.
+var nodeLine = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+
+// nodeValue is a value a node citation can carry: a quoted string, a bare
+// integer, a context floor, or a bare word like off or auto. A backticked span
+// whose second token has this shape is a node and its value.
+var nodeValue = regexp.MustCompile(`^(".*"|-?[0-9]+[km]?|[a-z0-9]+)$`)
+
+// citedKDLNodes reads every node the skill names, over the whole body, so a
+// wrong node in the first screen or in a prose line fails as surely as one in
+// the settings table. Three shapes count as a citation:
+//
+//   - the first word of each line of a ```kdl block,
+//   - a node-shaped code span alone in the first cell of a row of a table whose
+//     first column is headed node or mistake, which is how the node table and
+//     the refusal table name theirs,
+//   - a backticked pair of a node-shaped word and a value-shaped second word,
+//     which is how the model line and the wrong-value lines are written.
+//
+// A bare word in prose is not a citation: "model" in a sentence is a noun, and
+// the skill writes prose in sentences.
 func citedKDLNodes(body string) []string {
-	section := sectionText(body, "## The settings file")
-	if section == "" {
-		return nil
-	}
 	seen := map[string]bool{}
 	var out []string
 	add := func(token string) {
 		token = strings.Trim(strings.TrimSpace(token), "`")
-		if !nodeShape.MatchString(token) || seen[token] {
+		if !nodeLine.MatchString(token) || seen[token] {
 			return
 		}
 		seen[token] = true
 		out = append(out, token)
 	}
 	inKDL := false
-	for _, line := range strings.Split(section, "\n") {
+	// tableHead is the first cell of the header row of the table being read, so
+	// a key table or a command table is never mistaken for a node table.
+	tableHead := ""
+	for _, line := range strings.Split(body, "\n") {
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(trimmed, "```kdl"):
@@ -184,20 +202,31 @@ func citedKDLNodes(body string) []string {
 			continue
 		}
 		if strings.HasPrefix(trimmed, "|") {
-			// The node is the first code span of the row's first cell.
-			cell := strings.Split(trimmed, "|")
-			if len(cell) < 2 {
+			if cell := strings.Split(trimmed, "|"); len(cell) >= 2 && tableHead == "" {
+				tableHead = strings.Trim(strings.TrimSpace(cell[1]), "`")
 				continue
 			}
-			if span := firstCodeSpan(cell[1]); span != "" {
-				if field := strings.Fields(span); len(field) > 0 {
-					add(field[0])
+			// A node table row: the header's first cell is node or mistake, and
+			// the row's first cell is one code span holding the node.
+			if tableHead == "node" || tableHead == "mistake" {
+				cell := strings.Split(trimmed, "|")
+				if len(cell) >= 2 {
+					if field := strings.Fields(strings.TrimSpace(cell[1])); len(field) == 1 {
+						add(field[0])
+					}
 				}
 			}
 			continue
 		}
-		for _, span := range codeSpans(trimmed) {
-			add(span)
+		tableHead = ""
+	}
+	// A backticked pair anywhere in the body: a node and the value written after
+	// it. The model line in the first screen and the wrong-value table both take
+	// this shape.
+	for _, span := range codeSpans(body) {
+		field := strings.Fields(span)
+		if len(field) == 2 && nodeLine.MatchString(field[0]) && nodeValue.MatchString(field[1]) {
+			add(field[0])
 		}
 	}
 	return out
@@ -351,20 +380,6 @@ func checkSinDocsFirstScreen(t *testing.T, body string) {
 	}
 }
 
-// sectionText is the text of one markdown section: from the heading line to the
-// next heading of the same level, or the end of the file.
-func sectionText(body, heading string) string {
-	start := strings.Index(body, heading)
-	if start < 0 {
-		return ""
-	}
-	rest := body[start+len(heading):]
-	if end := strings.Index(rest, "\n## "); end >= 0 {
-		return rest[:end]
-	}
-	return rest
-}
-
 // blockText is the text of a Go block: from its opening line to its closing
 // brace at column zero.
 func blockText(src, opening string) string {
@@ -387,15 +402,6 @@ func codeSpans(text string) []string {
 		out = append(out, m[1])
 	}
 	return out
-}
-
-// firstCodeSpan is the text of the first backtick span in one cell.
-func firstCodeSpan(cell string) string {
-	spans := codeSpans(cell)
-	if len(spans) == 0 {
-		return ""
-	}
-	return spans[0]
 }
 
 // readSource reads a file this test reads as text rather than as a package.
