@@ -8,7 +8,7 @@ action.
 `dm attach`). Every verb is one row in a Go table, and `help` is the one word
 answered before the table (`main.go#main`). `dm attach`, or the bare `dm`,
 starts the TUI client and creates the session if needed. Every config file is a
-patch over a built-in default. The table holds 58 rows: `dm help` prints them,
+patch over a built-in default. The table holds 98 rows: `dm help` prints them,
 and `dm <verb> -h` prints one verb's flags.
 
 ## The verb path
@@ -31,22 +31,25 @@ and returns the reply.
 
 ## One table, four surfaces
 
-`cliCommands` (`internal/clidoc/clidoc.go#cliCommands`) holds 58 rows, including
-the subverbs of `layout`, `msg`, `ask`, `secret` and `plugin`. A subverb is a row
-whose name is two words. The group verb `msg` hands its first argument to the
-`msg post` and `msg list` rows.
+`cliCommands` (`internal/clidoc/clidoc.go#cliCommands`) holds 98 rows, including
+the subverbs of `layout`, `msg`, `ask`, `form`, `secret`, `plugin`, `dev`, `mcp`
+and `plan`. A subverb is a row whose name is two words. `(*cmdFlags).parse`
+(`internal/cli/cli.go#cmdFlags.parse`) promotes a known subverb to its own row,
+so `dm msg post` registers the `msg post` flags. An unknown subverb skips the
+parse and reaches the group's dispatcher, which reports the name.
 
 A row (`cliCommand`, `internal/clidoc/clidoc.go#cliCommand`) carries `name`,
 `aliases`, `args`, `summary`, `flags`, `example`, `group` and `extra`. The field
 `extra` is an alternate usage line with its own summary. `cliGroups`
-(`internal/clidoc/clidoc.go#cliGroups`) fixes nine groups in render order:
-Sessions, Layouts, Panes, Windows and workspaces, Observe, Message box, Ask,
-Secrets, Docs.
+(`internal/clidoc/clidoc.go#cliGroups`) fixes twelve groups in render order:
+Sessions, Layouts, Panes, Windows and workspaces, Observe, Dev, Message box,
+Ask, Form, Secrets, Plan, Docs.
 
 `(*cmdFlags).parse` (`internal/cli/cli.go#cmdFlags.parse`) asks the row which
 flags to register, so a verb gets exactly its own flags. A missing `register`
-case panics (`internal/cli/cli.go#cmdFlags.register`). The table generates no
-shell completion.
+case is an error naming the flag, raised when the verb parses
+(`internal/cli/cli.go#cmdFlags.register`). The table generates no shell
+completion.
 
 | renderer | function | surface |
 | --- | --- | --- |
@@ -136,9 +139,9 @@ Do these in order. The row and the flag plumbing must agree, or the tests fail.
 10. Set `manDate` (`internal/clidoc/man.go#manDate`) to today. The man page
     prints it in `.TH`, and the snapshot compares byte for byte.
 11. Regenerate the three snapshots with the commands in the check table.
-    `docs/llms.txt` stays under 500 lines, guarded by `TestLLMSTextStaysOnePass`
+    `docs/llms.txt` stays under 580 lines, guarded by `TestLLMSTextStaysOnePass`
     (`internal/cli/llms_test.go#TestLLMSTextStaysOnePass`). A row that takes the
-    page to 500 means cutting a paragraph in `LLMsText`
+    page to 580 means cutting a paragraph in `LLMsText`
     (`internal/clidoc/llms.go#LLMsText`).
 
 ## The config files

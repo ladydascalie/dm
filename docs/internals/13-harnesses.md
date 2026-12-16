@@ -147,6 +147,285 @@ headless printer draws only `tool` and `result`
 `Agent.Steps` (`internal/sin/agent.go#Agent.Steps`) and appears nowhere, which
 is a gap in the view and not a decision about the wire.
 
+## The frame
+
+`internal/sinview` is sin's host: the frame, the key path and the doors around
+the loop. It is the only package that paints a conversation. It imports
+`internal/sin`, and never the other way. So the loop stays a loop and the view
+stays a view.
+
+`model` (`internal/sinview/view.go#model`) holds everything one frame draws and
+nothing a terminal owns. A test builds one at any size and reads its rows. The
+three parts that matter here are the conversation read from the session log, the
+line the operator types, and the queue a turn has not read.
+
+`model.layoutOf` (`internal/sinview/paint.go#model.layoutOf`) is the one place
+that decides what a frame has room for. The header is pinned to the top. The
+footer, the prompt block and the rule are pinned to the bottom. The body takes
+what is left. Above the prompt sit the attachment strip and the queue block, the
+strip nearest the line. The rule closes the body above them both. A frame too
+short for a piece drops it whole. No row is ever clipped mid glyph.
+`model.frame` (`internal/sinview/paint.go#model.frame`) turns that layout into
+rows of styled runs. `model.view` (`internal/sinview/paint.go#model.view`) is
+the same frame as plain text, which is what a pipe gets.
+
+`live` (`internal/sinview/run.go#live`) is the thin wrapper that implements
+`tui.Live` (`internal/tui/run.go#Live`) over the model, so the frame loop, the
+key decoder and the terminal restore are the ones every dm view uses
+(`internal/tui/run.go#Run`). `sinview.Run` (`internal/sinview/run.go#Run`) picks
+the door. A terminal gets the loop. A pipe or `--once` gets one frame from the
+log, with no loop and no key at all. A headless switch never builds a model:
+`runHeadless` (`internal/sinview/headless.go#runHeadless`) answers instead.
+
+The frame carries no key list of its own. `keySections`
+(`internal/sinview/view.go#keySections`) is the one place the keys are named.
+It groups them by where they are live: the frame, the command picker, the file
+list and the session picker. `/keybindings` paints that list through
+`model.showKeybindings` (`internal/sinview/view.go#model.showKeybindings`). The
+panel is a glance. A scroll key moves it, and any other key puts the session
+back.
+
+Two of the frame's lists own their keys while they are open. `/` opens the
+command picker over `commandTable` (`internal/sinview/view.go#commandTable`),
+which is also the table `model.command`
+(`internal/sinview/view.go#model.command`) dispatches. A command therefore
+cannot exist for one and not the other.
+
+`@` opens the file list, and that list has two readers in two packages. The view
+reads the line up to the caret on every key, and the loop reads whole words
+after the line is sent:
+
+| reader | package | reads | opens on |
+| --- | --- | --- | --- |
+| `mentionToken` (`internal/sinview/files.go#mentionToken`) | `internal/sinview` | the run of non-space runes that ends at the caret | a bare `@`, because nothing follows it yet |
+| `mentionTokens` (`internal/sin/mention.go#mentionTokens`) | `internal/sin` | whole words, after the line is sent | one rune after the `@`, so a line of just `@` attaches nothing |
+
+The two texts differ for that reason and no other. The one-way import is what
+keeps them apart. `internal/sinview` imports `internal/sin`, and sin imports
+nothing of the view, so the grammar is stated in prose twice and the loop's copy
+is the one that decides what a turn carries. `listFiles`
+(`internal/sinview/files.go#listFiles`) builds the view's candidates, and
+`Agent.attach` (`internal/sin/mention.go#Agent.attach`) reads the files the loop
+resolved.
+
+[Pointing at a file](#pointing-at-a-file) owns the rest: the ranking, the two
+caps, the skip and truncation lines, and what the wire sends.
+
+## Steering a running turn
+
+A line typed while a turn runs is not refused. `model.key`
+(`internal/sinview/view.go#model.key`) hands `enter` to `model.enter`
+(`internal/sinview/view.go#model.enter`), which checks `busy` first. A plain
+line steers. A `/` or `!` line that writes still refuses with `busy: finish or
+esc first`, because such a command acts on the session and must not land in a
+turn's transcript. A command that only reads reaches its panel while the turn
+runs (`readsCommand`, `internal/sinview/view.go#readsCommand`).
+`alt+enter` is the other door, through `model.editFrame`
+(`internal/sinview/view.go#model.editFrame`). It queues a follow-up. With no turn
+running, or on a command line, it takes `enter`'s rule instead, because a command
+line is never a message for the model.
+
+The seam is two methods on the agent. `Agent.Steer`
+(`internal/sin/agent.go#Agent.Steer`) is a line the model reads with the results it
+just produced, so it changes the work in flight. `Agent.FollowUp`
+(`internal/sin/agent.go#Agent.FollowUp`) is the operator's next line, read when the
+model asks for no tools, so the turn runs one more call instead of returning.
+Both write to one `queue` (`internal/sin/queue.go#queue`) behind a lock, because
+the key path writes while the turn goroutine reads.
+
+The queue holds two kinds of line in one arrival order, `queueSteer` and
+`queueFollowUp` (`internal/sin/queue.go#queueSteer`). A drain takes one kind and
+leaves the other waiting (`internal/sin/queue.go#queue.drain`), because the two
+are read at different moments of the turn. `Agent.deliver`
+(`internal/sin/agent.go#Agent.deliver`) appends every drained line to the log
+through the same path the opening line takes. So a steer shows in the transcript
+and the model reads it on the next call. It takes the same `@mention` route, so
+a queued line attaches its file too. An empty drain appends nothing, reports
+nothing and counts zero.
+
+Delivery lands at four points in `Agent.TurnTyped`
+(`internal/sin/agent.go#Agent.TurnTyped`).
+
+- A steer already waiting lands before the first model call. A line queued
+  between turns belongs to the turn that follows.
+- A steer that arrived while the answer streamed lands when the model asks for
+  no tools. That turns a finished answer into one more call.
+- A follow-up lands right after that, which keeps it behind steered work still
+  flowing.
+- A steer lands after a tool batch's last result. The model then reads it beside
+  the results it just produced.
+
+A turn cut short leaves its queue alone and says so. `Agent.reportHeld`
+(`internal/sin/agent.go#Agent.reportHeld`) reports one `result` step naming
+what is still waiting, so a line the operator sent is never dropped in silence.
+
+The view paints the queue. `model.queuedRows`
+(`internal/sinview/paint.go#model.queuedRows`) lays one row per waiting line,
+above the attachment strip and above the line. Each row is marked `steer` or
+`follow`, elided to the content width and padded. The block never paints past
+the pane edge. The rows come from `Agent.Queued`
+(`internal/sin/agent.go#Agent.Queued`), which reads the queue without taking it,
+so a repaint can never steal a line. `model.queueLine`
+(`internal/sinview/view.go#model.queueLine`) appends the line to the view's own
+copy as it hands the line over. `model.syncQueued`
+(`internal/sinview/view.go#model.syncQueued`) reads that copy back from the loop
+when a turn ends. That is what makes the lines a cut-short turn kept visible and
+restorable again.
+
+`alt+up` takes the lines back. `model.dequeue`
+(`internal/sinview/view.go#model.dequeue`) calls `Agent.Take`
+(`internal/sin/agent.go#Agent.Take`), which empties the loop's queue and hands
+every line back in arrival order. The view then joins them into the field,
+oldest first. It must empty both copies: a line left in the loop would also be
+delivered, and the operator would read their own words twice.
+
+## The live timetable page
+
+`/timeline` opens the timetable over the transcript. It is the one panel with
+keys of its own, and the keys are two: `b` and `s`
+(`internal/sinview/view.go#model.key`). The header says what each would do next,
+in three states and two keys (`internal/sinview/view.go#model.timelineHeader`):
+
+| state | header says | `b` | `s` |
+| --- | --- | --- | --- |
+| no page | `b open the page` | writes the page and opens it in the browser | nothing special: it closes the panel, as any other key does |
+| armed, held still | `b follow the turn  s stop it` | puts the refresh back and lets the tick follow | stops the page |
+| armed, following | `b hold the page  s stop it` | writes the page once more without the refresh, so it holds still | stops the page |
+
+`internal/sinview/timelinelive.go` is the whole of it. There is no server, no
+port and no goroutine. Every write happens on the loop's own goroutine, from
+`model.tick` (`internal/sinview/view.go#model.tick`) or from the key that
+commanded it, so no writer can outlive the frame. `pagePath`
+(`internal/sinview/timelinelive.go#pagePath`) puts the page beside its log,
+named after the session, so two sessions cannot overwrite each other.
+`model.togglePage` (`internal/sinview/timelinelive.go#model.togglePage`) is `b`:
+it arms the page, or turns following on and off. `model.stopPage`
+(`internal/sinview/timelinelive.go#model.stopPage`) is `s`. Stop is not a step
+in that cycle. An operator who held the page still to read a detail cannot lose
+it to the next press.
+
+A reload discards every `<details>` the operator opened, and no script can put
+that state back. That is why following is a key rather than the default. So
+`model.armPage` (`internal/sinview/timelinelive.go#model.armPage`) opens the
+page as a snapshot, and `model.followTurn`
+(`internal/sinview/timelinelive.go#model.followTurn`) writes the refresh tag in.
+The tag lives inside the document, so a browser only learns about it by loading
+the page. Turning follow on needs one reload of the tab. Turning it off needs
+none, because the next write drops the tag.
+
+The page renders through `renderTimelinePage`
+(`internal/sinview/timelinehtml.go#renderTimelinePage`). It reads the exported
+`sin.Timeline` only, so it draws the same facts the panel draws and cannot reach
+into session state. The refresh element is the one difference
+between a page that follows and one held still. `model.refreshPage`
+(`internal/sinview/timelinelive.go#model.refreshPage`) is the tick's half. It
+writes at most once per `pageEvery`
+(`internal/sinview/timelinelive.go#pageEvery`), and only when the bytes changed.
+An idle session therefore does no disk work at all. A page that is not following is the
+operator's, and the tick never touches it.
+
+`writePageFile` (`internal/sinview/timelinelive.go#writePageFile`) puts the body
+at the path in one step, a temp file beside the target then a rename, mode 0600.
+A reader therefore always sees a whole document, and the page is never more
+readable than the log. A kill runs no defer, so `reapPageTemps`
+(`internal/sinview/timelinelive.go#reapPageTemps`) collects the orphans when the
+page is next armed. It matches the whole temp name shape rather than a prefix,
+so one session cannot reap another's record.
+
+## The MCP pool
+
+One MCP server process per pane is the cost the pool exists to remove. Twelve
+panes over four servers is forty eight processes without it, and four with it.
+`MCPPool` (`internal/sin/mcp_pool.go#MCPPool`) is one host per dm session. It
+holds one client per enabled server.
+
+It is served the way the code bridge is. `MCPPool.Run`
+(`internal/sin/mcp_pool.go#MCPPool.Run`) listens on a unix socket under the
+session's state directory, chmod 0600, beside a nonce file the client must
+carry. `MCPPool.Socket` (`internal/sin/mcp_pool.go#MCPPool.Socket`) names the
+socket, and `MCPPoolServed` (`internal/sin/mcp_pool.go#MCPPoolServed`) and
+`MCPPoolNonceAt` (`internal/sin/mcp_pool.go#MCPPoolNonceAt`) are what a caller
+reads before it decides to start a host or to ask a question. The wire is one
+bounded JSON line each way (`mcpPoolFrameCap`,
+`internal/sin/mcp_pool.go#mcpPoolFrameCap`), and a request names a server, a
+method and the params. Both methods are MCP's own, `tools/list`
+(`internal/sin/mcp_pool.go#mcpPoolListTools`) and `tools/call`
+(`internal/sin/mcp_pool.go#mcpPoolCallTool`), so nothing above the host learns
+whether the server it reached speaks stdio or streamable HTTP.
+
+A server is dialed on first use and held until the host stops, so a host with
+nothing asked of it starts no process. A client that disconnects costs the
+server nothing: the servers belong to the session, not to the pane that asked.
+The host watches its own life in `MCPPool.watch`
+(`internal/sin/mcp_pool.go#MCPPool.watch`). A signal, a cancelled context or the
+loss of the session lock each close it. The lock may be absent for a grace
+period at start, so a host that beat the session survives.
+
+Two doors drive it. `sinview` starts the host for the pane's own session, once,
+in the background, before the frame opens anything. The first registry build
+then dials a host already coming up (`poolAuto`,
+`internal/sinview/pool.go#poolAuto`, and `poolAutostart.start`,
+`internal/sinview/pool.go#poolAutostart.start`). The other door is the verb:
+`dm mcp serve` runs the host in the foreground, `ensure` starts it detached,
+`status` reports what it holds and `stop` signals it (`runMCPVerb`,
+`internal/cli/cli_mcp.go#runMCPVerb`).
+
+A client asks the pool first and falls back to a local dial.
+`dialMCPForTools` (`internal/sin/mcp_tools.go#dialMCPForTools`) connects.
+`openMCPPoolClient` (`internal/sin/mcp_pool_client.go#openMCPPoolClient`)
+returns nil and no error when there is no pool to use, which is the local dial's
+cue. A broken connection falls back once, with one note for the session
+(`internal/sin/mcp_tools.go#registry.poolFallback`). A host error reply on a
+healthy connection is not a fallback: that error is the call's result, and the
+pool stays in use.
+
+## The four exposures
+
+An exposure is how far a tool reaches the model, and `Exposure`
+(`internal/sin/exposure.go#Exposure`) has four values:
+
+| exposure | how the model reaches it |
+| --- | --- |
+| `direct` (`ExposureDirect`, `internal/sin/exposure.go#ExposureDirect`) | declared in the request, every time |
+| `deferred` (`ExposureDeferred`, `internal/sin/exposure.go#ExposureDeferred`) | not declared; a search loads it into a request |
+| `codemode` (`ExposureCodemode`, `internal/sin/exposure.go#ExposureCodemode`) | not declared; a code script calls it by name |
+| `hidden` (`ExposureHidden`, `internal/sin/exposure.go#ExposureHidden`) | registered and shown, and no door reaches it |
+
+A server that names no exposure is `codemode` (`defaultExposure`,
+`internal/sin/exposure.go#defaultExposure`), which is pi's default too. Such a
+server costs no prompt token until a script or a search asks for a tool. The
+file writes the value with `exposure`, and a per tool override with
+`toolExposure` (`mcpDoc.overrides`,
+`internal/sin/mcp_file.go#mcpDoc.overrides`). `MCPServer.exposureFor`
+(`internal/sin/exposure.go#MCPServer.exposureFor`) resolves one tool: an exact
+name beats every pattern, and the first matching pattern wins over later ones.
+`globMatch` (`internal/sin/exposure.go#globMatch`) is the `*` matcher.
+
+The four doors read that one value. `registry.decls`
+(`internal/sin/tools.go#registry.decls`) offers a direct tool and a tool a
+search already loaded, and nothing else. A search reads the catalog of deferred
+MCP tools (`registry.catalog`, `internal/sin/search.go#registry.catalog`).
+`registry.loadTools` (`internal/sin/search.go#registry.loadTools`) declares the
+hits, so the next request sends them and the log records them, which is what
+lets a resumed session declare them too.
+
+A script calls any tool but a hidden one. `registry.scriptCall`
+(`internal/sin/code_tool.go#registry.scriptCall`) goes through
+`registry.callTool` (`internal/sin/tools.go#registry.callTool`), which refuses a
+hidden tool by name for every door at once. `registry.scriptAll`
+(`internal/sin/code_tool.go#registry.scriptAll`) lists what a script may name,
+without the hidden ones and without the script door itself.
+`registry.scriptDescribe` (`internal/sin/code_tool.go#registry.scriptDescribe`)
+refuses a hidden tool with the same sentence a call gives, which is the one
+honest answer for a tool that exists and has no door.
+
+`dm sin --tools` prints every registered tool with its exposure and its origin,
+built exactly as a live registry is (`ReportTools`,
+`internal/sin/report.go#ReportTools`). `dm sin --mcp` prints the file and every
+server with its exposure and overrides (`ReportMCP`,
+`internal/sin/mcp_report.go#ReportMCP`). Every secret there prints as its
+source, never its value.
+
 ## Host routing
 
 sin ranks OpenRouter's hosts and pins each call to the order it ranks. The
@@ -357,3 +636,14 @@ Two honest options when a harness needs typed tools:
   a switch is honest. A registry for one adapter guesses at the second.
 - Do not fork the skill per harness. A sentence that differs belongs in that
   harness's extension, not in a copy of the skill that will drift.
+
+## See also
+
+- [The sin page](../guide/sin.md) for the operator's side of this page: how to
+  start a session, what each key does and which file holds each setting.
+- [Config and the CLI surface](10-config.md#sins-config-file) for `sin.kdl`, its
+  seven nodes and the two environment exceptions.
+- [The client](06-client.md) for the dm view's own keys, which sin's frame does
+  not share.
+- [The protocol](03-protocol.md) for the socket sin's pane reports its session
+  file over, on OSC 7502.

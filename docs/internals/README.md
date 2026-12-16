@@ -110,8 +110,12 @@ before any change that crosses a process.
     check.
 13. [Harnesses](13-harnesses.md). What an agent harness must provide, what a
     second one costs, how sin routes a call to an OpenRouter host, and what a
-    typed `@file` carries. Read it before you add a harness, change the routing
-    or change what a turn attaches.
+    typed `@file` carries. It also owns sin's host: the frame
+    (`internal/sinview`), steering a turn that is already running, the live
+    timetable page, and the MCP pool with its four exposures. Read it before you
+    add a harness, change the routing or change what a turn attaches. Read it
+    too before you touch a key the sin frame answers.
+    [The sin page](../guide/sin.md) is the operator's half of the same subject.
 14. [Dev registry](14-dev.md). Where a dev run keeps its record, and how the
     lock decides it is live. Read it before you change `dm dev` or the port
     evidence.
@@ -125,10 +129,17 @@ before any change that crosses a process.
 Where a change lands follows the same split. 05 owns the bytes a pane produces
 and the screen model over them. 06 owns what the client paints, and the handler
 a bound key runs. 08 owns what leaves the pane toward the message log, the
-desktop or the sidebar. A key binding splits the same way: a row in the keymap,
-which maps each action to its keys, and a handler in 06. A new binding lands in
-10, and new behaviour in 06. A change that claims to make the client faster
-names its tier-3 number, and [Performance](perf.md) says how to take one.
+desktop or the sidebar. 13 owns what sin's own host does: the frame it paints,
+the keys it answers, the queue a running turn reads, the page the timetable
+writes and the pool its servers share.
+
+A key binding splits the same way: a row in the keymap, which maps each action to
+its keys, and a handler in 06. A new binding lands in 10, and new behaviour in
+06. A sin key is the exception. It is listed in `keySections` and handled in
+`internal/sinview`, because it never reaches dm's keymap.
+
+A change that claims to make the client faster names its tier-3 number, and
+[Performance](perf.md) says how to take one.
 
 ## Every page
 
@@ -146,7 +157,7 @@ names its tier-3 number, and [Performance](perf.md) says how to take one.
 | [10 Config and the CLI surface](10-config.md) | Where is the verb table, and how do the config files load? |
 | [11 Layers](11-layers.md) | Which layer may import which, and what enforces it? |
 | [12 Shipping](12-release.md) | How is a release built and versioned, and how does a binary update itself? |
-| [13 Harnesses](13-harnesses.md) | What must an agent harness provide, what does a second one cost, how does sin pick a host, and what does a typed `@file` carry? |
+| [13 Harnesses](13-harnesses.md) | What must an agent harness provide, what does a second one cost, how does sin pick a host, what does a typed `@file` carry, and how does sin steer a turn, follow it in a browser and share one MCP pool? |
 | [14 Dev registry](14-dev.md) | Where does a dev run keep its record, and how does the lock decide it is live? |
 | [15 The plan](15-plan.md) | How does a plan file become a model, and where does a plan change land? |
 | [16 Performance](perf.md) | How is dm measured, what number would make it fail, and how is a keystroke timed to a frame? |
@@ -172,6 +183,8 @@ flowchart TD
   secrets["09 Secrets"]
   config["10 Config"]
   layers["11 Layers"]
+  harness["13 Harnesses: sin's host"]
+  sinGuide["The sin guide"]
 
   entry --> proto
   proto --> server
@@ -186,9 +199,18 @@ flowchart TD
   secrets --> pane
   config --> server
   config --> client
+  config --> harness
+  harness --> sinGuide
+  harness --> client
   server --> pane
   server --> client
 ```
+
+Three arrows are sin's. `config --> harness` is sin reading its own settings out
+of dm's config directory. `harness --> client` is the sin frame painting through
+the terminal runtime `internal/tui`. `harness --> sinGuide` is the operator's
+page, [the sin page](../guide/sin.md), which sits outside this tree because it
+teaches use and this tree explains the code.
 
 ## Checks that catch drift
 
