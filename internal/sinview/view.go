@@ -337,6 +337,13 @@ type model struct {
 	// tail. Every command that opens a panel puts it back at the top.
 	panelScroll int
 
+	// page is the live browser page the timetable panel armed, or nil. It is
+	// written on the tick and nowhere else, so no writer outlives the frame.
+	page *livePage
+	// panelTimeline says the open panel is the timetable, which is the one panel
+	// with a key of its own. Every other panel dismisses on any key.
+	panelTimeline bool
+
 	// log is the transcript's source. agent is the loop a plain line reaches.
 	// open opens another log and its loop, so /new and /session can move.
 	// release ends what the open session started outside this process.
@@ -408,6 +415,10 @@ func (m *model) sessionOpened(o opened) {
 // still has a log to write to and the pane is gone before the file closes. It
 // is safe with no session open, because every close path calls it once.
 func (m *model) sessionClosed() {
+	// The live page draws this log, so it stops with it. It is stopped here as
+	// well as at the switch and at the exit, because the page must never be able
+	// to outlive the file it reads.
+	m.stopPage()
 	log := m.log
 	if log == nil {
 		m.agent, m.release = nil, nil
@@ -475,11 +486,29 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		case "end":
 			m.panelScrollBy(-m.maxOffset())
 			return nil
+		case "b":
+			// The timetable panel's first key: it arms the browser page, pauses
+			// it, or resumes it. The panel stays open, so the header can say
+			// which of the two the key would do next.
+			if m.panelTimeline {
+				m.togglePage()
+				return nil
+			}
+		case "s":
+			// The timetable panel's second key: it stops the page from either
+			// live state. Pause is not a step on the way to stop, so an operator
+			// reading a paused page cannot lose it to the key that made it.
+			if m.panelTimeline && m.pageArmed() {
+				m.stopPage()
+				m.notice, m.noticeErr = "page stopped", false
+				m.redrawTimeline()
+				return nil
+			}
 		}
 	}
 	// The panel is a glance, not a place: any other key puts the session back.
 	if m.panel != nil {
-		m.panel = nil
+		m.panel, m.panelTimeline = nil, false
 		return nil
 	}
 
@@ -1238,6 +1267,9 @@ func (m *model) tick() {
 		m.spin++
 	}
 	m.pollTrace()
+	// The live page is rewritten here, on the loop's own goroutine, so no
+	// writer can outlive the frame it belongs to.
+	m.refreshPage()
 }
 
 // pollTrace raises the exporter's last complaint on the footer, once. The line
@@ -1625,8 +1657,15 @@ func (m *model) completePick(entry commandEntry) {
 // openPanel puts a view over the transcript at its top. A panel longer than the
 // body scrolls from where its title is, so opening one shows its first line.
 func (m *model) openPanel(lines []string) {
-	m.panel = lines
+	m.panel, m.panelTimeline = lines, false
 	m.panelScroll = m.panelBeyond(m.layoutOf())
+}
+
+// openTimelinePanel opens the timetable. It is the one panel with a key of its
+// own, so it says so here rather than making every other panel carry a flag.
+func (m *model) openTimelinePanel(lines []string) {
+	m.openPanel(lines)
+	m.panelTimeline = true
 }
 
 // showSystemPrompt puts the message every call sends over the transcript. It is
@@ -1683,6 +1722,8 @@ var keySections = []struct {
 		{"ctrl+x", "drop the attachments"},
 		{"ctrl+t", "show or hide thinking"},
 		{"ctrl+o", "expand or collapse tool output"},
+		{"b", "in the timetable panel: open, pause or resume its browser page"},
+		{"s", "in the timetable panel: stop the page"},
 		{"/", "list the commands"},
 	}},
 	{"the commands, while the line starts with /", []keyEntry{
@@ -1729,10 +1770,24 @@ func (m *model) showTimeline() {
 	}
 	var b strings.Builder
 	sin.BuildStats(m.log.Transcript()).Render(&b, m.session)
-	lines := []string{"timetable  pgup/pgdown scroll  any key closes"}
+	lines := []string{m.timelineHeader()}
 	lines = append(lines, traceHint(m.traced)...)
 	lines = append(lines, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...)
-	m.openPanel(lines)
+	m.openTimelinePanel(lines)
+}
+
+// timelineHeader is the panel's first row. It teaches the keys this panel answers
+// beyond the scroll keys, and says what each would do next. The page has three
+// states and two keys: b arms it, pauses it, or resumes it, and s stops it from
+// either live state.
+func (m *model) timelineHeader() string {
+	switch {
+	case m.pagePaused():
+		return "timetable  pgup/pgdown scroll  b resume the page  s stop it  any key closes"
+	case m.pageArmed():
+		return "timetable  pgup/pgdown scroll  b pause the page  s stop it  any key closes"
+	}
+	return "timetable  pgup/pgdown scroll  b open the page  any key closes"
 }
 
 // traceHint is what the timeline header adds when this run has no endpoint, and
@@ -1789,7 +1844,10 @@ func (m *model) switchSession(id string) {
 	// and the new log's rows are all unseen until the operator scrolls.
 	m.offset, m.held, m.anchor, m.seen = 0, false, 0, 0
 	m.live, m.think = "", ""
-	m.panel = nil
+	m.panel, m.panelTimeline = nil, false
+	// The page belongs to the log it was made from, so a switch stops it. The
+	// file stays on disk: it is that session's record.
+	m.stopPage()
 	m.prompt, m.caret = nil, 0
 	m.images = nil
 	// A new loop holds a new queue, and the old one's lines belong to the old
