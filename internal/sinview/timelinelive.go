@@ -258,9 +258,21 @@ const pageTempAge = 10 * time.Second
 // session recorded, at a name the operator is never shown. The session tree has
 // no other reaper, because every other door looks for .jsonl.
 //
-// Only this page's own temps are touched, and only ones far older than a write,
-// so a second sin writing this session from another pane keeps its file. A
-// directory that cannot be read is not an error: there is nothing to reap.
+// It removes a file only when the name is this page's temp shape and nothing
+// else: the page's base name, ".tmp-", then exactly 16 lower-case hex
+// characters. A prefix match is not enough, and the reason is not theoretical. A
+// session id is free text, so an operator can name one
+// "work.timeline.html.tmp-0011223344556677", whose page is
+// "work.timeline.html.tmp-0011223344556677.timeline.html". That name starts with
+// session work's temp prefix, and a prefix match therefore deletes another
+// session's record. Matching the whole shape cannot: the remainder after the
+// prefix must be 16 hex characters, and nothing else.
+//
+// The age guard does not cover this and is not meant to. It protects a live
+// second writer of this same page. The other session's page is simply not being
+// written right now, which is what every page that is at rest looks like.
+//
+// A directory that cannot be read is not an error: there is nothing to reap.
 func reapPageTemps(path string) {
 	dir := filepath.Dir(path)
 	prefix := pageTempPrefix(path)
@@ -269,7 +281,7 @@ func reapPageTemps(path string) {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+		if e.IsDir() || !isPageTemp(e.Name(), prefix) {
 			continue
 		}
 		info, err := e.Info()
@@ -278,6 +290,27 @@ func reapPageTemps(path string) {
 		}
 		_ = os.Remove(filepath.Join(dir, e.Name()))
 	}
+}
+
+// isPageTemp reports whether name is exactly one of the temp files pageTemp
+// makes for the page whose prefix this is: the prefix, then 16 lower-case hex
+// characters, and nothing after them.
+//
+// The hex is checked character by character rather than with a regexp, because
+// this runs over a directory listing and the rule is one line: every character
+// is 0 to 9 or a to f.
+func isPageTemp(name, prefix string) bool {
+	rest, ok := strings.CutPrefix(name, prefix)
+	if !ok || len(rest) != 2*pageTempAny {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // refreshPage is the tick's half: throttled, and only a changed page is

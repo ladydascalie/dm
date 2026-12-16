@@ -905,3 +905,133 @@ func write(t *testing.T, path, body string) {
 		t.Fatal(err)
 	}
 }
+
+// victimID is a session name that also looks like session work's temp file,
+// which the operator can type at /new: validSessionID rejects only empty, ".",
+// ".." and names holding a slash or a backslash.
+const victimID = "work.timeline.html.tmp-0011223344556677"
+
+// victimPage is that session's own page, which starts with session work's temp
+// prefix. It is a record this unit never wrote and has no licence to remove.
+func victimPage(dir string) string { return filepath.Join(dir, victimID+".timeline.html") }
+
+// age puts a file past the reaper's guard, which is where any page at rest sits:
+// nobody is writing it, so it is older than pageTempAge within seconds.
+func age(t *testing.T, path string) {
+	t.Helper()
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReaperLeavesAnotherSessionsPageAlone proves the reaper matches the whole
+// temp shape and not a name prefix. A session named "work.timeline.html.tmp-<hex>"
+// has a page that starts with session work's temp prefix, and a prefix match
+// deleted it: that is another session's record, gone for arming one's own page.
+func TestReaperLeavesAnotherSessionsPageAlone(t *testing.T) {
+	dir := t.TempDir()
+	work := filepath.Join(dir, "work.timeline.html")
+	victim := victimPage(dir)
+	write(t, victim, "another session's page, which this unit never wrote")
+	age(t, victim)
+	// A second victim whose page also starts with the prefix, so one sweep
+	// cannot be a fluke of one name.
+	second := filepath.Join(dir, "work.timeline.html.tmp-fedcba9876543210.timeline.html")
+	write(t, second, "a second session's page")
+	age(t, second)
+
+	reapPageTemps(work)
+
+	for _, keep := range []string{victim, second} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("the reaper deleted another session's page %s: %v", filepath.Base(keep), err)
+		}
+	}
+}
+
+// TestReaperThroughTheOperatorDoorLeavesTheVictim is the same repro through the
+// door the operator actually uses: two sessions in one directory, then /timeline
+// and the panel's key on session work.
+func TestReaperThroughTheOperatorDoorLeavesTheVictim(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "work", userRecord("from work"))
+	writeLog(t, dir, victimID, userRecord("a session named like a temp file"))
+	m := modelFor(t, openAt(t, dir, "work"), 100, 40)
+
+	victim := victimPage(dir)
+	write(t, victim, "the victim session's page")
+	age(t, victim)
+
+	armFromThePanel(t, m)
+
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("arming session work deleted %s: %v", filepath.Base(victim), err)
+	}
+	if m.page == nil {
+		t.Fatalf("the page was not armed: %q", m.notice)
+	}
+}
+
+// openAt opens one session under dir, for a test that needs two logs.
+func openAt(t *testing.T, dir, id string) *sin.Session {
+	t.Helper()
+	log, err := sin.OpenSession(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	return log
+}
+
+// TestReaperStillTakesARealOrphan is the positive case: a temp file of the exact
+// shape pageTemp makes, older than the guard, is still reaped. The narrower match
+// must not turn the reaper off.
+func TestReaperStillTakesARealOrphan(t *testing.T) {
+	dir := t.TempDir()
+	work := filepath.Join(dir, "work.timeline.html")
+	orphan := filepath.Join(dir, pageTempPrefix(work)+"0123456789abcdef")
+	write(t, orphan, "a whole page a kill left behind")
+	age(t, orphan)
+
+	reapPageTemps(work)
+
+	if _, err := os.Stat(orphan); err == nil {
+		t.Fatal("the reaper stopped collecting a real orphan")
+	}
+}
+
+// TestIsPageTemp pins the shape check on its own, including the names that must
+// not match. It is the rule the reaper's safety rests on, so it is worth naming
+// every way a name can be near it without being it.
+func TestIsPageTemp(t *testing.T) {
+	const page = "/tmp/x/work.timeline.html"
+	prefix := pageTempPrefix(page)
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"work.timeline.html.tmp-0123456789abcdef", true},
+		{"work.timeline.html.tmp-0000000000000000", true},
+		{"work.timeline.html.tmp-ffffffffffffffff", true},
+		// The victim: another session's page, which starts with the prefix.
+		{"work.timeline.html.tmp-0011223344556677.timeline.html", false},
+		// Another session's page whose id is not even hex.
+		{"work.timeline.html.tmp-not-a-temp-file.timeline.html", false},
+		// Right prefix, wrong remainder.
+		{"work.timeline.html.tmp-", false},
+		{"work.timeline.html.tmp-0123456789abcde", false},
+		{"work.timeline.html.tmp-0123456789abcdef0", false},
+		{"work.timeline.html.tmp-0123456789abcdeg", false},
+		{"work.timeline.html.tmp-0123456789ABCDEF", false},
+		{"work.timeline.html.tmp-0123456789abcde.", false},
+		// Another page entirely.
+		{"other.timeline.html.tmp-0123456789abcdef", false},
+		{"work.timeline.html", false},
+		{"work.jsonl", false},
+	} {
+		if got := isPageTemp(tc.name, prefix); got != tc.want {
+			t.Errorf("isPageTemp(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
