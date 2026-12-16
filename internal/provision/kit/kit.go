@@ -1,7 +1,7 @@
 // Package kit carries the dm teaching kit inside the binary.
 //
-// The kit is four artefacts from this repo: the dm-agent and dungeon-watch
-// extensions and the dm-fleet and dungeon skills. A release tarball has no
+// The kit is five artefacts from this repo: the dm-agent and dungeon-watch
+// extensions and the dm-fleet, dungeon and sin-docs skills. A release tarball has no
 // checkout, so the binary carries its own copy and provision installs that
 // copy. A tarball and the skill it teaches then come from one build.
 //
@@ -21,5 +21,5 @@ import "embed"
 // embed: the copy script copies every file an artefact holds, and a test that
 // demands every copied file must also have it here.
 //
-//go:embed all:dm-agent all:dungeon all:dm-fleet
+//go:embed all:dm-agent all:dungeon all:dm-fleet all:sin-docs
 var FS embed.FS

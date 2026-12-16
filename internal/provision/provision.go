@@ -1,7 +1,7 @@
 // Package provision installs dm's teaching kit into an agent harness.
 //
-// The kit is four artefacts from this repo: the dm-agent and dungeon-watch
-// extensions and the dm-fleet and dungeon skills. The binary carries them with
+// The kit is five artefacts from this repo: the dm-agent and dungeon-watch
+// extensions and the dm-fleet, dungeon and sin-docs skills. The binary carries them with
 // an embed directive (package kit), so `dm provision` installs the teaching the
 // binary was built with and a release tarball needs no checkout. The dm
 // checkout itself may still link its working copy, so an edit there is live at

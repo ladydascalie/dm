@@ -1,0 +1,238 @@
+---
+name: sin-docs
+description: "Use when you ask about sin, dm's chat loop over OpenRouter: which model it runs, where the key comes from, the round or token cap, the context floor, the runtime, skills-hide, MCP servers and their exposures, the frame key bindings, the slash commands, steering a running turn, and where sin keeps its config, state and logs. Names sin.kdl, $XDG_CONFIG_HOME/dm, SIN_MODEL and docs/guide/sin.md."
+---
+
+# sin-docs
+
+This skill is the map. `docs/guide/sin.md` is the page, and it owns the detail. Where the two disagree, the guide wins and this skill is wrong.
+
+## Change the model
+
+Three doors, in the order you reach for them.
+
+| door | what you type | what it changes |
+| --- | --- | --- |
+| standing | `model "vendor/model-id"` in `$XDG_CONFIG_HOME/dm/sin.kdl`, else `~/.config/dm/sin.kdl` | every run from now on |
+| one run | `SIN_MODEL=vendor/model-id dm sin` | this run only, and the environment wins over the file |
+| one session | `/model` typed in the frame | this session's model only; it writes nothing, so the file stays yours |
+
+The quotes are part of the line. A model is a KDL string, so an unquoted id is refused at its own line:
+
+```
+sin: ~/.config/dm/sin.kdl: line 1: model wants a string, got "vendor/model-id"
+```
+
+The built-in default is `DefaultModel` in `internal/sin/config.go`, and it is `deepseek/deepseek-v4.1-flash-1017`. The window and the `/model` picker both read the catalog cache at `$XDG_CACHE_HOME/sin/models.json`, so a missing cache reads as a model with no known window. `/model` needs a key; the file and `SIN_MODEL` do not.
+
+## The settings file
+
+One file holds every sin setting: `sin.kdl` in dm's config directory. One node per line, in the KDL shape dm's own `config.kdl` uses. sin keeps no config directory of its own.
+
+| node | value | what it changes |
+| --- | --- | --- |
+| `model` | a quoted model id | the model every call sends |
+| `turn-limit` | an integer of at least 0, bare or quoted | the tokens one turn may spend; unset is no cap |
+| `rounds` | an integer of at least 1, bare or quoted | the rounds before sin asks whether to carry on; unset is no cap |
+| `route-context` | `500k`, `1m`, `250000` or `off`, bare or quoted | the context window a routed host must hold |
+| `runtime` | a quoted name: `python3`, `python`, `lua`, `node`, `deno` or `auto` | the interpreter the run tool drives |
+| `mcp-config` | a quoted path | the MCP file this run reads |
+| `skills-hide` | one or more quoted patterns | the skills sin leaves out of the advertisement, by name or glob |
+
+```kdl
+model "deepseek/deepseek-v4.1-flash-1017"
+turn-limit 40000
+rounds 8
+route-context 500k
+runtime "python3"
+mcp-config "~/.config/dm/sin-mcp.json"
+skills-hide "htmx-*"
+```
+
+A wrong value is refused at its line, with the file named first:
+
+| mistake | the line sin prints |
+| --- | --- |
+| `budget 500k` | `budget is gone: sin warns on the model's window and folds only when you ask` |
+| an unknown node | `line 1: unknown node "modle"` |
+| a node set twice | `line 2: rounds is set twice` |
+| an unquoted `model` or `runtime` | `line 1: model wants a string, got "vendor/model-id"` |
+| `rounds 0` | `rounds wants a whole number of rounds, at least 1, got "0"` |
+| `turn-limit -1` | `turn-limit wants a non-negative integer, got "-1"` |
+| `route-context big` | `route-context wants 500k, 1m, 250000 or off, got "big"` |
+| `runtime "rust"` | `runtime "rust" is not one of python3, python, lua, node, deno, auto` |
+
+A refused file answers no report, not even the one that only prints. sin prints the file and the line on stderr and exits non-zero.
+
+The frame re-reads `rounds` and `SIN_ROUNDS` at the start of each turn, so a raised allowance lands without a restart. A file that breaks mid-session keeps the last good values and warns once.
+
+## The environment doors
+
+The environment wins over the file, for one run.
+
+| variable | what it sets |
+| --- | --- |
+| `SIN_MODEL` | the model |
+| `SIN_TURN_LIMIT` | the turn's token cap |
+| `SIN_ROUNDS` | the round cap; a value below 1 is refused |
+| `SIN_ROUTE_CONTEXT` | the context floor, in the same grammar as `route-context` |
+| `SIN_RUNTIME` | the interpreter the run tool drives |
+| `SIN_PROMPT` | a prompt file that replaces the embedded prompt and `sin-system.md` |
+| `SIN_TOOLS` | directories of `sin-tool-*` wrappers, read before the config directory |
+| `SIN_MCP_CONFIG` | the MCP file, ahead of `mcp-config` |
+| `SIN_OTEL_ENDPOINT` | the collector that receives sin's spans; unset is off |
+| `SIN_IMAGE_DIR` | where a pasted clipboard image lands |
+| `SIN_BOX` | set it to `0` and sin posts nothing to the message log |
+| `SIN_BUDGET` | dead: sin prints one line saying it no longer reads it |
+
+## The key
+
+sin resolves the OpenRouter key in this order, and stops at the first hit:
+
+1. `OPENROUTER_API_KEY` in the environment.
+2. the `sin-key` file in dm's config directory.
+3. the `openrouter` entry in pi's `~/.pi/agent/auth.json`.
+
+A value that starts with `!` runs the rest as a shell command, and sin uses that command's output as the key.
+
+An interactive frame in a terminal needs a key. With no key it prints `sin: no OpenRouter key: set OPENROUTER_API_KEY or write <config>/sin-key` and exits 1. `--once` answers with no key, in a terminal or through a pipe, and so do `--prompt`, `--stats`, `--config`, `--tools`, `--skills`, `--mcp` and `--mcp-call`. `--routes`, `-p` and the `/model` picker do.
+
+## Where sin keeps its files
+
+The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm`. The state directory is `$XDG_STATE_HOME/sin`, or `$HOME/.local/state/sin`. The cache directory is `$XDG_CACHE_HOME/sin`, or `$HOME/.cache/sin`.
+
+| path | what it holds | sin writes it? |
+| --- | --- | --- |
+| `<config>/sin.kdl` | the settings | no, you do |
+| `<config>/sin-mcp.json` | the MCP server list | no, you do |
+| `<config>/sin-system.md` | the prompt that replaces the embedded one | no, you do |
+| `<config>/sin-key` | the OpenRouter key, or a `!command` that prints it | no, you do |
+| `<config>/sin-tools/` | your own `sin-tool-*` wrappers | no, it only reads |
+| `<config>/themes/` | dm's themes, beside `config.kdl` | no |
+| `<state>/tools/` | the `sin-tool-*` wrappers dm ships | yes, on a registry build |
+| `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and its `*.timeline.html` page | yes |
+| `<state>/scratch/<session>/` | the probe files the tools write | yes |
+| `<state>/mcp.log` | one line per MCP handshake and failure | yes |
+| `<cache>/sin/models.json` | the model catalog the picker and the window read | yes |
+
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. `dm sin --config` prints the config, prompt, catalog, key, agents, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`.
+
+sin reads the wrappers in this order, and the first `sin-tool-*` that names a tool wins: `SIN_TOOLS`, then `<config>/sin-tools/`, then `<state>/tools/`, then `PATH`. Your own wrapper therefore beats the shipped copy.
+
+## The frame keys
+
+`/keybindings` prints this list inside a session.
+
+| key | what it does |
+| --- | --- |
+| `enter` | send the line, or run the command it names |
+| `!` | the shell runs the rest of the line; the model reads it and its output, and it costs no turn |
+| `esc` | cancel: drop the line, or abort the turn in flight |
+| `ctrl+c` | quit, or abort the turn in flight |
+| `shift+enter` | break the line |
+| `up` / `down` | recall a sent line, newest first |
+| `left` / `right` | move the caret |
+| `ctrl+a` / `ctrl+e` | caret to the start or the end of the line |
+| `ctrl+w` | delete the word before the caret |
+| `ctrl+u` | clear the line |
+| `pgup` / `pgdown` | scroll the conversation half a screen |
+| `home` / `end` | jump to the top or the tail |
+| `ctrl+end` | jump to the tail without losing your place first |
+| `ctrl+g` | edit the line in `$EDITOR` |
+| `ctrl+v` | attach a clipboard image |
+| `ctrl+x` | drop the attachments |
+| `ctrl+t` | show or hide thinking |
+| `ctrl+o` | expand or collapse tool output |
+| `b` | in the timetable panel: open its browser page, or turn following on and off |
+| `s` | in the timetable panel: stop the page |
+| `/` | list the commands |
+| `@` | list the workspace's files |
+
+A line that starts with `/` hands the keys to the command list: `up` / `down` move the selection, `tab` completes it, `enter` runs it. The caret inside an `@word` hands them to the file list.
+
+## The slash commands
+
+| command | what it does |
+| --- | --- |
+| `/new` | start a session, or open the named one |
+| `/session` | switch to a session, or list them |
+| `/system-prompt` | show the prompt every call sends |
+| `/timeline` | show the session's timetable |
+| `/keybindings` | show the keys the frame answers |
+| `/fold` | fold the conversation into a summary |
+| `/model` | switch the session's model |
+| `/route` | show the hosts this model could route to |
+| `/reroute` | read the host list again and pin what it ranks |
+| `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
+| `/sessions` | the plural alias that dispatches `/session` |
+
+## Steering a running turn
+
+A turn holds the transcript while it runs. Three doors still reach it.
+
+| line | what happens |
+| --- | --- |
+| plain `enter` | queues a steer; the model reads it after the tool batch it just finished, so it changes the work in flight |
+| `alt+enter` | queues a follow-up; the model reads it when it asks for no more tools, so the turn runs one more call |
+| `alt+up` | takes every queued line back into the line, oldest first, and empties the queue |
+
+The queue paints above the line. A slash command that only reads (`/system-prompt`, `/timeline`, `/keybindings`, `/route`) runs at once, because it asks for what the log already holds. Every other slash command refuses with `busy: finish or esc first`, and so does every `!` line, because the turn uses the same shell. `esc` aborts the turn and drops the line; `ctrl+c` does the same and quits when nothing runs.
+
+## Headless reports
+
+Each switch answers one report and exits. None of them calls the model.
+
+| switch | what it prints | needs a key |
+| --- | --- | --- |
+| `--prompt` | the preamble, the context, the skills, the system prompt and the prompt `/fold` sends | no |
+| `--stats` | the timetable of `-s`, or of the log this workspace wrote last | no |
+| `--config` | the model, the route floor, the window, the caps, the directory and each path, present or absent | no |
+| `--tools` | every registered tool, its exposure and its origin | no |
+| `--skills` | every discovered skill, advertised, hidden or unlisted | no |
+| `--mcp` | sin's MCP servers and their exposure | no |
+| `--routes` | the host table for the current model: the pick, its prices, context, tok/s and latency | yes |
+| `--mcp-call` | one server, one tool and its text | no |
+
+`-p text` is the other headless door: one turn, the answer on stdout, and it needs a key. `dm sin --mcp-call chrome-devtools list_pages '{}'` takes three positionals: server, tool, JSON arguments.
+
+`--mcp` redacts a value that is a `!command`, and prints a literal secret in `env` or `headers` in clear. Keep a literal key out of `sin-mcp.json`, or know that `--mcp` prints it.
+
+## Tools and skills
+
+The builtins are `ask`, `bash`, `box_watch`, `code`, `dm`, `edit`, `read`, `run`, `skill`, `tool_search` and `write`. A builtin name always beats an external wrapper of the same name. The binary also ships five `sin-tool-*` wrappers, `mem`, `plan`, `ved-edit`, `ved-insert` and `ved-sub`, which a registry build materializes into `<state>/tools`.
+
+Discovery for wrappers is the order in the paths section above. Discovery for skills is this order, and the first claim on a name wins:
+
+1. `<workspace>/.agents/skills`
+2. `<workspace>/.pi/skills`
+3. `~/.agents/skills`
+4. `~/.pi/agent/skills`
+5. the kit dm carries inside the binary, last
+
+`skills-hide` marks a matching skill unlisted: it leaves the prompt, and the model can still load it by name when you name it. `disable-model-invocation: true` in a `SKILL.md` makes it hidden instead, and then no door of the model's reaches it. An embedded skill loads by name exactly like a disk skill, and its body names its kit path, `internal/provision/kit/<name>`.
+
+## MCP servers
+
+The list lives in `<config>/sin-mcp.json`, or wherever `mcp-config` or `SIN_MCP_CONFIG` points. It takes the shape every MCP client uses, so a block pasted from a client's README works unchanged. sin adds four keys: `exposure`, `toolExposure`, `timeout` and `description`.
+
+A `command` selects stdio and a `url` selects streamable HTTP. A server that names both is refused, and so is one that names neither.
+
+| exposure | what it means |
+| --- | --- |
+| `direct` | declared to the model on every request |
+| `deferred` | not declared; `tool_search` loads it into a request |
+| `codemode` | not declared; a `code` script calls it by name |
+| `hidden` | registered and listed, and no door reaches it; `--mcp-call` refuses it |
+
+A server that names no exposure gives its tools `codemode`. `toolExposure` sets one tool name or a pattern, and an exact name beats every pattern.
+
+## Where the code is
+
+| file | what lives there |
+| --- | --- |
+| `internal/sin/config.go` | `parseSettings`, `setSetting` and the key resolution: the settings truth |
+| `internal/sin/skills.go` | skill discovery and the hide list |
+| `internal/sinview/view.go` | `commandTable`, `commandAliases` and the frame keys |
+| `docs/guide/sin.md` | the prose page, which owns the detail this skill points at |
+| `docs/internals/13-harnesses.md` | why sin is compiled into dm and provision is not |
+| `internal/provision/kit` | the skills the binary carries, mirrored by `scripts/kit-copy.sh` |
