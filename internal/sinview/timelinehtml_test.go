@@ -6,6 +6,7 @@ package sinview
 
 import (
 	"bytes"
+	"html"
 	"strings"
 	"testing"
 	"time"
@@ -240,5 +241,184 @@ func TestTimelineHTMLReadsTheLocalClock(t *testing.T) {
 	stamp := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC).Local().Format("2006-01-02 15:04:05")
 	if !strings.Contains(out, stamp) {
 		t.Fatalf("the page misses the turn's local start %q:\n%s", stamp, out)
+	}
+}
+
+// TestTimelineHTMLClipsALongDetailToALine proves the waterfall stays a
+// waterfall: a tool call whose argument runs to twelve kilobytes shows one short
+// row, and the whole argument is still on the page, one click away and on the
+// row's title for a hover. No script, so the expander is a <details>.
+func TestTimelineHTMLClipsALongDetailToALine(t *testing.T) {
+	arg := `{"path":"a.txt","pad":"` + strings.Repeat("x", 12*1024) + `"}`
+	recs := []sin.Record{
+		{Kind: "msg", TS: "2026-12-08T22:00:00Z", Msg: &sin.Message{Role: "user", Content: "read the big one"}},
+		{Kind: "msg", TS: "2026-12-08T22:00:01Z", Msg: &sin.Message{Role: "assistant", ToolCalls: []sin.ToolCall{
+			{ID: "c1", Type: "function", Function: sin.FunctionCall{Name: "read", Arguments: arg}},
+		}}},
+		{Kind: "msg", TS: "2026-12-08T22:00:02Z", Msg: &sin.Message{Role: "tool", ToolCallID: "c1", Content: "ok"}},
+	}
+	out := renderHTML(t, recs)
+
+	cell := detailCellWith(t, out, "2 B out")
+
+	// The visible head is one short line: the size and the start of the argument.
+	summary := headOf(t, cell)
+	if n := len([]rune(summary)); n > timelineDetailHead+2 {
+		t.Fatalf("the visible head is %d characters, want about %d", n, timelineDetailHead)
+	}
+	if !strings.HasPrefix(summary, "2 B out") {
+		t.Fatalf("the head lost the size it always shows: %q", summary)
+	}
+	if !strings.Contains(summary, `{"path":"a.txt"`) {
+		t.Fatalf("the head lost the start of the argument: %q", summary)
+	}
+
+	// The whole argument is in the details body, byte for byte.
+	body := preOf(t, cell)
+	if !strings.Contains(body, strings.Repeat("x", 12*1024)) {
+		t.Fatal("the details body lost the full argument")
+	}
+	if !strings.Contains(body, `{"path":"a.txt"`) {
+		t.Fatal("the details body is not the whole argument")
+	}
+	if len(body) < 12*1024 {
+		t.Fatalf("the details body is %d bytes, want the whole %d-byte argument", len(body), 12*1024)
+	}
+
+	// The hover shows the whole thing too, so a reader who never clicks still
+	// has it.
+	// The summary's title carries the whole value for a hover, so a reader who
+	// never clicks still has it. html/template escapes the JSON quotes.
+	full := html.EscapeString("2 B out   " + arg)
+	if !strings.Contains(cell, `title="`+full+`"`) {
+		t.Fatalf("the head carries no title with the full text:\n%s", cell)
+	}
+	// Still script free and self contained.
+	if strings.Contains(out, "<script") || strings.Contains(out, "http://") || strings.Contains(out, "https://") {
+		t.Fatal("the page gained a script or an external asset")
+	}
+}
+
+// detailCell is the first waterfall row's detail cell, as the page drew it.
+func detailCell(t *testing.T, out string) string {
+	t.Helper()
+	return detailCellWith(t, out, "")
+}
+
+// detailCellWith is the first detail cell whose body holds want, or the first
+// cell when want is empty. A transcript puts a model row first, so a test about a
+// tool's row has to name it.
+func detailCellWith(t *testing.T, out, want string) string {
+	t.Helper()
+	for {
+		_, rest, ok := strings.Cut(out, `<td class="detail">`)
+		if !ok {
+			t.Fatalf("the page has no detail cell holding %q", want)
+		}
+		cell, _, ok := strings.Cut(rest, "</td>")
+		if !ok {
+			t.Fatalf("the detail cell is not closed:\n%s", out)
+		}
+		if want == "" || strings.Contains(html.UnescapeString(cell), want) {
+			return cell
+		}
+		out = rest
+	}
+}
+
+// headOf is the visible one-line head inside a detail cell.
+func headOf(t *testing.T, cell string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(cell, "<summary")
+	if !ok {
+		t.Fatalf("the cell has no summary, so nothing is clipped:\n%s", cell)
+	}
+	_, rest, ok = strings.Cut(rest, ">")
+	if !ok {
+		t.Fatalf("the summary tag is not closed:\n%s", cell)
+	}
+	text, _, _ := strings.Cut(rest, "</summary>")
+	return html.UnescapeString(text)
+}
+
+// preOf is the details body inside a detail cell.
+func preOf(t *testing.T, cell string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(cell, "<pre")
+	if !ok {
+		t.Fatalf("the cell has no pre, so the full text is unreachable:\n%s", cell)
+	}
+	_, rest, ok = strings.Cut(rest, ">")
+	if !ok {
+		t.Fatalf("the pre tag is not closed:\n%s", cell)
+	}
+	text, _, _ := strings.Cut(rest, "</pre>")
+	return html.UnescapeString(text)
+}
+
+// TestTimelineHTMLKeepsAShortDetailWhole proves the clip is not a change of
+// content: a detail that fits stays exactly what it was, with no expander to
+// open nothing.
+func TestTimelineHTMLKeepsAShortDetailWhole(t *testing.T) {
+	out := renderHTML(t, htmlFixture())
+	cell := detailCell(t, out)
+	if strings.Contains(cell, "<details") {
+		t.Fatalf("a short detail grew an expander:\n%s", cell)
+	}
+	if !strings.Contains(cell, "100 in (40 fixed) → 10 out") {
+		t.Fatalf("the short detail lost its text:\n%s", cell)
+	}
+	if !strings.Contains(cell, `title="`) {
+		t.Fatal("the short detail carries no title")
+	}
+}
+
+// TestTimelineHTMLIsDeterministicAfterTheClip proves the clip kept the page
+// deterministic: same transcript, byte-identical output, and no timestamp or id
+// of rendering anywhere in the markup the clip added.
+func TestTimelineHTMLIsDeterministicAfterTheClip(t *testing.T) {
+	a := renderHTML(t, htmlFixture())
+	b := renderHTML(t, htmlFixture())
+	if a != b {
+		t.Fatal("two renders of one transcript differ")
+	}
+	if strings.Contains(a, "<script") || bytes.ContainsRune([]byte(a), 0x2014) {
+		t.Fatal("the page carries a script or an em dash")
+	}
+}
+
+// TestTimelineHTMLClipsALongPromptAndFailure proves the same treatment reaches
+// the other two places a value can run long: the prompt line and a failure note.
+func TestTimelineHTMLClipsALongPromptAndFailure(t *testing.T) {
+	long := strings.Repeat("a very long prompt that runs on ", 60)
+	recs := []sin.Record{
+		{Kind: "msg", TS: "2026-12-08T22:00:00Z", Msg: &sin.Message{Role: "user", Content: long}},
+		{Kind: "msg", TS: "2026-12-08T22:00:01Z", Msg: &sin.Message{Role: "assistant", Content: "ok"}},
+		{Kind: "fail", TS: "2026-12-08T22:00:02Z", Note: "provider", Body: long},
+	}
+	out := renderHTML(t, recs)
+
+	_, prompt, ok := strings.Cut(out, `<p class="prompt">`)
+	if !ok {
+		t.Fatalf("the page has no prompt line:\n%s", out)
+	}
+	prompt, _, _ = strings.Cut(prompt, "</p>")
+	if !strings.Contains(prompt, "<details") {
+		t.Fatalf("a long prompt is not clipped:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, strings.Repeat("a very long prompt that runs on ", 60)) {
+		t.Fatal("the prompt lost its full text")
+	}
+
+	_, fail, ok := strings.Cut(out, `<td class="clip">`)
+	if !ok {
+		t.Fatalf("the failure row is not clipped:\n%s", out)
+	}
+	fail, _, _ = strings.Cut(fail, "</td>")
+	if !strings.Contains(fail, "<details") {
+		t.Fatalf("a long failure is not clipped:\n%s", fail)
+	}
+	if !strings.Contains(fail, long) {
+		t.Fatal("the failure lost its full text")
 	}
 }

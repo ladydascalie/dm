@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"dm/internal/sin"
 )
@@ -49,7 +50,24 @@ type timelineSurface struct {
 type timelineFailure struct {
 	At     string
 	Source string
-	Text   string
+	Text   timelineCell
+}
+
+// timelineCell is one line of text the page shows clipped, with the rest of it
+// one click away. Head is what the row shows. Full is the whole text when the
+// head is a clip of it, and empty when the head is all there is, so a short
+// value carries no expander.
+type timelineCell struct {
+	Head string
+	Full string
+}
+
+// Title is the text a hover shows: the whole thing, whether or not it is clipped.
+func (c timelineCell) Title() string {
+	if c.Full != "" {
+		return c.Full
+	}
+	return c.Head
 }
 
 type timelineTurn struct {
@@ -58,7 +76,7 @@ type timelineTurn struct {
 	Dur    string
 	Cost   string
 	Trace  string
-	Prompt string
+	Prompt timelineCell
 	Events []timelineEvent
 }
 
@@ -69,7 +87,7 @@ type timelineEvent struct {
 	Dur    string
 	// Width is the bar's inline width, empty for an event that took no time.
 	Width  template.CSS
-	Detail string
+	Detail timelineCell
 }
 
 type timelineTool struct {
@@ -83,7 +101,7 @@ type timelineFill struct {
 	Size  string
 	Name  string
 	Turn  string
-	Label string
+	Label timelineCell
 }
 
 // timelineHTML renders one timetable as the whole page.
@@ -138,7 +156,7 @@ func newTimelinePage(v sin.Timeline) timelinePage {
 			p.Fails = append(p.Fails, timelineFailure{
 				At:     timelineAt(f.At),
 				Source: f.Source,
-				Text:   f.Text,
+				Text:   timelineSplit(f.Text, timelineFailHead),
 			})
 		}
 	}
@@ -158,7 +176,7 @@ func newTimelinePage(v sin.Timeline) timelinePage {
 			Dur:    timelineDur(t.Dur),
 			Cost:   fmt.Sprintf("$%.5f", t.Cost),
 			Trace:  t.Trace,
-			Prompt: t.Prompt,
+			Prompt: timelineSplit(t.Prompt, timelinePromptHead),
 		}
 		for _, e := range t.Events {
 			turn.Events = append(turn.Events, timelineEvent{
@@ -167,7 +185,7 @@ func newTimelinePage(v sin.Timeline) timelinePage {
 				Offset: timelineOffset(e.Offset),
 				Dur:    timelineDur(e.Dur),
 				Width:  timelineWidth(e.Dur, longest),
-				Detail: timelineDetail(e),
+				Detail: timelineSplit(timelineDetail(e), timelineDetailHead),
 			})
 		}
 		p.Turns = append(p.Turns, turn)
@@ -211,10 +229,34 @@ func newTimelinePage(v sin.Timeline) timelinePage {
 			Size:  sizeBytes(f.Size),
 			Name:  f.Name,
 			Turn:  fmt.Sprintf("turn %d", f.Turn),
-			Label: f.Label,
+			Label: timelineSplit(f.Label, timelineLabelHead),
 		})
 	}
 	return p
+}
+
+// How much of a value the page shows on one line. The head keeps the useful
+// part, which for a tool call is its size and the start of the argument, so a
+// row stays one row however long the argument runs. The whole of it stays one
+// click away, and a hover shows it without a click.
+const (
+	timelineDetailHead = 80
+	timelinePromptHead = 120
+	timelineFailHead   = 96
+	timelineLabelHead  = 60
+)
+
+// timelineSplit cuts text to a one-line head, keeping the whole of it for the
+// expander when there is more. The cut never splits a character.
+func timelineSplit(text string, head int) timelineCell {
+	if len(text) <= head {
+		return timelineCell{Head: text}
+	}
+	cut := head
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return timelineCell{Head: text[:cut] + "…", Full: text}
 }
 
 // timelineLabel is the row's name: a tool's own, "model", "fold", and for a
@@ -314,7 +356,13 @@ func timelineComma(n int) string {
 	return b.String()
 }
 
-var timelineTmpl = template.Must(template.New("timeline").Parse(timelineHTMLText))
+var timelineTmpl = template.Must(template.New("timeline").Parse(timelineCellTmpl + timelineHTMLText))
+
+// timelineCellTmpl is the one shape a clipped value takes: the head on one line
+// with the whole text on its title, and the whole text in a <pre> under a
+// <details> so a click opens it with no script. A value with nothing clipped away
+// is just the head.
+const timelineCellTmpl = `{{define "cell"}}{{if .Full}}<details class="more"><summary title="{{.Full}}">{{.Head}}</summary><pre title="{{.Full}}">{{.Full}}</pre></details>{{else}}<span title="{{.Head}}">{{.Head}}</span>{{end}}{{end}}`
 
 // timelineHTMLText is the page. Every value goes through the template, so a
 // prompt, a tool argument or a trace id cannot carry markup into the document.
@@ -373,7 +421,9 @@ td.when, td.num { color: var(--dim); font-variant-numeric: tabular-nums; }
 .turn-head { display: flex; flex-wrap: wrap; gap: 0 8px; margin: 0; }
 .turn-head .n { font-weight: 700; }
 .turn-head .sep, .turn-head .when { color: var(--dim); }
-.prompt { margin: 4px 0 10px; color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+.prompt { margin: 4px 0 10px; color: var(--dim); overflow-wrap: anywhere; }
+.prompt .q { color: var(--dim); }
+td.clip { overflow-wrap: anywhere; }
 table.wf { table-layout: fixed; margin: 4px 0 6px; }
 table.wf col.off { width: 7ch; }
 table.wf col.name { width: 20ch; }
@@ -382,6 +432,14 @@ table.wf col.detail { width: 34%; }
 table.wf td { vertical-align: middle; }
 table.wf td.off, table.wf td.dur { color: var(--dim); font-variant-numeric: tabular-nums; }
 table.wf td.name { overflow-wrap: anywhere; }
+/* One row is one line: the head is clipped by timelineSplit, and wrap is off so
+   nothing can grow the row back. The whole value opens in place below it. */
+table.wf td.detail { max-width: 34vw; overflow-wrap: anywhere; }
+.more > summary { cursor: pointer; list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary::after { content: " …"; color: var(--dim); }
+.more[open] > summary::after { content: ""; }
+.more > pre { margin: 4px 0 0; padding: 6px 8px; max-width: 100%; max-height: 18em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--track); border-left: 2px solid var(--bar); }
 .track { display: block; height: 12px; background: var(--track); border-radius: 1px; }
 .bar { display: block; height: 12px; background: var(--bar); border-radius: 1px; min-width: 2px; }
 .warn { color: var(--warn); }
@@ -414,7 +472,7 @@ table.wf td.name { overflow-wrap: anywhere; }
 <thead><tr><th>when</th><th>source</th><th>text</th></tr></thead>
 <tbody>
 {{- range .Fails}}
-<tr><td class="when">{{.At}}</td><td class="warn">{{.Source}}</td><td>{{.Text}}</td></tr>
+<tr><td class="when">{{.At}}</td><td class="warn">{{.Source}}</td><td class="clip">{{template "cell" .Text}}</td></tr>
 {{- end}}
 </tbody>
 </table>
@@ -427,7 +485,7 @@ table.wf td.name { overflow-wrap: anywhere; }
 <div class="turn">
 <p class="turn-head"><span class="n">turn {{.N}}</span><span class="sep">·</span><span class="when">{{.When}}</span><span class="sep">·</span><span class="dur">{{.Dur}}</span><span class="sep">·</span><span class="cost">{{.Cost}}</span>{{if .Trace}}<span class="sep">·</span><span class="tid">trace <code>{{.Trace}}</code></span>{{end}}</p>
 {{- if .Prompt}}
-<p class="prompt">"{{.Prompt}}"</p>
+<p class="prompt"><span class="q">"</span>{{template "cell" .Prompt}}<span class="q">"</span></p>
 {{- end}}
 {{- if .Events}}
 <table class="wf">
@@ -440,7 +498,7 @@ table.wf td.name { overflow-wrap: anywhere; }
 <td class="name">{{.Name}}</td>
 <td class="dur">{{.Dur}}</td>
 <td><span class="track">{{if .Width}}<span class="bar" style="{{.Width}}"></span>{{end}}</span></td>
-<td class="detail">{{.Detail}}</td>
+<td class="detail">{{template "cell" .Detail}}</td>
 </tr>
 {{- end}}
 </tbody>
@@ -470,7 +528,7 @@ table.wf td.name { overflow-wrap: anywhere; }
 <thead><tr><th>size</th><th>event</th><th>turn</th><th>what it held</th></tr></thead>
 <tbody>
 {{- range .Fills}}
-<tr><td class="num">{{.Size}}</td><td>{{.Name}}</td><td class="when">{{.Turn}}</td><td>{{.Label}}</td></tr>
+<tr><td class="num">{{.Size}}</td><td>{{.Name}}</td><td class="when">{{.Turn}}</td><td class="clip">{{template "cell" .Label}}</td></tr>
 {{- end}}
 </tbody>
 </table>
