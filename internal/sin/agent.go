@@ -120,9 +120,9 @@ type Tool struct {
 }
 
 // Turn is one thing the loop did: the line the operator sent, a tool call, a
-// tool result, or the gate asking whether to carry on.
+// tool result, the gate asking whether to carry on, or what a turn attached.
 type Turn struct {
-	Kind string // "user", "tool", "result" or "gate"
+	Kind string // "user", "tool", "result", "gate" or "attach"
 	// Name is which door a user line came through: "steer" or "follow-up" for
 	// a line the queue delivered, and empty for the turn's opening line. The
 	// view reads it to tell a mid-turn line from the one that started the turn.
@@ -403,6 +403,13 @@ func (a *Agent) Turn(ctx context.Context, input string) error {
 // differ for a skill: the content is the expanded instructions, the typed line
 // is /skill:name, and that is what the input history recalls. Images are local
 // paths the request turns into content parts.
+//
+// The line is parsed here, before the message is written, because the parse
+// belongs to the turn: input is what the model reads, typed is what the operator
+// wrote, and the paths an @mention named belong to the message. The typed line
+// reaches the log unchanged, so history recalls "@internal/sin/tools.go" and not
+// a line with the paths taken out. A turn whose only content is an attachment is
+// a real turn, the same way an image-only turn is.
 func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []string) (err error) {
 	// The root span opens before anything below can fail, and the defer is what
 	// ends it: every early return in this function, the eight a.fail calls
@@ -412,13 +419,24 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 	defer func() { turn.close(err) }()
 	ctx = turn.ctx
 
-	if input != "" || len(images) > 0 {
-		if err := a.log.appendInput(Message{Role: "user", Content: input, Images: images}, typed); err != nil {
+	// The parse reads the operator's line, not the content, because a skill's
+	// expansion is not something they typed. A line that named no file attaches
+	// nothing and says nothing.
+	att := a.attach(typed)
+
+	if input != "" || len(images) > 0 || len(att.Files) > 0 {
+		if err := a.log.appendInput(Message{Role: "user", Content: input, Images: images, Files: att.Files}, typed); err != nil {
 			return a.fail("turn", err)
 		}
 		// The turn is in the log now; tell the screen before the first token, or
 		// the operator waits through thinking with no sign of their own line.
 		a.report(Turn{Kind: "user"})
+	}
+	// One report line per turn that attached something, or that could not. It
+	// comes after the user line so a view shows the line first and what came with
+	// it second.
+	if att.Report != "" {
+		a.report(Turn{Kind: "attach", Name: "attach", Text: att.Report})
 	}
 	a.hooks.Status(StateWorking, firstLine(input))
 
@@ -600,15 +618,25 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 // steer shows in the transcript and the model reads it on the next call. The
 // count is how the loop knows a follow-up turned a finished answer into one
 // more call; an empty queue appends nothing, reports nothing and counts zero.
+//
+// A queued line is a user line the operator typed, so it obeys the opening
+// line's grammar: an @mention in it attaches its file and reports, exactly as a
+// sent line does. The parse is a scan of one string and the read happens on this
+// goroutine, which is already the turn's, so a queued line costs the queue
+// nothing.
 func (a *Agent) deliver(kind string) (int, error) {
 	items := a.q.drain(kind)
 	for _, it := range items {
-		if err := a.log.appendInput(Message{Role: "user", Content: it.input}, ""); err != nil {
+		att := a.attach(it.input)
+		if err := a.log.appendInput(Message{Role: "user", Content: it.input, Files: att.Files}, ""); err != nil {
 			return 0, err
 		}
 		// The log first: the view renders from it, so the line must be there
 		// before the step tells it to redraw.
 		a.report(Turn{Kind: "user", Name: kind})
+		if att.Report != "" {
+			a.report(Turn{Kind: "attach", Name: "attach", Text: att.Report})
+		}
 	}
 	return len(items), nil
 }
@@ -966,6 +994,9 @@ func (a *Agent) Fold(ctx context.Context) error {
 // requestChars counts what the request is made of, so the timetable can say how
 // much of every prompt is the harness itself. Characters, not tokens: the
 // provider reports the real total, and the split is proportional.
+//
+// A message's attachments count at what the wire will carry for them, so
+// /timeline does not under-report a turn that carried 200 KB of source.
 func requestChars(msgs []Message, decls []ToolDecl, sysChars int) ReqChars {
 	c := ReqChars{Sys: sysChars}
 	if b, err := json.Marshal(decls); err == nil {
@@ -975,7 +1006,7 @@ func requestChars(msgs []Message, decls []ToolDecl, sysChars int) ReqChars {
 		if m.Role == "system" {
 			continue
 		}
-		c.Msgs += len(m.Content) + 8
+		c.Msgs += len(m.Content) + 8 + attachChars(m.Files)
 		for _, call := range m.ToolCalls {
 			c.Msgs += len(call.Function.Name) + len(call.Function.Arguments) + 8
 		}

@@ -34,6 +34,10 @@ type Message struct {
 	// wire turns them into content parts, because the provider has no place for
 	// a path.
 	Images []string `json:"images,omitempty"`
+	// Files are the local paths an @mention attached to a user turn. The log
+	// keeps the paths and never the bytes, so a replay stays small and the
+	// record still says which file the turn read.
+	Files []string `json:"files,omitempty"`
 	// Reasoning is the model's thinking. It never goes back on the wire, so the
 	// log carries it in its own record instead.
 	Reasoning  string     `json:"-"`
@@ -337,15 +341,26 @@ func (c *Client) routeOrder(ctx context.Context) map[string]any {
 }
 
 // wireMessage is one message as the provider reads it. Images become content
-// parts carrying a data URL, because the wire has no place for a local path.
+// parts carrying a data URL, because the wire has no place for a local path, and
+// an attached file becomes one text part carrying its path and its content.
+//
+// The bound is attachFileCap per file and attachTurnCap for the whole turn: a
+// cut part carries a truncation line naming the file's real size, a file that is
+// not valid UTF-8 or that the bound cannot honour carries a skip line naming the
+// path, and neither ever drops a path. A message with files and no images still
+// sends content parts, and a message with neither sends the plain string exactly
+// as before.
 func wireMessage(m Message) map[string]any {
 	out := map[string]any{"role": m.Role}
-	if len(m.Images) == 0 {
+	if len(m.Files) == 0 && len(m.Images) == 0 {
 		out["content"] = m.Content
 	} else {
-		parts := make([]map[string]any, 0, len(m.Images)+1)
+		parts := make([]map[string]any, 0, len(m.Files)+len(m.Images)+1)
 		if m.Content != "" {
 			parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+		}
+		for _, part := range fileParts(m.Files) {
+			parts = append(parts, map[string]any{"type": "text", "text": part})
 		}
 		for _, path := range m.Images {
 			url, err := imageDataURL(path)
@@ -365,6 +380,28 @@ func wireMessage(m Message) map[string]any {
 	}
 	if m.ToolCallID != "" {
 		out["tool_call_id"] = m.ToolCallID
+	}
+	return out
+}
+
+// fileParts is one text part per attached file: the path, then its content or
+// the line that says why there is none. The path leads the part because a model
+// reads a path before it reads code, and a part whose content was cut still says
+// which file it came from.
+//
+// The file is read here on every request, because the log keeps the path and
+// never the bytes. Reading stops at the bound, so a turn that attached 200 KB of
+// source costs 200 KB of reading per round and not the whole tree.
+func fileParts(files []string) []string {
+	shares := attachShares(files)
+	out := make([]string, len(files))
+	for i, path := range files {
+		got := attachText(path, shares[i])
+		body := got.Content
+		if body == "" {
+			body = got.Skip
+		}
+		out[i] = path + "\n" + body
 	}
 	return out
 }

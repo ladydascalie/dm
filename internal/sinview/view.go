@@ -229,6 +229,42 @@ type model struct {
 	pick      int
 	pickQuery string
 
+	// files is the workspace's tree, read once and kept, with filesFor naming
+	// the workspace it was read under and filesDone saying a read finished, so
+	// a mention list reopened costs no second read. filesReading says a read is
+	// out, so a second "@" cannot ask for a duplicate. fileList is the read's
+	// seam: a test points it at its own directory the way catalogPath does for
+	// the model list.
+	//
+	// filesSel and filesQuery are the mention list's selection and the query it
+	// was chosen for, the same pair the command picker keeps. filesCol is the
+	// widest path in the tree and fileOpts is the tree as the filter takes it,
+	// both built once so a paint costs no pass over five thousand paths, and
+	// filesErr is why a read produced nothing. mentionShut and mentionShutAt
+	// are the line and caret the operator's esc dismissed the list at: the list
+	// has no open flag either, and this is the one thing a derivation of the
+	// line cannot say.
+	files        []string
+	fileOpts     []palette.Command
+	filesFor     string
+	filesDone    bool
+	filesReading bool
+	filesErr     error
+	filesCol     int
+	fileList     func(string) filesListed
+	filesSel     int
+	filesQuery   string
+	// filesDropped is how many candidates the enumeration refused because the
+	// @grammar cannot carry them, so the list can say it hid a file rather than
+	// lying about the tree.
+	filesDropped int
+	// filesMatch is the filter's answer for filesMatchQuery, kept so a frame
+	// costs no re-rank of the tree. Derived state, so paint may fill it.
+	filesMatch      []int
+	filesMatchQuery string
+	mentionShut     string
+	mentionShutAt   int
+
 	// images are the local paths attached to the next turn, in the order they
 	// were pasted. editPath is the temp file an editor owns, empty when none
 	// does.
@@ -591,6 +627,55 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		}
 	}
 
+	// The file list is open while the caret sits in a mention token. It sits
+	// after the session and model lists and before the command picker, so one
+	// list holds the frame at a time and the rule the other lists keep is the
+	// rule here: the list keys are the list's, the line is the filter, ctrl+x
+	// drops the attachments, and every other key does nothing at all. A key
+	// that would start a turn, queue a line, run a command or open a second list
+	// never reaches past this block, which is why enter completes here and a
+	// second enter is what sends.
+	if m.mentionOpen() {
+		rows := m.settleFilePick()
+		switch k.Name {
+		case "up":
+			sel := m.filePickSel(rows)
+			if sel > 0 {
+				m.filesSel = sel - 1
+			}
+			return nil
+		case "down":
+			sel := m.filePickSel(rows)
+			if sel < len(rows)-1 {
+				m.filesSel = sel + 1
+			}
+			return nil
+		case "tab":
+			m.insertFile(rows, false)
+			return nil
+		case "enter":
+			m.insertFile(rows, true)
+			return nil
+		case "esc":
+			m.closeMention()
+			return nil
+		}
+		if k.Name == "ctrl+x" {
+			m.clearImages()
+			return nil
+		}
+		if !editsLine(k) {
+			return nil
+		}
+		// The line is the filter, so the edit lands and the list follows it. The
+		// key goes to the line alone: typeKey is exactly the set editsLine
+		// names, so nothing here can send, queue, run a command or open another
+		// list. The tree is asked for after the edit, because the rune that
+		// opens a list this frame did not have is the one that typed the "@".
+		m.typeKey(k)
+		return m.readFiles()
+	}
+
 	// The picker is open while the line is a command being typed. It owns the
 	// three keys a list needs; everything else is the prompt's, so typing, the
 	// backspace that closes it and the esc that clears the line all behave as
@@ -626,6 +711,29 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		m.pick, m.pickQuery = 0, ""
 	}
 
+	// A key that edits the line or moves the caret ends the esc that dismissed a
+	// mention list: the operator is editing again, and a list that stayed shut
+	// through their typing would be a list esc could not re-open. Every other
+	// key leaves the dismissal alone, so a ctrl+t or a scroll does not bring the
+	// list back.
+	if editsLine(k) {
+		m.mentionShut, m.mentionShutAt = "", 0
+	}
+	cmds := m.editFrame(k)
+	// The mention list a key opens hands the read off here: the "@" that opened
+	// it was typed by this key, and the read is a request, so it travels as a
+	// command and never blocks the frame.
+	if m.mentionOpen() {
+		cmds = append(cmds, m.readFiles()...)
+	}
+	return cmds
+}
+
+// editFrame is the router's tail with no list in front of it: the frame's own
+// keys, the history, and then the line. A list never hands a key here, because
+// this is where a turn is started and a command is run; it hands one to typeKey,
+// which is the line alone.
+func (m *model) editFrame(k tui.Key) []tui.Cmd {
 	switch k.Name {
 	case "esc":
 		if m.busy {
@@ -678,14 +786,27 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		// the operator typed is lost to a turn that ends early.
 		m.dequeue()
 		return nil
-	case "shift+enter", "ctrl+j":
-		// A newline is content, not a send: the prompt block breaks its row
-		// here and the caret moves to the start of the next one.
-		m.insert('\n')
 	case "up":
 		m.recallUp()
 	case "down":
 		m.recallDown()
+	default:
+		m.typeKey(k)
+	}
+	return nil
+}
+
+// typeKey applies one key to the line itself: the runes, the backspace, the
+// caret moves and the word delete, and nothing else. It is the whole of
+// editsLine's set and exactly it, so a list that owns the frame hands a key here
+// and can neither start a turn, queue a line, run a command nor open a second
+// list with it.
+func (m *model) typeKey(k tui.Key) {
+	switch k.Name {
+	case "shift+enter", "ctrl+j":
+		// A newline is content, not a send: the prompt block breaks its row
+		// here and the caret moves to the start of the next one.
+		m.insert('\n')
 	case "left":
 		m.caret = max(0, m.caret-1)
 	case "right":
@@ -710,11 +831,10 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 	default:
 		r, ok := printable(k.Name)
 		if !ok {
-			return nil
+			return
 		}
 		m.insert(r)
 	}
-	return nil
 }
 
 // clearImages drops the attachments. It is the one frame key a list lets
@@ -1096,6 +1216,8 @@ func (m *model) apply(msg any) {
 		}
 	case modelCatalog:
 		m.applyCatalog(v)
+	case filesListed:
+		m.applyFiles(v)
 	}
 }
 
@@ -1594,19 +1716,27 @@ func (m *model) pickerOpen() bool {
 
 // commandPickerOpen says the command picker owns the frame: the line is a
 // command being typed, and no other list stands behind it. A list's filter may
-// itself start with a slash, so the line alone is not enough. The key router
-// reads this to decide who owns the keys, and the painter reads it to decide
-// whether the slash wears the picker's accent, so the two cannot drift.
+// itself start with a slash, so the line alone is not enough, and that is why
+// the two flag lists are named here.
+//
+// The file list needs no name: open on the line requires a mention token, whose
+// first rune is "@", and open on the slash requires the line to begin with "/"
+// and hold no space. Both cannot be true of one line, so naming the file list
+// here would be a condition that never decides anything.
+//
+// The key router reads this to decide who owns the keys, and the painter reads
+// it to decide whether the slash wears the picker's accent, so the two cannot
+// drift.
 func (m *model) commandPickerOpen() bool {
 	return !m.resumeOpen && !m.modelOpen && m.pickerOpen()
 }
 
 // blockOpen reports whether something other than the conversation owns the
-// body: a panel, a session picker, the model list, or the command picker. The
-// transcript's window is held only while none of them is open, because each
-// measures its own scroll against the block it paints.
+// body: a panel, a session picker, the model list, the file list, or the command
+// picker. The transcript's window is held only while none of them is open,
+// because each measures its own scroll against the block it paints.
 func (m *model) blockOpen() bool {
-	return m.panel != nil || m.resumeOpen || m.modelOpen || m.pickerOpen()
+	return m.panel != nil || m.resumeOpen || m.modelOpen || m.mentionOpen() || m.pickerOpen()
 }
 
 // pickerQuery is the line after the slash, which is what the filter ranks.
@@ -1726,11 +1856,18 @@ var keySections = []struct {
 		{"b", "in the timetable panel: open its browser page, or turn following on and off"},
 		{"s", "in the timetable panel: stop the page"},
 		{"/", "list the commands"},
+		{"@", "list the workspace's files"},
 	}},
 	{"the commands, while the line starts with /", []keyEntry{
 		{"up / down", "move the selection"},
 		{"tab", "complete the highlighted command"},
 		{"enter", "run the highlighted command"},
+	}},
+	{"the files, while the caret is in an @word", []keyEntry{
+		{"up / down", "move the selection"},
+		{"tab", "complete the highlighted path"},
+		{"enter", "complete the highlighted path, then a space"},
+		{"esc", "close the list and leave the line as it is"},
 	}},
 	{"the session picker, at /session or -r", []keyEntry{
 		{"enter", "open the session"},

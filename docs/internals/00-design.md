@@ -61,7 +61,7 @@ this binary rather than in a second one.
 | --- | --- | --- |
 | a mechanism | dm | the ask store, the box, a pane, a pty |
 | a schedule | `dm plan` | a unit's dependency, a land, a loop |
-| an inference policy | sin | budget, rounds, runtime, when to ask |
+| an inference policy | sin | budget, rounds, runtime, when to ask, what a turn attaches |
 
 The layer test is the mechanical form of the boundary
 (`internal/arch/arch.go#Layers`). The sentence form is shorter. dm never decides

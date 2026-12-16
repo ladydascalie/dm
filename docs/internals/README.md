@@ -109,8 +109,9 @@ before any change that crosses a process.
     binary updates itself. Read it before you cut a tag or change the update
     check.
 13. [Harnesses](13-harnesses.md). What an agent harness must provide, what a
-    second one costs, and how sin routes a call to an OpenRouter host. Read it
-    before you add a harness or change the routing.
+    second one costs, how sin routes a call to an OpenRouter host, and what a
+    typed `@file` carries. Read it before you add a harness, change the routing
+    or change what a turn attaches.
 14. [Dev registry](14-dev.md). Where a dev run keeps its record, and how the
     lock decides it is live. Read it before you change `dm dev` or the port
     evidence.
@@ -145,7 +146,7 @@ names its tier-3 number, and [Performance](perf.md) says how to take one.
 | [10 Config and the CLI surface](10-config.md) | Where is the verb table, and how do the config files load? |
 | [11 Layers](11-layers.md) | Which layer may import which, and what enforces it? |
 | [12 Shipping](12-release.md) | How is a release built and versioned, and how does a binary update itself? |
-| [13 Harnesses](13-harnesses.md) | What must an agent harness provide, what does a second one cost, and how does sin pick a host? |
+| [13 Harnesses](13-harnesses.md) | What must an agent harness provide, what does a second one cost, how does sin pick a host, and what does a typed `@file` carry? |
 | [14 Dev registry](14-dev.md) | Where does a dev run keep its record, and how does the lock decide it is live? |
 | [15 The plan](15-plan.md) | How does a plan file become a model, and where does a plan change land? |
 | [16 Performance](perf.md) | How is dm measured, what number would make it fail, and how is a keystroke timed to a frame? |

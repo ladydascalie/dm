@@ -253,6 +253,8 @@ func (m *model) body(l layout) [][]segment.Seg {
 		rows = m.pickerBody(l)
 	case m.modelOpen:
 		rows = m.pickerBody(l)
+	case m.mentionOpen():
+		rows = m.pickerBody(l)
 	case m.pickerOpen():
 		rows = m.pickerBody(l)
 	default:
@@ -361,6 +363,27 @@ func (m *model) pickerBody(l layout) [][]segment.Seg {
 		rows := m.modelMatches()
 		sel = selIn(rows, m.modelSel)
 		list = m.modelRows(l.width, rows)
+	case m.mentionOpen():
+		// The file list is read the way the model list is: the filter's answer
+		// and the pick as the last key settled it. Paint changes no state, so a
+		// query typed since the last key leaves the selection on the first row
+		// until a key settles it.
+		//
+		// It is the one list a workspace can make long: the tree is capped at
+		// five thousand paths and the body shows a couple of dozen rows, so the
+		// rows are built for the window and not for the list. Ranking is cached
+		// by query for the same reason: a frame that re-ranked five thousand
+		// paths on every tick would spend a turn's frames on a list nobody is
+		// reading.
+		rows := m.fileMatches()
+		sel = m.filePickSel(rows)
+		start, visible := listWindow(len(rows), l.bodyRows, sel)
+		// start is not needed again: fileRows returns exactly the rows that fit
+		// the body, so pickerBlock's own window finds a list no longer than its
+		// budget and keeps the whole of it. The selection stays an index into
+		// the whole list, which is only ever compared against that same
+		// already-fitted length, so it slides nothing.
+		list = m.fileRows(l.width, rows, start, visible)
 	default:
 		matches := m.pickerMatches()
 		sel = m.pickerSel(matches)
@@ -518,12 +541,7 @@ func (m *model) modelNameWidth() int {
 func (m *model) pickerBlock(width, budget int, list [][]segment.Seg, sel int) [][]segment.Seg {
 	airAbove := len(list)+1 <= budget
 	airBelow := len(list)+2 <= budget
-	visible := min(len(list), budget)
-	start := 0
-	if sel >= visible {
-		start = sel - visible + 1
-	}
-	start = min(max(start, 0), max(len(list)-visible, 0))
+	start, visible := listWindow(len(list), budget, sel)
 	out := make([][]segment.Seg, 0, budget)
 	if airAbove {
 		out = append(out, m.ground(width))
@@ -533,6 +551,21 @@ func (m *model) pickerBlock(width, budget int, list [][]segment.Seg, sel int) []
 		out = append(out, m.ground(width))
 	}
 	return out
+}
+
+// listWindow is the slice of a list the block paints: how many rows fit the
+// body and where the slice starts. It is one function so the list that paints
+// every row and the list that paints only these two cannot disagree about which
+// rows the operator is looking at. The head is kept where it can be, because the
+// best matches are there, and the window slides only as far as the selection
+// needs, so the row the operator picked is never the one dropped.
+func listWindow(total, budget, sel int) (start, visible int) {
+	visible = min(total, max(budget, 0))
+	if sel >= visible {
+		start = sel - visible + 1
+	}
+	start = min(max(start, 0), max(total-visible, 0))
+	return start, visible
 }
 
 // The split's shape: the list takes a share of the content width and the
@@ -2362,6 +2395,10 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 	row := fit.rows[at]
 	caretCol := -1
 	text := ""
+	// from is the line's index of text's first rune. A clipped row keeps its
+	// head, so this is the row's start; the caret row drops its head to keep the
+	// caret on the pane, so the head's loss is counted here.
+	from := row.start
 	// opensOnSlash says this row's first cell is the picker's own mark. The
 	// slash names the mode for as long as the picker stands, so it is painted
 	// in the accent and the rest of the row in the line's ink, the way the shell
@@ -2384,15 +2421,24 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 		after = cells.Clip(after, max(room-cells.Cells(before)-cells.Cells(caretCh), 0))
 		caretCol = l.margin + m.promptLead() + cells.Cells(before)
 		text = before + caretCh + after
+		from = caretAt - len([]rune(before))
 		// The head survived the clip, so the row still opens where the line does.
 		opensOnSlash = row.start == 0 && before == whole
 	} else {
 		text = cells.Clip(string(m.prompt[row.start:row.end]), room)
 		opensOnSlash = row.start == 0
 	}
-	if opensOnSlash && m.commandPickerOpen() {
+	switch {
+	case opensOnSlash && m.commandPickerOpen():
 		runs = append(runs, pickerSlashRuns(text, fg, bg)...)
-	} else {
+	case m.mentionOpen():
+		// The mention keeps its own span in the whole line, not in the row's
+		// text: a caret in the middle of the word, or a row that clipped the
+		// token's head, still paints the run that is really there, and an
+		// accent on a half-clipped word would name a token the line does not
+		// hold.
+		runs = append(runs, accentedRuns(text, from, m.mentionSpan(), fg, bg)...)
+	default:
 		runs = append(runs, run(text))
 	}
 	if pad := room - cells.Cells(text); pad > 0 {
@@ -2402,6 +2448,31 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 		runs = append(runs, m.marginSeg())
 	}
 	return rowRun{segs: runs, caret: caretCol}
+}
+
+// accentedRuns lays one row's text with a span of the line in the accent and the
+// rest in the given ink. The span is in the line's own rune indexes and text's
+// first rune is the line's index from, so a token that sits mid-line, crosses a
+// soft wrap or lost its head to a clip is painted where it really is. A row that
+// holds no part of the span is one run.
+func accentedRuns(text string, start int, span mention, fg, bg theme.RGB) []segment.Seg {
+	if span.end <= start {
+		return []segment.Seg{{Text: text, FG: fg, BG: bg}}
+	}
+	whole := []rune(text)
+	lo := min(max(span.start-start, 0), len(whole))
+	hi := min(max(span.end-start, lo), len(whole))
+	out := make([]segment.Seg, 0, 3)
+	if head := string(whole[:lo]); head != "" {
+		out = append(out, segment.Seg{Text: head, FG: fg, BG: bg})
+	}
+	if mark := string(whole[lo:hi]); mark != "" {
+		out = append(out, segment.Seg{Text: mark, FG: th.Palette.BarAccent, BG: bg})
+	}
+	if tail := string(whole[hi:]); tail != "" {
+		out = append(out, segment.Seg{Text: tail, FG: fg, BG: bg})
+	}
+	return out
 }
 
 // pickerSlashRuns lays one row's text with the picker's leading slash in the
@@ -2484,22 +2555,27 @@ func (m *model) stripRow(l layout) []segment.Seg {
 	return m.row(l, segs)
 }
 
-// idleHints is the hint row an empty prompt wears: the two prefixes the field
+// idleHints is the hint row an empty prompt wears: the prefixes the field
 // understands. It is built by the same hintbar every other row uses, so the caps
 // and the pipes match the picker's bar.
 func idleHints() []hintbar.Hint {
 	return []hintbar.Hint{
 		{Keys: []string{"/"}, Label: "commands"},
+		{Keys: []string{"@"}, Label: "files"},
 		{Keys: []string{"!"}, Label: "shell"},
 	}
 }
 
 // promptIdle reports whether the field is the frame's only surface and nothing
-// is typed on it, which is when the footer may teach the two prefixes. A picker
-// or a list owns the line, and a panel owns the body: under any of them the
-// hint would teach keys the frame does not honour, so the hint waits.
+// is typed on it, which is when the footer may teach the prefixes. A picker or a
+// list owns the line, and a panel owns the body: under any of them the hint
+// would teach keys the frame does not honour, so the hint waits. The file list
+// is asked the same way and not by its token alone: a token holds text, so the
+// empty line never opens one, and it is named here so a future door cannot open
+// it on nothing.
 func (m *model) promptIdle() bool {
-	return len(m.prompt) == 0 && !m.pickerOpen() && !m.resumeOpen && !m.modelOpen && m.panel == nil
+	return len(m.prompt) == 0 && !m.pickerOpen() && !m.resumeOpen && !m.modelOpen &&
+		!m.mentionOpen() && m.panel == nil
 }
 
 // footerRow is the row that speaks only when it has something to say: a notice,

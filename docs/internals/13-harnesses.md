@@ -46,6 +46,107 @@ binary, so provision stays pi and claude, and a mount exists only for a harness
 that is not dm. A dm update moves sin's skills with the binary, and sin needs no
 install, no link and no provision run.
 
+## Pointing at a file
+
+A typed `@` names a workspace file, and a sent line carries it. Two decisions
+make that work, and they sit on either side of a one-way import: the view lists
+the paths and writes one into the line, and the agent turns a sent line into
+file content on the wire. `internal/sinview` imports `internal/sin`, and sin
+imports nothing of the view, so the grammar is stated in prose in both readers
+and the agent's copy is the one that decides what a turn attaches.
+
+**The list comes from the line.** `mentionToken`
+(`internal/sinview/files.go#mentionToken`) reads the run of non-space runes that
+ends at the caret, and the run is a mention only when its first rune is `@`, so
+`me@host` opens nothing. A bare `@` opens the list, because the run is a mention
+and the query after it is empty, and every path is then a candidate.
+`mentionOpen` (`internal/sinview/files.go#model.mentionOpen`) derives the open
+state from that token on every key, which is why the list is derived from the
+line and never from an open flag: a space, a backspace past the `@` and a caret
+moved out of the run must each close the list, and an open flag would let those
+three drift out of step with the line the operator sees. `esc` and a completed
+path are the two closures a derivation cannot express, so `model.closeMention`
+records the line and caret they were dismissed at, and the next key `editsLine`
+(`internal/sinview/view.go#editsLine`) accepts drops that record, so the list
+comes back on the operator's next edit and on nothing else.
+
+The list ranks with `palette.Filter` (`internal/palette/match.go#Filter`) over
+one `palette.Command` per path (`internal/palette/palette.go#Command`), so the
+program holds one fuzzy scorer. `model.insertFile`
+(`internal/sinview/files.go#model.insertFile`) replaces the token with `@` and
+the highlighted path: it keeps the `@`, because the agent's reader looks for it
+when the line is sent, and a bare path would attach nothing. Tab leaves the
+caret against the path and enter adds one trailing space, so enter on an open
+list completes and never sends. The completed word still starts with `@`, so the
+token rule alone would hold the list open over the path just taken:
+`model.closeMention` (`internal/sinview/files.go#model.closeMention`) shuts it
+on the completed line and caret, the way `esc` does, and an edit that
+`editsLine` accepts opens it again. `listFiles`
+(`internal/sinview/files.go#listFiles`) reads the tree once per workspace, from
+git's own list when the directory is a repository
+(`internal/sinview/files.go#gitFiles`) and from a walk that skips `.git`,
+`node_modules`, `vendor` and `.dungeon` when it is not
+(`internal/sinview/files.go#walkFiles`). Both stop at `filesCap`
+(`internal/sinview/files.go#filesCap`), and the notice says when the cap cut the
+list.
+
+**The send carries the bytes, the log carries the path.**
+`Agent.TurnTyped` (`internal/sin/agent.go#Agent.TurnTyped`) parses the typed
+line before it writes the message. `mentionTokens`
+(`internal/sin/mention.go#mentionTokens`) is the agent's one reader of the
+grammar, and `mentionPaths` (`internal/sin/mention.go#mentionPaths`) resolves
+each token through the registry's own rule
+(`internal/sin/tools.go#registry.resolve`), so `..` cannot escape the workspace
+and an absolute path is refused outside the session's scratch directory.
+`Agent.attach` (`internal/sin/mention.go#Agent.attach`) reads what resolves. The
+typed line reaches the log unchanged, so `Session.History`
+(`internal/sin/session.go#Session.History`) recalls `@internal/sin/tools.go`
+rather than a rewritten line. `Agent.attach` records the file from the content
+the turn sent, and only when the part carried the whole file. The attach is then
+a read the session did, so a later edit is not refused, while a cut or a binary
+file records no hash at all. A queued steer or follow-up takes the same
+path through `Agent.deliver` (`internal/sin/agent.go#Agent.deliver`), so an
+`@path` in a line sent mid-turn attaches too.
+
+The grammar is stated once in prose in each reader. The two texts differ in two
+places, and both follow from what each side has. The view reads up to the caret,
+so a token is still open while the operator types, and it opens on a bare `@`
+because nothing follows it yet. The agent reads whole words after the line is
+sent, and it wants one rune after the `@`, so a line of just `@` opens a list
+and attaches nothing. Keep both in mind before you edit either comment.
+
+`Message.Files` (`internal/sin/provider.go#Message.Files`) holds the paths and
+no bytes. `wireMessage` (`internal/sin/provider.go#wireMessage`) sends one text
+content part per file, the path then a newline then its content, after the
+content text part and before the images. A message with files and no images
+still sends parts, and a message with neither sends the plain string exactly as
+before.
+
+Two bounds, `attachFileCap` and `attachTurnCap`
+(`internal/sin/mention.go#attachFileCap`): 64 KB for one file and 256 KB for one
+turn, spent in the order the operator named the files (`attachShares`,
+`internal/sin/mention.go#attachShares`). `attachText`
+(`internal/sin/mention.go#attachText`) reads no more than a file's share, so a
+2 GB file costs one stat and at most 64 KB of reading. A part the per-file cap
+cut carries a truncation line that names the file's real size. A part the turn's
+budget cut names the budget instead, and a file the budget never reached carries
+a skip line naming it, so the model can tell the two apart. A binary file keeps
+its part and carries a skip line naming the path. A token naming a missing file
+or a directory attaches nothing: the turn stats it first, the token stays a
+plain word in the message, and the report says why, so no path is dropped in
+silence.
+`fileParts` (`internal/sin/provider.go#fileParts`) re-reads the files on every
+request, because the log kept the paths and not the bytes: an edit after the
+turn changes what the model is shown on the next round.
+
+The loop reports one `attach` step per turn that attached anything or could not
+(`internal/sin/agent.go#Agent.TurnTyped`). No painter handles that step today:
+the live view's stream buffer drops every step kind it does not use, and the
+headless printer draws only `tool` and `result`
+(`internal/sinview/headless.go#stepPrinter`). So the attachment report reaches
+`Agent.Steps` (`internal/sin/agent.go#Agent.Steps`) and appears nowhere, which
+is a gap in the view and not a decision about the wire.
+
 ## Host routing
 
 sin ranks OpenRouter's hosts and pins each call to the order it ranks. The
