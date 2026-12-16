@@ -38,6 +38,10 @@ type timelinePage struct {
 	Tools    []timelineTool
 	Fills    []timelineFill
 	Longest  string
+	// Refresh is whether the page reloads itself. A paused page omits the meta
+	// refresh, so the browser holds the document still and an opened <details>
+	// stays open.
+	Refresh bool
 }
 
 type timelineSurface struct {
@@ -106,8 +110,18 @@ type timelineFill struct {
 
 // timelineHTML renders one timetable as the whole page.
 func timelineHTML(v sin.Timeline) ([]byte, error) {
+	return renderTimelinePage(v, true)
+}
+
+// renderTimelinePage renders the page with or without the meta refresh. The
+// refresh element is the only difference between a page that follows a running
+// turn and one the operator paused: same timetable bytes, same everything else,
+// so pausing cannot change what a reader sees.
+func renderTimelinePage(v sin.Timeline, refresh bool) ([]byte, error) {
 	var b bytes.Buffer
-	if err := timelineTmpl.Execute(&b, newTimelinePage(v)); err != nil {
+	page := newTimelinePage(v)
+	page.Refresh = refresh
+	if err := timelineTmpl.Execute(&b, page); err != nil {
 		return nil, err
 	}
 	return b.Bytes(), nil
@@ -373,8 +387,8 @@ const timelineHTMLText = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="1">
-<title>{{.Session}} · timetable</title>
+{{if .Refresh}}<meta http-equiv="refresh" content="1">
+{{end}}<title>{{.Session}} · timetable</title>
 <style>
 :root {
   --ground: #131313;

@@ -47,6 +47,11 @@ type livePage struct {
 	// advanced only by writes stops bounding anything the moment the page goes
 	// quiet, which is the case the throttle exists for.
 	tried time.Time
+	// paused says the tick must stop rewriting the file. The page was written
+	// one last time with no meta refresh, so the browser holds the document
+	// still and a <details> the operator opened stays open. It is not stopped:
+	// resuming needs nothing but the refresh element back.
+	paused bool
 }
 
 // pagePath is where a session's page lives: beside its log, named after the
@@ -56,24 +61,75 @@ func pagePath(log *sin.Session) string {
 	return filepath.Join(filepath.Dir(log.Path()), log.ID()+".timeline.html")
 }
 
-// togglePage is the panel's key: it opens the live page, or stops the one this
-// session is writing. The panel is drawn again afterwards, because its header
-// says which of the two the key would do next.
+// togglePage is the panel's first key: the page it arms, pauses, or resumes. The
+// three states are one key because they are one thing the operator is holding:
+// the page follows the turn, or it holds still, or it does not exist.
+//
+// The second key, stopPageKey, ends the page from either of the two live states.
+// Pause is not a lick of a cycle that passes through stop: an operator who
+// pauses to read a detail must not lose the page by pressing the key once more.
 func (m *model) togglePage() {
-	if m.pageArmed() {
-		m.stopPage()
-		m.notice, m.noticeErr = "page stopped", false
-	} else {
+	switch {
+	case !m.pageArmed():
 		// A page left over from another log is not this session's to draw.
 		m.page = nil
 		m.armPage()
+	case m.page.paused:
+		m.resumePage()
+	default:
+		m.pausePage()
 	}
-	// The panel is drawn again so its header names what the key would do next.
-	// The scroll position is the operator's, so it is put back: arming the page
-	// must not move the row they were reading.
+	m.redrawTimeline()
+}
+
+// redrawTimeline draws the panel again so its header names what each key would
+// do next. The scroll position is the operator's, so it is put back: a keypress
+// here must not move the row they were reading.
+func (m *model) redrawTimeline() {
 	scroll := m.panelScroll
 	m.showTimeline()
 	m.panelScroll = min(scroll, m.maxOffset())
+}
+
+// pausePage writes the page one last time with no meta refresh and stops the
+// tick rewriting it. The browser then holds the document still, so an opened
+// <details> stays open: the reload is what used to close it.
+func (m *model) pausePage() {
+	p := m.page
+	if p == nil {
+		return
+	}
+	p.paused = true
+	// The last write drops the refresh element and lands the whole timetable as
+	// it stood at this moment, so nothing is lost by holding it still.
+	if err := m.writePage(true); err != nil {
+		m.stopPage()
+		m.notice, m.noticeErr = "page: "+err.Error(), true
+		return
+	}
+	m.notice, m.noticeErr = "page paused: "+p.path, false
+}
+
+// resumePage puts the refresh element back and lets the tick follow the turn
+// again, so a running turn's waterfall grows in place once more.
+func (m *model) resumePage() {
+	p := m.page
+	if p == nil {
+		return
+	}
+	p.paused = false
+	if err := m.writePage(true); err != nil {
+		m.stopPage()
+		m.notice, m.noticeErr = "page: "+err.Error(), true
+		return
+	}
+	m.notice, m.noticeErr = "page "+p.path, false
+}
+
+// pagePaused reports whether this session's page is armed and holding still. A
+// page from another log is neither, whatever the field still holds.
+func (m *model) pagePaused() bool {
+	return m.pageArmed() && m.page.paused
 }
 
 // armPage writes the page, opens it in the browser, and leaves it armed for the
@@ -121,7 +177,7 @@ func (m *model) writePage(force bool) error {
 	if p == nil || m.log == nil || p.session != m.log.ID() {
 		return nil
 	}
-	body, err := renderPage(sin.BuildStats(m.log.Transcript()).Timeline(p.session))
+	body, err := renderPage(sin.BuildStats(m.log.Transcript()).Timeline(p.session), !p.paused)
 	if err != nil {
 		return err
 	}
@@ -143,7 +199,10 @@ func (m *model) writePage(force bool) error {
 // count how often the throttle lets a render through. The tick's cost is the
 // render, not the write, so a test that only watches the file cannot see the
 // throttle fail.
-var renderPage = timelineHTML
+//
+// The second argument is whether the page reloads itself. It is the one thing a
+// paused page changes.
+var renderPage = renderTimelinePage
 
 // writePageFile puts body at path in one step: a temp file in the same
 // directory, then a rename over the target. A reader therefore always sees a
@@ -325,6 +384,11 @@ func (m *model) refreshPage() {
 		return
 	}
 	p := m.page
+	// A paused page is the operator's: the tick must not rewrite it, or the
+	// browser would reload and close the <details> they opened.
+	if p.paused {
+		return
+	}
 	if !p.tried.IsZero() && m.clock().Sub(p.tried) < pageEvery {
 		return
 	}
