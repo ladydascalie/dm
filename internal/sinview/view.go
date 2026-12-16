@@ -487,11 +487,21 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 			m.panelScrollBy(-m.maxOffset())
 			return nil
 		case "b":
-			// The timetable panel's one key: it arms the browser page, or stops
-			// the one this session is already writing. The panel stays open, so
-			// the header can say which of the two the key would do next.
+			// The timetable panel's first key: it arms the browser page, pauses
+			// it, or resumes it. The panel stays open, so the header can say
+			// which of the two the key would do next.
 			if m.panelTimeline {
 				m.togglePage()
+				return nil
+			}
+		case "s":
+			// The timetable panel's second key: it stops the page from either
+			// live state. Pause is not a step on the way to stop, so an operator
+			// reading a paused page cannot lose it to the key that made it.
+			if m.panelTimeline && m.pageArmed() {
+				m.stopPage()
+				m.notice, m.noticeErr = "page stopped", false
+				m.redrawTimeline()
 				return nil
 			}
 		}
@@ -1712,7 +1722,8 @@ var keySections = []struct {
 		{"ctrl+x", "drop the attachments"},
 		{"ctrl+t", "show or hide thinking"},
 		{"ctrl+o", "expand or collapse tool output"},
-		{"b", "in the timetable panel: open or stop its browser page"},
+		{"b", "in the timetable panel: open, pause or resume its browser page"},
+		{"s", "in the timetable panel: stop the page"},
 		{"/", "list the commands"},
 	}},
 	{"the commands, while the line starts with /", []keyEntry{
@@ -1765,12 +1776,16 @@ func (m *model) showTimeline() {
 	m.openTimelinePanel(lines)
 }
 
-// timelineHeader is the panel's first row. It teaches the one key this panel
-// answers beyond the scroll keys, and says which of the two things that key
-// would do next: arm the browser page, or stop the one already armed.
+// timelineHeader is the panel's first row. It teaches the keys this panel answers
+// beyond the scroll keys, and says what each would do next. The page has three
+// states and two keys: b arms it, pauses it, or resumes it, and s stops it from
+// either live state.
 func (m *model) timelineHeader() string {
-	if m.pageArmed() {
-		return "timetable  pgup/pgdown scroll  b stop the page  any key closes"
+	switch {
+	case m.pagePaused():
+		return "timetable  pgup/pgdown scroll  b resume the page  s stop it  any key closes"
+	case m.pageArmed():
+		return "timetable  pgup/pgdown scroll  b pause the page  s stop it  any key closes"
 	}
 	return "timetable  pgup/pgdown scroll  b open the page  any key closes"
 }
