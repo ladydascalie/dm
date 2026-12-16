@@ -8,8 +8,14 @@ package sinview
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"dm/internal/browser"
@@ -80,6 +86,10 @@ func (m *model) armPage() {
 	}
 	path := pagePath(m.log)
 	m.page = &livePage{session: m.log.ID(), path: path}
+	// A kill runs no defer, so the temps an interrupted write left are reaped
+	// here: arming is the first moment this session is known to be live again,
+	// and the only moment worth the directory read.
+	reapPageTemps(path)
 	if err := m.writePage(true); err != nil {
 		m.stopPage()
 		m.notice, m.noticeErr = "page: "+err.Error(), true
@@ -142,44 +152,132 @@ var renderPage = timelineHTML
 // one thing that makes it reload at all.
 //
 // The temp file sits beside the target because a rename across filesystems is a
-// copy, and a copy is the window this exists to close. Its mode is 0600 before
-// the rename, so the page is never more readable than the log, whatever mode an
-// older copy had. Every failure removes it.
+// copy, and a copy is the window this exists to close. Its mode is 0600, so the
+// page is never more readable than the log, whatever mode an older copy had.
+//
+// Removal is the default and the rename is the one exception. An error returns
+// through the deferred remove, and so does a panic, so the only exit that keeps
+// a file is the one that made the page. A kill runs no defer at all, which is
+// what reapPageTemps is for.
 func writePageFile(path string, body []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-")
+	f, err := pageTemp(path)
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
-	// CreateTemp already asks for 0600, and the mode is set anyway: a page
-	// holding prompts and tool arguments must not depend on a helper's default
-	// for how readable it is.
+	renamed := false
+	defer func() {
+		// The one exit that keeps the temp file is the one that renamed it into
+		// the page. Everything else, error or panic, drops it here.
+		if !renamed {
+			_ = os.Remove(tmp)
+		}
+	}()
+	// The mode is set on the descriptor rather than left to creation, so the
+	// page is 0600 whatever the process's umask is. It holds prompts and tool
+	// arguments in plaintext.
 	if err := f.Chmod(0o600); err != nil {
-		return pageTempFailed(f, tmp, err)
+		_ = f.Close()
+		return err
 	}
 	if _, err := f.Write(body); err != nil {
-		return pageTempFailed(f, tmp, err)
+		_ = f.Close()
+		return err
 	}
-	if err := f.Sync(); err != nil {
-		return pageTempFailed(f, tmp, err)
+	if err := pageSync(f); err != nil {
+		_ = f.Close()
+		return err
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
+	renamed = true
 	return nil
 }
 
-// pageTempFailed drops a temp file that never became the page, so a failed write
-// leaves no stray file beside the log.
-func pageTempFailed(f *os.File, tmp string, err error) error {
-	_ = f.Close()
-	_ = os.Remove(tmp)
-	return err
+// pageSync flushes a temp file to disk before the rename. It is a variable so a
+// test can prove the write drops its temp file on an exit that is not an error
+// return, which is the panic the deferred remove exists for.
+var pageSync = (*os.File).Sync
+
+// pageTempAny is how much entropy a temp file's name carries. Eight bytes is
+// far more than two live writers need to miss each other.
+const pageTempAny = 8
+
+// pageTemp creates the page's temp file beside it, mode 0600, and returns it.
+//
+// The name is built here instead of by os.CreateTemp, which reads its pattern's
+// last '*' as the place for its random string: a session id holding a '*' moves
+// that random part into the middle of the name, and the temp file then carries
+// no name a reaper can match back to its session. Built here, the name is
+// always <page>.tmp-<random>, whatever the session is called.
+func pageTemp(path string) (*os.File, error) {
+	dir := filepath.Dir(path)
+	prefix := pageTempPrefix(path)
+	for range 100 {
+		var raw [pageTempAny]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return nil, err
+		}
+		name := filepath.Join(dir, prefix+hex.EncodeToString(raw[:]))
+		f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			return f, nil
+		}
+		// A name already taken is the one failure worth another try: another
+		// writer, or a kill's orphan, got there first.
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	}
+	return nil, fmt.Errorf("page: no free temp name beside %s", path)
+}
+
+// pageTempPrefix is the name every temp file for this page starts with, so one
+// session's files can be told apart from another's in the shared directory.
+func pageTempPrefix(path string) string {
+	return filepath.Base(path) + ".tmp-"
+}
+
+// pageTempAge is how old a temp file must be before anything reaps it. It guards
+// the one case that is not an orphan: a second sin writing this same session
+// from another pane, whose temp file is live while it writes.
+//
+// One write holds its temp from creation to rename, which is one write and one
+// sync: about 300us for a 1.4 MB page. Ten seconds is thirty thousand times
+// that, so no write that is still running can be collected, and an orphan from a
+// kill is gone the next time the page is armed.
+const pageTempAge = 10 * time.Second
+
+// reapPageTemps removes the temp files a killed write left beside the page. A
+// kill runs no defer, so this is the only thing that collects them: an orphan is
+// a whole page, which is a second copy of every prompt and tool argument the
+// session recorded, at a name the operator is never shown. The session tree has
+// no other reaper, because every other door looks for .jsonl.
+//
+// Only this page's own temps are touched, and only ones far older than a write,
+// so a second sin writing this session from another pane keeps its file. A
+// directory that cannot be read is not an error: there is nothing to reap.
+func reapPageTemps(path string) {
+	dir := filepath.Dir(path)
+	prefix := pageTempPrefix(path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || time.Since(info.ModTime()) < pageTempAge {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, e.Name()))
+	}
 }
 
 // refreshPage is the tick's half: throttled, and only a changed page is

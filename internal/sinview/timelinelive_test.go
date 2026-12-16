@@ -8,6 +8,7 @@ package sinview
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"io"
 	"os"
 	"path/filepath"
@@ -749,5 +750,158 @@ func TestPageFromTheModelIsAtomicForAReader(t *testing.T) {
 	}
 	if reads < 100 {
 		t.Fatalf("the reader only managed %d reads, too few to meet a write", reads)
+	}
+}
+
+// TestPageWriteDropsItsTempOnPanic proves removal is the default and the rename
+// is the exception: a panic between the write and the rename leaves nothing
+// behind. The temp file is a whole page, so an orphan is a second copy of every
+// prompt and tool argument the session recorded.
+func TestPageWriteDropsItsTempOnPanic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tl.timeline.html")
+
+	// The panic is raised from the sync, which is the last step before the
+	// rename, so the temp file exists and already holds the whole document.
+	old := pageSync
+	pageSync = func(*os.File) error { panic("a write cut short") }
+	t.Cleanup(func() { pageSync = old })
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the write did not panic, so the test proves nothing")
+			}
+		}()
+		_ = writePageFile(path, []byte("a whole page nobody will read"))
+	}()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("a panicked write left %v behind", names(entries))
+	}
+}
+
+// TestPageWriteLeavesOnlyThePage proves the one exit that keeps a file is the
+// one that made the page: a successful write leaves the directory holding the
+// page and nothing else.
+func TestPageWriteLeavesOnlyThePage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tl.timeline.html")
+	for i := 0; i < 5; i++ {
+		if err := writePageFile(path, []byte("a whole page")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "tl.timeline.html" {
+		t.Fatalf("the directory holds %v, want the page alone", names(entries))
+	}
+}
+
+// TestPageTempNameSurvivesAStarInTheSessionID proves the temp name is built
+// here, not by os.CreateTemp's pattern: a session id holding a '*' must not move
+// the random part into the middle of the name, because then no reaper could tell
+// the temp file from anything else.
+func TestPageTempNameSurvivesAStarInTheSessionID(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a*b.timeline.html.tmp-x")
+	// The page itself, as pagePath names it for the session "a*b.timeline.html".
+	page := filepath.Join(dir, "a*b.timeline.html")
+
+	f, err := pageTemp(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Base(f.Name())
+	_ = f.Close()
+	t.Cleanup(func() { _ = os.Remove(f.Name()) })
+
+	if !strings.HasPrefix(name, pageTempPrefix(page)) {
+		t.Fatalf("temp name %q does not start with %q", name, pageTempPrefix(page))
+	}
+	if !strings.HasSuffix(name, "b.timeline.html.tmp-") && !strings.Contains(name, "*") {
+		t.Fatalf("temp name %q lost the session's own characters", name)
+	}
+	// The random part is at the end: the name is the prefix plus hex, whole.
+	rest := strings.TrimPrefix(name, pageTempPrefix(page))
+	if len(rest) != 2*pageTempAny {
+		t.Fatalf("temp name %q ends with %q, want %d hex characters", name, rest, 2*pageTempAny)
+	}
+	if _, err := hex.DecodeString(rest); err != nil {
+		t.Fatalf("the random part of %q is not hex: %v", name, err)
+	}
+	_ = path
+}
+
+// TestPageReapsAKilledWritesTemp proves the answer to a kill, which runs no
+// defer: the orphan it leaves is collected when the session is armed again, and
+// a temp that belongs to another page or that a live writer could still be
+// holding is left alone.
+func TestPageReapsAKilledWritesTemp(t *testing.T) {
+	dir := t.TempDir()
+	page := filepath.Join(dir, "tl.timeline.html")
+	orphan := pageTempPrefix(page) + "deadbeefdeadbeef"
+	write(t, filepath.Join(dir, orphan), "a whole page a kill left behind")
+
+	// Old enough to be no live writer's, which is what a kill leaves.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, orphan), old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// Two files that must survive: another page's temp, and this page's temp
+	// young enough to be a live write.
+	other := filepath.Join(dir, "other.timeline.html.tmp-1111222233334444")
+	write(t, other, "another session's page")
+	fresh := filepath.Join(dir, pageTempPrefix(page)+"cafebabecafebabe")
+	write(t, fresh, "a write that may still be running")
+
+	reapPageTemps(page)
+
+	if _, err := os.Stat(filepath.Join(dir, orphan)); err == nil {
+		t.Fatal("the orphan a kill left survived the reaper")
+	}
+	for _, keep := range []string{other, fresh} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("the reaper took %s: %v", filepath.Base(keep), err)
+		}
+	}
+}
+
+// TestArmReapsTheOrphan proves the reaper runs on the door the operator uses,
+// not only when called by name: arming the page again collects what a kill left.
+func TestArmReapsTheOrphan(t *testing.T) {
+	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
+	dir := filepath.Dir(pagePath(m.log))
+	orphan := filepath.Join(dir, pageTempPrefix(pagePath(m.log))+"0123456789abcdef")
+	write(t, orphan, "a whole page a kill left behind")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(orphan, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	armFromThePanel(t, m)
+
+	if _, err := os.Stat(orphan); err == nil {
+		t.Fatal("arming the page left the kill's orphan in place")
+	}
+	if _, err := os.Stat(m.page.path); err != nil {
+		t.Fatalf("the page itself is missing: %v", err)
+	}
+}
+
+// write is one file with a known body, for a test that only cares that it is
+// there or gone.
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
