@@ -338,174 +338,130 @@ func clipLine(s string, n int) string {
 	return s[:n-1] + "…"
 }
 
-// Render writes the timetable for a session id.
+// Render writes the timetable for a session id. It reads the exported
+// Timeline, so another renderer and this one draw from one walk of the records.
 func (s *Stats) Render(w io.Writer, id string) {
-	fmt.Fprintf(w, "session %s", id)
-	if len(s.models) > 0 {
-		fmt.Fprintf(w, "  ·  %s", strings.Join(s.models, ", "))
+	v := s.Timeline(id)
+	fmt.Fprintf(w, "session %s", v.ID)
+	if len(v.Models) > 0 {
+		fmt.Fprintf(w, "  ·  %s", strings.Join(v.Models, ", "))
 	}
 	fmt.Fprintln(w)
 
-	calls := 0
-	for _, t := range s.tools {
-		calls += t.calls
-	}
 	fmt.Fprintf(w, "%s · %s · %s · %s local",
-		plural(len(s.turns), "turn"), plural(s.modelCalls, "model call"),
-		plural(calls, "tool call"), comma(s.locals))
-	if s.folds > 0 {
-		fmt.Fprintf(w, " · %s", plural(s.folds, "fold"))
+		plural(v.Totals.Turns, "turn"), plural(v.Totals.ModelCalls, "model call"),
+		plural(v.Totals.ToolCalls, "tool call"), comma(v.Totals.Locals))
+	if v.Totals.Folds > 0 {
+		fmt.Fprintf(w, " · %s", plural(v.Totals.Folds, "fold"))
 	}
 	fmt.Fprintln(w)
 
-	var modelDur, toolDur, active time.Duration
-	for _, t := range s.turns {
-		active += t.end.Sub(t.start)
-		for _, e := range t.events {
-			switch e.kind {
-			case "model":
-				modelDur += e.dur
-			case "tool":
-				toolDur += e.dur
-			}
-		}
-	}
 	fmt.Fprintf(w, "wall %s · %s in turns · model %s · tools %s\n",
-		dur(s.wall), dur(active), dur(modelDur), dur(toolDur))
-	fmt.Fprintf(w, "%s in / %s out · $%.5f\n", comma(s.in), comma(s.out), s.cost)
+		dur(v.Totals.Wall), dur(v.Totals.Active), dur(v.Totals.ModelTime), dur(v.Totals.ToolTime))
+	fmt.Fprintf(w, "%s in / %s out · $%.5f\n", comma(v.Totals.In), comma(v.Totals.Out), v.Totals.Cost)
 
 	// A failure is the one thing a reader needs without the log: the count so
 	// the shape is plain, and the last three so the cause is too.
-	if len(s.fails) > 0 {
-		fmt.Fprintf(w, "\n%s\n", plural(len(s.fails), "failure"))
-		shown := s.fails
+	if len(v.Failures) > 0 {
+		fmt.Fprintf(w, "\n%s\n", plural(len(v.Failures), "failure"))
+		shown := v.Failures
 		if len(shown) > 3 {
 			shown = shown[len(shown)-3:]
 		}
 		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
 		for _, f := range shown {
 			fmt.Fprintf(tw, "  %s\t%s\t%s\n",
-				f.at.Local().Format("15:04:05"), f.source, clipLine(f.text, 96))
+				f.At.Local().Format("15:04:05"), f.Source, clipLine(f.Text, 96))
 		}
 		_ = tw.Flush()
 	}
 
-	if s.surface.calls > 0 {
+	if v.Surface.Calls > 0 {
 		fmt.Fprintln(w, "\nsurface")
-		fixed := s.surface.fixed / s.surface.calls
+		calls := v.Surface.Calls
+		fixed := v.Surface.Fixed / calls
 		share := 0
-		if s.surface.prompt > 0 {
-			share = s.surface.fixed * 100 / s.surface.prompt
+		if v.Surface.Prompt > 0 {
+			share = v.Surface.Fixed * 100 / v.Surface.Prompt
 		}
 		fmt.Fprintf(w, "  fixed per call  ~%s tok    %d%% of all input\n", comma(fixed), share)
-		fmt.Fprintf(w, "    system        ~%s tok\n", comma(s.surface.sys/s.surface.calls))
-		fmt.Fprintf(w, "    tools         ~%s tok\n", comma(s.surface.tools/s.surface.calls))
-		fmt.Fprintf(w, "  transcript      ~%s tok per call, on average\n", comma(s.surface.msg/s.surface.calls))
+		fmt.Fprintf(w, "    system        ~%s tok\n", comma(v.Surface.Sys/calls))
+		fmt.Fprintf(w, "    tools         ~%s tok\n", comma(v.Surface.Tools/calls))
+		fmt.Fprintf(w, "  transcript      ~%s tok per call, on average\n", comma(v.Surface.Msg/calls))
 	}
 
-	if len(s.turns) == 0 {
+	if len(v.Turns) == 0 {
 		return
 	}
 
 	var longest time.Duration
-	for _, t := range s.turns {
-		for _, e := range t.events {
-			longest = max(longest, e.dur)
+	for _, t := range v.Turns {
+		for _, e := range t.Events {
+			longest = max(longest, e.Dur)
 		}
 	}
 
 	fmt.Fprintln(w, "\ntimetable")
-	for _, t := range s.turns {
+	for _, t := range v.Turns {
 		// A traced turn names its trace, all 32 hex characters, so a row pastes
 		// into a backend's search. An untraced turn prints no column at all,
 		// which is the same rule the model row follows for a log that names no
 		// model.
 		line := fmt.Sprintf("turn %d · %s · %s · $%.5f",
-			t.n, t.start.Local().Format("15:04:05"), dur(t.end.Sub(t.start)), t.cost)
-		if t.trace != "" {
-			line += " · trace " + t.trace
+			t.N, t.Start.Local().Format("15:04:05"), dur(t.Dur), t.Cost)
+		if t.Trace != "" {
+			line += " · trace " + t.Trace
 		}
 		fmt.Fprintf(w, "\n%s\n", line)
-		if t.prompt != "" {
-			fmt.Fprintf(w, "  \"%s\"\n", clipLine(t.prompt, 96))
+		if t.Prompt != "" {
+			fmt.Fprintf(w, "  \"%s\"\n", clipLine(t.Prompt, 96))
 		}
 		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
-		for _, e := range t.events {
-			label := e.name
-			if e.kind == "local" {
-				label = "! " + clipLine(e.text, 40)
+		for _, e := range t.Events {
+			label := e.Name
+			if e.Kind == "local" {
+				label = "! " + clipLine(e.Text, 40)
 			}
 			fmt.Fprintf(tw, "  +%s\t%s\t%s\t%s\t%s\n",
-				offset(e.at.Sub(t.start)), label, dur(e.dur), bar(e.dur, longest, 10), detail(e))
+				offset(e.Offset), label, dur(e.Dur), bar(e.Dur, longest, 10), detail(e))
 		}
 		_ = tw.Flush()
 	}
 
-	if len(s.tools) > 0 {
+	if len(v.Tools) > 0 {
 		fmt.Fprintln(w, "\ntools")
-		names := make([]string, 0, len(s.tools))
-		for name := range s.tools {
-			names = append(names, name)
-		}
-		sort.Slice(names, func(i, j int) bool { return s.tools[names[i]].size > s.tools[names[j]].size })
 		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
-		for _, name := range names {
-			t := s.tools[name]
-			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s out\n", name, plural(t.calls, "call"), dur(t.dur), size(t.size))
+		for _, t := range v.Tools {
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s out\n", t.Name, plural(t.Calls, "call"), dur(t.Dur), size(t.Size))
 		}
 		_ = tw.Flush()
 	}
 
 	// The context block answers the cost question the totals cannot: which tool
 	// actually filled the prompt.
-	type fill struct {
-		kind  string
-		name  string
-		turn  int
-		size  int
-		label string
-	}
-	var fills []fill
-	for _, t := range s.turns {
-		for _, e := range t.events {
-			if e.kind == "model" {
-				continue
-			}
-			label := e.args
-			if e.kind == "local" {
-				label = e.text
-			}
-			fills = append(fills, fill{kind: e.kind, name: e.name, turn: t.n, size: e.size, label: clipLine(label, 60)})
-		}
-	}
-	if len(fills) == 0 {
+	if len(v.Fills) == 0 {
 		return
 	}
-	sort.Slice(fills, func(i, j int) bool { return fills[i].size > fills[j].size })
-	if len(fills) > 5 {
-		fills = fills[:5]
-	}
-
 	fmt.Fprintln(w, "\ncontext")
 	tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
-	for _, f := range fills {
-		fmt.Fprintf(tw, "  %s\t%s\tturn %d\t%s\n", size(f.size), f.name, f.turn, f.label)
+	for _, f := range v.Fills {
+		fmt.Fprintf(tw, "  %s\t%s\tturn %d\t%s\n", size(f.Size), f.Name, f.Turn, clipLine(f.Label, 60))
 	}
 	_ = tw.Flush()
 }
 
-func detail(e *event) string {
-	switch e.kind {
+func detail(e TimelineEvent) string {
+	switch e.Kind {
 	case "model":
-		if e.fixed > 0 {
-			return fmt.Sprintf("%s in (%s fixed) → %s out   $%.5f", comma(e.in), comma(e.fixed), comma(e.out), e.cost)
+		if e.Fixed > 0 {
+			return fmt.Sprintf("%s in (%s fixed) → %s out   $%.5f", comma(e.In), comma(e.Fixed), comma(e.Out), e.Cost)
 		}
-		return fmt.Sprintf("%s in → %s out   $%.5f", comma(e.in), comma(e.out), e.cost)
+		return fmt.Sprintf("%s in → %s out   $%.5f", comma(e.In), comma(e.Out), e.Cost)
 	case "local":
-		return fmt.Sprintf("%s out", size(e.size))
+		return fmt.Sprintf("%s out", size(e.Size))
 	case "fold":
-		return fmt.Sprintf("%s messages folded · %s summary", e.text, size(e.size))
+		return fmt.Sprintf("%s messages folded · %s summary", e.Text, size(e.Size))
 	default:
-		return fmt.Sprintf("%s out   %s", size(e.size), clipLine(e.args, 60))
+		return fmt.Sprintf("%s out   %s", size(e.Size), clipLine(e.Args, 60))
 	}
 }

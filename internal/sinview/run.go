@@ -259,7 +259,10 @@ func Run(ctx context.Context, o Options) int {
 	code := tui.Run(ctx, os.Stdin, o.Out, o.ErrOut, tickRate(o.Interval), &live{m: m, mu: mu})
 
 	// A turn still in flight is nobody's once the screen is gone. Join it before
-	// the log is closed, so no write lands in a closed file.
+	// the log is closed, so no write lands in a closed file. The live page stops
+	// first: it draws the log, and a tick after the close would render a closed
+	// file.
+	m.stopPage()
 	m.shutdown()
 	m.sessionClosed()
 	return code
