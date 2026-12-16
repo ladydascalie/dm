@@ -487,17 +487,18 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 			m.panelScrollBy(-m.maxOffset())
 			return nil
 		case "b":
-			// The timetable panel's first key: it arms the browser page, pauses
-			// it, or resumes it. The panel stays open, so the header can say
-			// which of the two the key would do next.
+			// The timetable panel's first key: it arms the browser page, or it
+			// turns following on and off. The panel stays open, so the header
+			// can say which of the two the key would do next.
 			if m.panelTimeline {
 				m.togglePage()
 				return nil
 			}
 		case "s":
 			// The timetable panel's second key: it stops the page from either
-			// live state. Pause is not a step on the way to stop, so an operator
-			// reading a paused page cannot lose it to the key that made it.
+			// live state. Stop is not a step in the cycle the first key walks,
+			// so an operator holding the page still to read a detail cannot
+			// lose it to the key that made it.
 			if m.panelTimeline && m.pageArmed() {
 				m.stopPage()
 				m.notice, m.noticeErr = "page stopped", false
@@ -1722,7 +1723,7 @@ var keySections = []struct {
 		{"ctrl+x", "drop the attachments"},
 		{"ctrl+t", "show or hide thinking"},
 		{"ctrl+o", "expand or collapse tool output"},
-		{"b", "in the timetable panel: open, pause or resume its browser page"},
+		{"b", "in the timetable panel: open its browser page, or turn following on and off"},
 		{"s", "in the timetable panel: stop the page"},
 		{"/", "list the commands"},
 	}},
@@ -1782,10 +1783,10 @@ func (m *model) showTimeline() {
 // either live state.
 func (m *model) timelineHeader() string {
 	switch {
-	case m.pagePaused():
-		return "timetable  pgup/pgdown scroll  b resume the page  s stop it  any key closes"
+	case m.pageFollowing():
+		return "timetable  pgup/pgdown scroll  b hold the page  s stop it  any key closes"
 	case m.pageArmed():
-		return "timetable  pgup/pgdown scroll  b pause the page  s stop it  any key closes"
+		return "timetable  pgup/pgdown scroll  b follow the turn  s stop it  any key closes"
 	}
 	return "timetable  pgup/pgdown scroll  b open the page  any key closes"
 }

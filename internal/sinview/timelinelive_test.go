@@ -47,6 +47,18 @@ func armFromThePanel(t *testing.T, m *model) []tui.Cmd {
 	return m.key(tui.Key{Name: "b"})
 }
 
+// followFromThePanel arms the page and turns following on, which is what a test
+// of the tick needs: the tick only writes a page that reloads, because a page
+// that does not reload could never show the new bytes.
+func followFromThePanel(t *testing.T, m *model) {
+	t.Helper()
+	armFromThePanel(t, m)
+	m.key(tui.Key{Name: "b"})
+	if !m.pageFollowing() {
+		t.Fatalf("the second key did not start following: %q", m.notice)
+	}
+}
+
 // TestPageKeyOpensTheFileAndTheBrowser proves the panel's key writes the page
 // under the session's own tree, 0600, and hands the same path to the browser.
 func TestPageKeyOpensTheFileAndTheBrowser(t *testing.T) {
@@ -81,8 +93,8 @@ func TestPageKeyOpensTheFileAndTheBrowser(t *testing.T) {
 	if m.panel == nil {
 		t.Fatal("the key closed the panel")
 	}
-	if !strings.Contains(m.panel[0], "b pause the page") || !strings.Contains(m.panel[0], "s stop it") {
-		t.Fatalf("the armed header is %q, want the pause and stop keys", m.panel[0])
+	if !strings.Contains(m.panel[0], "b follow the turn") || !strings.Contains(m.panel[0], "s stop it") {
+		t.Fatalf("the held header is %q, want the follow and stop keys", m.panel[0])
 	}
 }
 
@@ -150,7 +162,7 @@ func TestPageKeyStopsThePage(t *testing.T) {
 // in place: the tick writes the file the browser re-reads.
 func TestPageTickRewritesAChangedTimetable(t *testing.T) {
 	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
-	armFromThePanel(t, m)
+	followFromThePanel(t, m)
 	before, err := os.ReadFile(m.page.path)
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +191,7 @@ func TestPageTickRewritesAChangedTimetable(t *testing.T) {
 // idle session writes nothing, so a tick is not disk work the operator pays for.
 func TestPageTickSkipsAnUnchangedPage(t *testing.T) {
 	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
-	armFromThePanel(t, m)
+	followFromThePanel(t, m)
 	path := m.page.path
 
 	// An idle tick inside the throttle writes nothing.
@@ -366,7 +378,7 @@ func TestPageHeaderTeachesOnlyTheBoundKey(t *testing.T) {
 // about the seam the frame actually runs.
 func TestLiveTickKeepsThePageCurrent(t *testing.T) {
 	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
-	armFromThePanel(t, m)
+	followFromThePanel(t, m)
 	// The panel is a glance, so closing it is what the operator does next.
 	m.key(tui.Key{Name: "x"})
 	if m.page == nil {
@@ -503,7 +515,7 @@ func TestRunStopsThePageOnExit(t *testing.T) {
 // renders is the assertion. mtime cannot see this bug at all.
 func TestPageThrottleBoundsTheRender(t *testing.T) {
 	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
-	armFromThePanel(t, m)
+	followFromThePanel(t, m)
 
 	var renders int
 	old := renderPage
@@ -541,7 +553,7 @@ func TestPageThrottleBoundsTheRender(t *testing.T) {
 // freeze: a changed timetable is still drawn once the interval passes.
 func TestPageThrottleStillUpdatesALivePage(t *testing.T) {
 	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
-	armFromThePanel(t, m)
+	followFromThePanel(t, m)
 	start := m.page.tried
 	if err := m.log.Fail("provider", "a failure inside the interval"); err != nil {
 		t.Fatal(err)
@@ -1046,45 +1058,46 @@ func TestIsPageTemp(t *testing.T) {
 	}
 }
 
-// refreshTag is the element the live page reloads itself with.
+// refreshTag is the element a following page reloads itself with.
 const refreshTag = `<meta http-equiv="refresh" content="1">`
 
-// TestPauseDropsTheRefreshTagAndStopsTheTick proves the pause: the file written
-// on the way to paused carries no meta refresh, so the browser holds the
-// document still, and the tick then writes nothing at all.
-func TestPauseDropsTheRefreshTagAndStopsTheTick(t *testing.T) {
+// TestArmedPageIsASnapshot proves the default: the page written by the panel
+// key carries no meta refresh, so the browser holds the document still and a
+// <details> the operator opens stays open.
+func TestArmedPageIsASnapshot(t *testing.T) {
 	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
 	armFromThePanel(t, m)
-	path := m.page.path
 
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	if m.pageFollowing() {
+		t.Fatal("a freshly armed page is following; it must open held still")
 	}
-	if !strings.Contains(string(body), refreshTag) {
-		t.Fatalf("the armed page carries no refresh tag:\n%s", body)
-	}
-
-	// The same key again pauses.
-	m.key(tui.Key{Name: "b"})
-	if !m.pagePaused() {
-		t.Fatalf("the key did not pause the page: %q", m.notice)
-	}
-	body, err = os.ReadFile(path)
+	body, err := os.ReadFile(m.page.path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(body), refreshTag) {
-		t.Fatal("the paused page still reloads itself")
+		t.Fatal("the armed page carries a refresh tag, so it would close an opened detail")
 	}
+	if !strings.Contains(m.notice, "held still") {
+		t.Fatalf("the notice is %q, want it to say the page is held still", m.notice)
+	}
+}
 
-	// The throttle is past, and the log changes. The tick must still not write.
-	m.page.tried = m.clock().Add(-time.Hour)
-	if err := m.log.Fail("provider", "a failure the paused page must not draw"); err != nil {
-		t.Fatal(err)
-	}
+// TestSnapshotTickWritesNothing proves a page that is not following is never
+// rewritten: its body would sit unread on disk, and a reload is the only thing
+// that could show it.
+func TestSnapshotTickWritesNothing(t *testing.T) {
+	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
+	armFromThePanel(t, m)
+	path := m.page.path
+
 	before, err := os.Stat(path)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// A log that changed, and a throttle that is past: the tick must still not
+	// write, because the browser could not pick it up.
+	if err := m.log.Fail("provider", "a failure the held page must not draw"); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 20; i++ {
@@ -1096,47 +1109,111 @@ func TestPauseDropsTheRefreshTagAndStopsTheTick(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !after.ModTime().Equal(before.ModTime()) {
-		t.Fatal("the tick rewrote a paused page")
+		t.Fatal("the tick rewrote a page that is not following")
 	}
-	body, err = os.ReadFile(path)
+	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(body), "must not draw") {
-		t.Fatal("a paused page followed the running turn")
+		t.Fatal("a held page followed the running turn")
 	}
 }
 
-// TestPauseIsOnlyTheRefreshElement proves the paused page is otherwise the live
-// one: same timetable bytes, so pausing cannot change what a reader sees.
-func TestPauseIsOnlyTheRefreshElement(t *testing.T) {
+// TestFollowPutsTheRefreshIn and the tick then follows the turn. Following is
+// the operator's second press, not the default.
+func TestFollowPutsTheRefreshIn(t *testing.T) {
 	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
 	armFromThePanel(t, m)
-	live, err := os.ReadFile(m.page.path)
+
+	m.key(tui.Key{Name: "b"})
+	if !m.pageFollowing() {
+		t.Fatalf("the key did not start following: %q", m.notice)
+	}
+	body, err := os.ReadFile(m.page.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), refreshTag) {
+		t.Fatal("the following page carries no refresh tag, so it would never reload")
+	}
+	if !strings.Contains(m.notice, "reload") {
+		t.Fatalf("the notice is %q, want it to say the tab needs one reload", m.notice)
+	}
+
+	// The tick follows the turn now.
+	if err := m.log.Fail("provider", "a failure the following page draws"); err != nil {
+		t.Fatal(err)
+	}
+	m.page.tried = m.clock().Add(-time.Hour)
+	m.refreshPage()
+	body, err = os.ReadFile(m.page.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "the following page draws") {
+		t.Fatal("a following page stopped following the turn")
+	}
+}
+
+// TestHoldDropsTheRefreshAgain proves the other direction: the key while
+// following writes the tag out and stops the tick, so an opened detail survives.
+func TestHoldDropsTheRefreshAgain(t *testing.T) {
+	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
+	armFromThePanel(t, m)
+	m.key(tui.Key{Name: "b"})
+	if !m.pageFollowing() {
+		t.Fatal("the page is not following")
+	}
+
+	m.key(tui.Key{Name: "b"})
+	if m.pageFollowing() {
+		t.Fatal("the key did not hold the page")
+	}
+	body, err := os.ReadFile(m.page.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), refreshTag) {
+		t.Fatal("the held page still reloads itself")
+	}
+	if !strings.Contains(m.notice, "held still") {
+		t.Fatalf("the notice is %q, want it to say held still", m.notice)
+	}
+}
+
+// TestHoldIsOnlyTheRefreshElement proves the held page is otherwise the
+// following one: same timetable bytes, so holding still cannot change what a
+// reader sees.
+func TestHoldIsOnlyTheRefreshElement(t *testing.T) {
+	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
+	armFromThePanel(t, m)
+	m.key(tui.Key{Name: "b"})
+	following, err := os.ReadFile(m.page.path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.key(tui.Key{Name: "b"})
-	paused, err := os.ReadFile(m.page.path)
+	held, err := os.ReadFile(m.page.path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := strings.Replace(string(live), refreshTag+"\n", "", 1); want != string(paused) {
-		t.Fatalf("the paused page differs by more than the refresh tag:\n--- live ---\n%s\n--- paused ---\n%s", live, paused)
+	if want := strings.Replace(string(following), refreshTag+"\n", "", 1); want != string(held) {
+		t.Fatalf("the held page differs by more than the refresh tag:\n--- following ---\n%s\n--- held ---\n%s", following, held)
 	}
 }
 
-// TestPauseHeaderSaysResume proves the hint tracks the state: it names the pause
-// while armed and the resume while paused, and both keys are bound.
-func TestPauseHeaderSaysResume(t *testing.T) {
+// TestHeaderTracksTheState proves the hint tracks the state: it names following
+// while the page is held and holding while it follows, and both keys are bound.
+func TestHeaderTracksTheState(t *testing.T) {
 	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
 	armFromThePanel(t, m)
-	if !strings.Contains(m.panel[0], "b pause the page") {
-		t.Fatalf("the armed header is %q, want the pause", m.panel[0])
+	if !strings.Contains(m.panel[0], "b follow the turn") {
+		t.Fatalf("the held header is %q, want follow", m.panel[0])
 	}
 	m.key(tui.Key{Name: "b"})
-	if !strings.Contains(m.panel[0], "b resume the page") {
-		t.Fatalf("the paused header is %q, want the resume", m.panel[0])
+	if !strings.Contains(m.panel[0], "b hold the page") {
+		t.Fatalf("the following header is %q, want hold", m.panel[0])
 	}
 	// Both keys are in the binding table, so /keybindings cannot disagree.
 	for _, want := range []string{"b", "s"} {
@@ -1154,46 +1231,9 @@ func TestPauseHeaderSaysResume(t *testing.T) {
 	}
 }
 
-// TestResumePutsTheRefreshBack proves the other direction: the key while paused
-// writes the refresh element back and lets the tick follow the turn again.
-func TestResumePutsTheRefreshBack(t *testing.T) {
-	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
-	armFromThePanel(t, m)
-	m.key(tui.Key{Name: "b"})
-	if body, err := os.ReadFile(m.page.path); err != nil || strings.Contains(string(body), refreshTag) {
-		t.Fatalf("the page did not pause: %v", err)
-	}
-
-	m.key(tui.Key{Name: "b"})
-	if m.pagePaused() {
-		t.Fatal("the key did not resume the page")
-	}
-	body, err := os.ReadFile(m.page.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(body), refreshTag) {
-		t.Fatal("the resumed page does not reload itself")
-	}
-
-	// And the tick follows the turn again.
-	if err := m.log.Fail("provider", "a failure the resumed page draws"); err != nil {
-		t.Fatal(err)
-	}
-	m.page.tried = m.clock().Add(-time.Hour)
-	m.refreshPage()
-	body, err = os.ReadFile(m.page.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(body), "the resumed page draws") {
-		t.Fatal("the resumed page stopped following the turn")
-	}
-}
-
-// TestPauseIsDeterministic proves the paused page is byte-identical across two
-// renders of the same transcript, the same rule the live page follows.
-func TestPauseIsDeterministic(t *testing.T) {
+// TestHeldPageIsDeterministic proves the held page is byte-identical across two
+// renders of the same transcript, the same rule the following page follows.
+func TestHeldPageIsDeterministic(t *testing.T) {
 	v := sin.BuildStats(htmlFixture()).Timeline("t")
 	a, err := renderTimelinePage(v, false)
 	if err != nil {
@@ -1204,24 +1244,24 @@ func TestPauseIsDeterministic(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(a, b) {
-		t.Fatal("two paused renders of one transcript differ")
+		t.Fatal("two held renders of one transcript differ")
 	}
 	if strings.Contains(string(a), refreshTag) {
-		t.Fatal("a paused render carries the refresh tag")
+		t.Fatal("a held render carries the refresh tag")
 	}
-	// And the live render still carries it.
+	// And the following render still carries it.
 	live, err := renderTimelinePage(v, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(live), refreshTag) {
-		t.Fatal("the live render lost its refresh tag")
+		t.Fatal("the following render lost its refresh tag")
 	}
 }
 
-// TestSwitchStopsAPausedPage proves a switch ends the page from the paused state
+// TestSwitchStopsAHeldPage proves a switch ends the page from the held state
 // too: nothing is left armed, and the next tick writes nothing.
-func TestSwitchStopsAPausedPage(t *testing.T) {
+func TestSwitchStopsAHeldPage(t *testing.T) {
 	dir := t.TempDir()
 	writeLog(t, dir, "main", userRecord("from main"))
 	writeLog(t, dir, "work", userRecord("from work"))
@@ -1246,47 +1286,45 @@ func TestSwitchStopsAPausedPage(t *testing.T) {
 	t.Cleanup(func() { openPage = old })
 
 	armFromThePanel(t, m)
-	m.key(tui.Key{Name: "b"})
-	if !m.pagePaused() {
-		t.Fatal("the page is not paused")
+	if m.pageFollowing() {
+		t.Fatal("the page is following")
 	}
 	page := m.page.path
 
 	m.switchSession("work")
 
 	if m.page != nil {
-		t.Fatal("the switch left a paused page armed")
+		t.Fatal("the switch left a held page armed")
 	}
 	before, err := os.Stat(page)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.page = &livePage{session: "main", path: page, paused: true, tried: m.clock().Add(-time.Hour)}
+	m.page = &livePage{session: "main", path: page, tried: m.clock().Add(-time.Hour)}
 	m.refreshPage()
 	after, err := os.Stat(page)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !after.ModTime().Equal(before.ModTime()) {
-		t.Fatal("a stale paused page was written after the switch")
+		t.Fatal("a stale page was written after the switch")
 	}
 	_ = m.log.Close()
 }
 
-// TestExitStopsAPausedPage proves the exit path ends a paused page too, so no
-// tick after the frame is gone reaches a closed log.
-func TestExitStopsAPausedPage(t *testing.T) {
+// TestExitStopsAHeldPage proves the exit path ends a held page too, so no tick
+// after the frame is gone reaches a closed log.
+func TestExitStopsAHeldPage(t *testing.T) {
 	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
 	armFromThePanel(t, m)
-	m.key(tui.Key{Name: "b"})
-	if !m.pagePaused() {
-		t.Fatal("the page is not paused")
+	if m.pageFollowing() {
+		t.Fatal("the page is following")
 	}
 	m.stopPage()
 	m.shutdown()
 	m.sessionClosed()
 	if m.page != nil {
-		t.Fatal("the exit path left a paused page armed")
+		t.Fatal("the exit path left a held page armed")
 	}
 	m.refreshPage()
 	if m.page != nil {
@@ -1294,19 +1332,18 @@ func TestExitStopsAPausedPage(t *testing.T) {
 	}
 }
 
-// TestStopKeyWorksFromPaused proves the second key stops a paused page, which is
-// the one thing pause alone cannot do: the key that paused it would resume it.
-func TestStopKeyWorksFromPaused(t *testing.T) {
+// TestStopKeyWorksWhileHeld proves the second key stops a held page, which is the
+// one thing the first key cannot do: the key that held it would follow it.
+func TestStopKeyWorksWhileHeld(t *testing.T) {
 	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
 	armFromThePanel(t, m)
-	m.key(tui.Key{Name: "b"})
-	if !m.pagePaused() {
-		t.Fatal("the page is not paused")
+	if m.pageFollowing() {
+		t.Fatal("the page is following")
 	}
 	path := m.page.path
 	stopFromThePanel(t, m)
 	if m.page != nil {
-		t.Fatal("the stop key left a paused page armed")
+		t.Fatal("the stop key left a held page armed")
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("stopping removed the record: %v", err)
