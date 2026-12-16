@@ -6,6 +6,7 @@ package sinview
 // thing the operator asked against.
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"os"
@@ -148,7 +149,7 @@ func TestPageTickRewritesAChangedTimetable(t *testing.T) {
 	if err := m.log.Fail("provider", "upstream 500 from the far side"); err != nil {
 		t.Fatal(err)
 	}
-	m.page.wrote = m.clock().Add(-time.Hour) // past the throttle, as a real second would be
+	m.page.tried = m.clock().Add(-time.Hour) // past the throttle, as a real second would be
 	m.refreshPage()
 
 	after, err := os.ReadFile(m.page.path)
@@ -185,7 +186,7 @@ func TestPageTickSkipsAnUnchangedPage(t *testing.T) {
 	}
 
 	// Past the throttle, an unchanged timetable still writes nothing.
-	m.page.wrote = m.clock().Add(-time.Hour)
+	m.page.tried = m.clock().Add(-time.Hour)
 	m.refreshPage()
 	third, err := os.Stat(path)
 	if err != nil {
@@ -247,7 +248,7 @@ func TestSwitchStopsThePage(t *testing.T) {
 		t.Fatal("a stale page was written after the switch")
 	}
 	// And the tick has nothing to write.
-	m.page = &livePage{session: "main", path: page, wrote: time.Now().Add(-time.Hour)}
+	m.page = &livePage{session: "main", path: page, tried: time.Now().Add(-time.Hour)}
 	m.refreshPage()
 	if m.page != nil {
 		t.Fatal("the tick kept a page from another session")
@@ -364,7 +365,7 @@ func TestLiveTickKeepsThePageCurrent(t *testing.T) {
 	if err := m.log.Fail("provider", "a failure the tick must draw"); err != nil {
 		t.Fatal(err)
 	}
-	m.page.wrote = m.clock().Add(-time.Hour)
+	m.page.tried = m.clock().Add(-time.Hour)
 
 	l := &live{m: m}
 	l.Tick()
@@ -479,5 +480,274 @@ func TestRunStopsThePageOnExit(t *testing.T) {
 	m.sessionClosed()
 	if m.page != nil {
 		t.Fatal("the exit path left the page armed")
+	}
+}
+
+// TestPageThrottleBoundsTheRender proves the interval bounds the render and not
+// only the write. The tick runs far faster than the 900ms interval, so an idle
+// page must render once per interval and never once per tick: the render walks
+// the whole log, and on a long session that is the cost, not the write.
+//
+// The clock is the view's, so the test drives time itself and the count of
+// renders is the assertion. mtime cannot see this bug at all.
+func TestPageThrottleBoundsTheRender(t *testing.T) {
+	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
+	armFromThePanel(t, m)
+
+	var renders int
+	old := renderPage
+	renderPage = func(v sin.Timeline) ([]byte, error) {
+		renders++
+		return old(v)
+	}
+	t.Cleanup(func() { renderPage = old })
+
+	// 200 ticks at the CLI's 50ms interval, which is 10s of an idle page.
+	start := time.Date(2026, 12, 8, 22, 0, 0, 0, time.UTC)
+	m.now = start
+	m.page.tried = start
+	renders = 0
+	for i := 1; i <= 200; i++ {
+		m.now = start.Add(time.Duration(i) * 50 * time.Millisecond)
+		m.refreshPage()
+	}
+	// A working 900ms interval allows one render per 900ms: 11 in 10s, and a
+	// first render is not due until the interval has passed. The bound is the
+	// window's length over the interval, plus one for the boundary.
+	if want := int(10*time.Second/pageEvery) + 1; renders > want {
+		t.Fatalf("%d renders over 10s of idle ticks, want at most %d (one per %s)", renders, want, pageEvery)
+	}
+	if renders == 0 {
+		t.Fatal("the throttle held every render, so the page never updates")
+	}
+	// The bug this replaces rendered on every tick that followed the first gap.
+	if renders > 40 {
+		t.Fatalf("%d renders is close to one per tick, so the throttle is not bounding the render", renders)
+	}
+}
+
+// TestPageThrottleStillUpdatesALivePage proves the throttle did not turn into a
+// freeze: a changed timetable is still drawn once the interval passes.
+func TestPageThrottleStillUpdatesALivePage(t *testing.T) {
+	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
+	armFromThePanel(t, m)
+	start := m.page.tried
+	if err := m.log.Fail("provider", "a failure inside the interval"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inside the interval the page is not redrawn, which is the trade.
+	m.now = start.Add(pageEvery / 2)
+	m.refreshPage()
+	body, err := os.ReadFile(m.page.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "a failure inside the interval") {
+		t.Fatal("a tick inside the interval redrew the page")
+	}
+
+	// Past it, the change lands.
+	m.now = start.Add(pageEvery + time.Millisecond)
+	m.refreshPage()
+	body, err = os.ReadFile(m.page.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "a failure inside the interval") {
+		t.Fatalf("the page stopped updating:\n%s", body)
+	}
+}
+
+// TestPageWriteIsAtomicForAReader proves a reader always sees a whole document.
+// The page is replaced by a rename, so the truncate window that showed an empty
+// page, or a page with no meta refresh, is gone.
+//
+// The window is microseconds wide, so the reader must hammer the file while the
+// writer hammers it back, on a document big enough for a truncate to be visible.
+// Written in place this fails within a few thousand reads; that is the only
+// reason it is worth having.
+func TestPageWriteIsAtomicForAReader(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tl.timeline.html")
+
+	// A short document first, so every rewrite is a length change too.
+	short := []byte("<!doctype html>\n<meta http-equiv=\"refresh\" content=\"1\">\nshort\n")
+
+	// A long one, the same shape. 1.4 MB is the size the truncate window was
+	// measured on: one write of it takes about 230us.
+	var long strings.Builder
+	long.WriteString("<!doctype html>\n<meta http-equiv=\"refresh\" content=\"1\">\n")
+	for long.Len() < 1400*1024 {
+		long.WriteString("a page long enough that a truncate would be visible in a read\n")
+	}
+	big := []byte(long.String())
+
+	if err := writePageFile(path, short); err != nil {
+		t.Fatal(err)
+	}
+
+	const rounds = 1500
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(stop)
+		for i := 0; i < rounds; i++ {
+			if err := writePageFile(path, big); err != nil {
+				return
+			}
+			if err := writePageFile(path, short); err != nil {
+				return
+			}
+		}
+	}()
+
+	reads, partial := 0, 0
+	for running := true; running; {
+		select {
+		case <-stop:
+			running = false
+			continue
+		default:
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("a read failed: %v", err)
+		}
+		reads++
+		switch {
+		case bytes.Equal(body, short), bytes.Equal(body, big):
+		default:
+			partial++
+			if partial == 1 {
+				t.Errorf("a reader got a partial document of %d bytes, want %d or %d",
+					len(body), len(short), len(big))
+			}
+		}
+		if !bytes.Contains(body, []byte(`http-equiv="refresh"`)) && partial == 1 {
+			t.Errorf("a document of %d bytes has lost its meta refresh", len(body))
+		}
+	}
+	wg.Wait()
+	if partial > 0 {
+		t.Fatalf("%d of %d reads were not a whole document", partial, reads)
+	}
+	// The test is worthless if the reader never overlapped a write.
+	if reads < 100 {
+		t.Fatalf("the reader only managed %d reads, too few to meet a write", reads)
+	}
+}
+
+// TestPageWriteKeepsTheModeAndLeavesNoTempFile proves the two halves of the file
+// discipline: the page is 0600 however it was written, and a failed write leaves
+// nothing beside the log.
+func TestPageWriteKeepsTheModeAndLeavesNoTempFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tl.timeline.html")
+
+	// An older copy with a wider mode is tightened by the next write.
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePageFile(path, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("page mode = %o, want 600", perm)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "tl.timeline.html" {
+		t.Fatalf("the directory holds %v, want the page alone", names(entries))
+	}
+
+	// A write that cannot land leaves no temp file behind.
+	gone := filepath.Join(dir, "no-such-dir", "page.html")
+	if err := writePageFile(gone, []byte("body")); err == nil {
+		t.Fatal("a write into a missing directory succeeded")
+	}
+	entries, err = os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("a failed write left %v beside the log", names(entries))
+	}
+}
+
+// names is the entry names in a directory, for a failure message.
+func names(entries []os.DirEntry) []string {
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		out[i] = e.Name()
+	}
+	return out
+}
+
+// TestPageFromTheModelIsAtomicForAReader covers the seam the review found the
+// bug on: the model's own write, not only the helper under it. A reader here
+// meets the page as the tick writes it, so a caller that went back to writing in
+// place fails this test even while the helper below it is still atomic.
+func TestPageFromTheModelIsAtomicForAReader(t *testing.T) {
+	m, _ := pageFixture(t, userRecord("go"), assistantRecord("done"))
+	armFromThePanel(t, m)
+	path := m.page.path
+	// A whole document to compare against, so a truncated read is visible.
+	whole, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(whole) == 0 {
+		t.Fatal("the page is empty before the test starts")
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(stop)
+		for i := 0; i < 400; i++ {
+			// The model's write, forced so every round is a real replacement.
+			if err := m.writePage(true); err != nil {
+				return
+			}
+		}
+	}()
+
+	reads, partial := 0, 0
+	for running := true; running; {
+		select {
+		case <-stop:
+			running = false
+			continue
+		default:
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("a read failed: %v", err)
+		}
+		reads++
+		if !bytes.Equal(body, whole) {
+			partial++
+			if partial == 1 {
+				t.Errorf("a reader got %d bytes from the model's write, want the whole %d", len(body), len(whole))
+			}
+		}
+	}
+	wg.Wait()
+	if partial > 0 {
+		t.Fatalf("%d of %d reads were not a whole document", partial, reads)
+	}
+	if reads < 100 {
+		t.Fatalf("the reader only managed %d reads, too few to meet a write", reads)
 	}
 }
