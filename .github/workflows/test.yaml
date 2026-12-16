@@ -95,9 +95,15 @@ jobs:
   # Apple's lsof emits the field shape this code parses. The cross-build above
   # proves it compiles; this job runs it. Scoped to sinview so the run stays a
   # couple of minutes rather than the whole suite on a metered runner.
+  #
+  # timeout-minutes is queue budget as much as run budget: a job waiting for a
+  # runner is already burning it. Run 49858653864 died at 15 minutes with every
+  # step unrun, because macOS arm64 runners were never acquired. The work itself
+  # takes under a minute, so 45 minutes covers a queue stall and still kills a
+  # hung runner.
   test-darwin:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
