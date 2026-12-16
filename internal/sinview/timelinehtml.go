@@ -1,0 +1,482 @@
+package sinview
+
+// The browser view of one session's timetable: a self contained HTML page that
+// an operator opens from /timeline. It reads the exported sin.Timeline, so it
+// draws the same facts the TUI panel draws and cannot reach into the session
+// state.
+//
+// The page is a record: it is deterministic from the log, with no clock call,
+// no random id and no timestamp of rendering, because the live mode re-writes
+// the same path and the browser re-reads it through a meta refresh. Nothing but
+// what the log says changed may change between two renders.
+
+import (
+	"bytes"
+	"fmt"
+	"html/template"
+	"sort"
+	"strings"
+	"time"
+
+	"dm/internal/sin"
+)
+
+// timelinePage is the template's whole data: every string is formatted here,
+// so the template only lays the page out and a test can read the shape without
+// parsing markup.
+type timelinePage struct {
+	Session  string
+	Models   string
+	Totals   string
+	Spend    string
+	Tokens   string
+	Surface  *timelineSurface
+	Failures string
+	Fails    []timelineFailure
+	Turns    []timelineTurn
+	Tools    []timelineTool
+	Fills    []timelineFill
+	Longest  string
+}
+
+type timelineSurface struct {
+	Fixed      string
+	Sys        string
+	Tools      string
+	Transcript string
+}
+
+type timelineFailure struct {
+	At     string
+	Source string
+	Text   string
+}
+
+type timelineTurn struct {
+	N      int
+	When   string
+	Dur    string
+	Cost   string
+	Trace  string
+	Prompt string
+	Events []timelineEvent
+}
+
+type timelineEvent struct {
+	Kind   string
+	Name   string
+	Offset string
+	Dur    string
+	// Width is the bar's inline width, empty for an event that took no time.
+	Width  template.CSS
+	Detail string
+}
+
+type timelineTool struct {
+	Name  string
+	Calls string
+	Dur   string
+	Out   string
+}
+
+type timelineFill struct {
+	Size  string
+	Name  string
+	Turn  string
+	Label string
+}
+
+// timelineHTML renders one timetable as the whole page.
+func timelineHTML(v sin.Timeline) ([]byte, error) {
+	var b bytes.Buffer
+	if err := timelineTmpl.Execute(&b, newTimelinePage(v)); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+// newTimelinePage formats the timetable for the template.
+func newTimelinePage(v sin.Timeline) timelinePage {
+	p := timelinePage{
+		Session: v.ID,
+		Models:  strings.Join(v.Models, ", "),
+		Totals: timelinePlural(v.Totals.Turns, "turn") + " · " +
+			timelinePlural(v.Totals.ModelCalls, "model call") + " · " +
+			timelinePlural(v.Totals.ToolCalls, "tool call") + " · " +
+			timelineComma(v.Totals.Locals) + " local",
+		Spend: fmt.Sprintf("wall %s · %s in turns · model %s · tools %s",
+			timelineDur(v.Totals.Wall), timelineDur(v.Totals.Active),
+			timelineDur(v.Totals.ModelTime), timelineDur(v.Totals.ToolTime)),
+		Tokens: fmt.Sprintf("%s in / %s out · $%.5f",
+			timelineComma(v.Totals.In), timelineComma(v.Totals.Out), v.Totals.Cost),
+	}
+	if v.Totals.Folds > 0 {
+		p.Totals += " · " + timelinePlural(v.Totals.Folds, "fold")
+	}
+
+	if v.Surface.Calls > 0 {
+		calls := v.Surface.Calls
+		share := 0
+		if v.Surface.Prompt > 0 {
+			share = v.Surface.Fixed * 100 / v.Surface.Prompt
+		}
+		p.Surface = &timelineSurface{
+			Fixed:      fmt.Sprintf("~%s tok    %d%% of all input", timelineComma(v.Surface.Fixed/calls), share),
+			Sys:        fmt.Sprintf("~%s tok", timelineComma(v.Surface.Sys/calls)),
+			Tools:      fmt.Sprintf("~%s tok", timelineComma(v.Surface.Tools/calls)),
+			Transcript: fmt.Sprintf("~%s tok per call, on average", timelineComma(v.Surface.Msg/calls)),
+		}
+	}
+
+	if len(v.Failures) > 0 {
+		p.Failures = timelinePlural(len(v.Failures), "failure")
+		shown := v.Failures
+		if len(shown) > 3 {
+			shown = shown[len(shown)-3:]
+		}
+		for _, f := range shown {
+			p.Fails = append(p.Fails, timelineFailure{
+				At:     timelineAt(f.At),
+				Source: f.Source,
+				Text:   f.Text,
+			})
+		}
+	}
+
+	var longest time.Duration
+	for _, t := range v.Turns {
+		for _, e := range t.Events {
+			longest = max(longest, e.Dur)
+		}
+	}
+	p.Longest = timelineDur(longest)
+
+	for _, t := range v.Turns {
+		turn := timelineTurn{
+			N:      t.N,
+			When:   timelineAt(t.Start),
+			Dur:    timelineDur(t.Dur),
+			Cost:   fmt.Sprintf("$%.5f", t.Cost),
+			Trace:  t.Trace,
+			Prompt: t.Prompt,
+		}
+		for _, e := range t.Events {
+			turn.Events = append(turn.Events, timelineEvent{
+				Kind:   e.Kind,
+				Name:   timelineLabel(e),
+				Offset: timelineOffset(e.Offset),
+				Dur:    timelineDur(e.Dur),
+				Width:  timelineWidth(e.Dur, longest),
+				Detail: timelineDetail(e),
+			})
+		}
+		p.Turns = append(p.Turns, turn)
+	}
+
+	tools := append([]sin.TimelineTool(nil), v.Tools...)
+	// The tool table is largest output first. Name breaks a tie, so two tools
+	// of the same size land in one order on every render.
+	sort.SliceStable(tools, func(i, j int) bool {
+		if tools[i].Size != tools[j].Size {
+			return tools[i].Size > tools[j].Size
+		}
+		return tools[i].Name < tools[j].Name
+	})
+	for _, t := range tools {
+		p.Tools = append(p.Tools, timelineTool{
+			Name:  t.Name,
+			Calls: timelinePlural(t.Calls, "call"),
+			Dur:   timelineDur(t.Dur),
+			Out:   sizeBytes(t.Size),
+		})
+	}
+
+	fills := append([]sin.TimelineFill(nil), v.Fills...)
+	// Largest first, with the row's own identity breaking a tie for the same
+	// reason the tool table does.
+	sort.SliceStable(fills, func(i, j int) bool {
+		if fills[i].Size != fills[j].Size {
+			return fills[i].Size > fills[j].Size
+		}
+		if fills[i].Turn != fills[j].Turn {
+			return fills[i].Turn < fills[j].Turn
+		}
+		if fills[i].Name != fills[j].Name {
+			return fills[i].Name < fills[j].Name
+		}
+		return fills[i].Label < fills[j].Label
+	})
+	for _, f := range fills {
+		p.Fills = append(p.Fills, timelineFill{
+			Size:  sizeBytes(f.Size),
+			Name:  f.Name,
+			Turn:  fmt.Sprintf("turn %d", f.Turn),
+			Label: f.Label,
+		})
+	}
+	return p
+}
+
+// timelineLabel is the row's name: a tool's own, "model", "fold", and for a
+// local command the shell's "!" in front of the line it ran.
+func timelineLabel(e sin.TimelineEvent) string {
+	if e.Kind == "local" {
+		return "! " + e.Text
+	}
+	return e.Name
+}
+
+// timelineDetail is the event's last column, in the words the TUI panel uses:
+// tokens in and out with the fixed part for a model call, size and arguments
+// for a tool.
+func timelineDetail(e sin.TimelineEvent) string {
+	switch e.Kind {
+	case "model":
+		if e.Fixed > 0 {
+			return fmt.Sprintf("%s in (%s fixed) → %s out   $%.5f",
+				timelineComma(e.In), timelineComma(e.Fixed), timelineComma(e.Out), e.Cost)
+		}
+		return fmt.Sprintf("%s in → %s out   $%.5f",
+			timelineComma(e.In), timelineComma(e.Out), e.Cost)
+	case "local":
+		return fmt.Sprintf("%s out", sizeBytes(e.Size))
+	case "fold":
+		return fmt.Sprintf("%s messages folded · %s summary", e.Text, sizeBytes(e.Size))
+	default:
+		return fmt.Sprintf("%s out   %s", sizeBytes(e.Size), e.Args)
+	}
+}
+
+// timelineWidth is the bar's share of the longest event in the session. An
+// event that took no time gets no bar.
+func timelineWidth(d, longest time.Duration) template.CSS {
+	if d <= 0 || longest <= 0 {
+		return ""
+	}
+	pct := float64(d) / float64(longest) * 100
+	if pct > 100 {
+		pct = 100
+	}
+	return template.CSS(fmt.Sprintf("width:%.1f%%", pct))
+}
+
+// timelineAt is a time as a reader reads it. The timeline carries parsed times,
+// so a stamp the log never wrote is the zero time, which prints empty rather
+// than a time the log did not say: a page is a record, not a validator.
+func timelineAt(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.Local().Format("2006-01-02 15:04:05")
+}
+
+// timelineDur is a duration in the panel's own units.
+func timelineDur(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return "-"
+	case d < time.Second:
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	case d < time.Minute:
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	default:
+		return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+}
+
+// timelineOffset is a position on the turn clock, never a duration.
+func timelineOffset(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+func timelinePlural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%s %ss", timelineComma(n), word)
+}
+
+func timelineComma(n int) string {
+	s := fmt.Sprint(n)
+	var b strings.Builder
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
+}
+
+var timelineTmpl = template.Must(template.New("timeline").Parse(timelineHTMLText))
+
+// timelineHTMLText is the page. Every value goes through the template, so a
+// prompt, a tool argument or a trace id cannot carry markup into the document.
+// Nothing is fetched: no stylesheet, no script, no font. The waterfall is
+// markup and CSS, so the page reads the same with JavaScript off.
+const timelineHTMLText = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="1">
+<title>{{.Session}} · timetable</title>
+<style>
+:root {
+  --ground: #131313;
+  --ink: #d6d6d6;
+  --dim: #9a9a9a;
+  --rule: #333333;
+  --track: #242424;
+  --bar: #4f9cf0;
+  --warn: #e06c75;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --ground: #fbfaf6;
+    --ink: #1c1c1c;
+    --dim: #5a5a5a;
+    --rule: #d9d5cb;
+    --track: #e8e5dd;
+    --bar: #1f5fbf;
+    --warn: #a3271f;
+  }
+}
+* { box-sizing: border-box; }
+html { background: var(--ground); }
+body {
+  margin: 0 auto; padding: 24px 20px 64px; max-width: 90rem;
+  color: var(--ink); background: var(--ground);
+  font: 400 14px/1.55 ui-monospace, "SFMono-Regular", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+h1 { margin: 0 0 4px; font-size: 20px; letter-spacing: 0.02em; }
+h2 { margin: 28px 0 6px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--dim); }
+p { margin: 4px 0; }
+code { font: inherit; }
+.line { margin: 2px 0; }
+.meta { color: var(--dim); }
+.meta .val { color: var(--ink); }
+dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 18px; margin: 6px 0 10px; }
+dl.kv dt { color: var(--dim); }
+dl.kv dd { margin: 0; }
+table { border-collapse: collapse; width: 100%; }
+th { text-align: left; font-weight: 400; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); padding: 3px 12px 3px 0; border-bottom: 1px solid var(--rule); }
+td { padding: 3px 12px 3px 0; border-bottom: 1px solid var(--rule); vertical-align: top; overflow-wrap: anywhere; }
+td.when, td.num { color: var(--dim); font-variant-numeric: tabular-nums; }
+.turn { margin: 22px 0 0; }
+.turn-head { display: flex; flex-wrap: wrap; gap: 0 8px; margin: 0; }
+.turn-head .n { font-weight: 700; }
+.turn-head .sep, .turn-head .when { color: var(--dim); }
+.prompt { margin: 4px 0 10px; color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+table.wf { table-layout: fixed; margin: 4px 0 6px; }
+table.wf col.off { width: 7ch; }
+table.wf col.name { width: 20ch; }
+table.wf col.dur { width: 8ch; }
+table.wf col.detail { width: 34%; }
+table.wf td { vertical-align: middle; }
+table.wf td.off, table.wf td.dur { color: var(--dim); font-variant-numeric: tabular-nums; }
+table.wf td.name { overflow-wrap: anywhere; }
+.track { display: block; height: 12px; background: var(--track); border-radius: 1px; }
+.bar { display: block; height: 12px; background: var(--bar); border-radius: 1px; min-width: 2px; }
+.warn { color: var(--warn); }
+</style>
+</head>
+<body>
+<header>
+<h1>timetable</h1>
+<p class="meta">session <span class="val">{{.Session}}</span>{{if .Models}} · {{.Models}}{{end}}</p>
+<p class="line">{{.Totals}}</p>
+<p class="meta">{{.Spend}}</p>
+<p class="line">{{.Tokens}}</p>
+</header>
+<main>
+{{- if .Surface}}
+<section>
+<h2>surface</h2>
+<dl class="kv">
+<dt>fixed per call</dt><dd>{{.Surface.Fixed}}</dd>
+<dt>system</dt><dd>{{.Surface.Sys}}</dd>
+<dt>tools</dt><dd>{{.Surface.Tools}}</dd>
+<dt>transcript</dt><dd>{{.Surface.Transcript}}</dd>
+</dl>
+</section>
+{{- end}}
+{{- if .Fails}}
+<section>
+<h2>{{.Failures}}</h2>
+<table>
+<thead><tr><th>when</th><th>source</th><th>text</th></tr></thead>
+<tbody>
+{{- range .Fails}}
+<tr><td class="when">{{.At}}</td><td class="warn">{{.Source}}</td><td>{{.Text}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+</section>
+{{- end}}
+{{- if .Turns}}
+<section>
+<h2>timetable</h2>
+{{- range .Turns}}
+<div class="turn">
+<p class="turn-head"><span class="n">turn {{.N}}</span><span class="sep">·</span><span class="when">{{.When}}</span><span class="sep">·</span><span class="dur">{{.Dur}}</span><span class="sep">·</span><span class="cost">{{.Cost}}</span>{{if .Trace}}<span class="sep">·</span><span class="tid">trace <code>{{.Trace}}</code></span>{{end}}</p>
+{{- if .Prompt}}
+<p class="prompt">"{{.Prompt}}"</p>
+{{- end}}
+{{- if .Events}}
+<table class="wf">
+<colgroup><col class="off"><col class="name"><col class="dur"><col class="barcol"><col class="detail"></colgroup>
+<thead><tr><th>offset</th><th>event</th><th>dur</th><th>waterfall</th><th>detail</th></tr></thead>
+<tbody>
+{{- range .Events}}
+<tr>
+<td class="off">+{{.Offset}}</td>
+<td class="name">{{.Name}}</td>
+<td class="dur">{{.Dur}}</td>
+<td><span class="track">{{if .Width}}<span class="bar" style="{{.Width}}"></span>{{end}}</span></td>
+<td class="detail">{{.Detail}}</td>
+</tr>
+{{- end}}
+</tbody>
+</table>
+{{- end}}
+</div>
+{{- end}}
+</section>
+{{- end}}
+{{- if .Tools}}
+<section>
+<h2>tools</h2>
+<table>
+<thead><tr><th>tool</th><th>calls</th><th>time</th><th>output</th></tr></thead>
+<tbody>
+{{- range .Tools}}
+<tr><td>{{.Name}}</td><td class="num">{{.Calls}}</td><td class="num">{{.Dur}}</td><td class="num">{{.Out}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+</section>
+{{- end}}
+{{- if .Fills}}
+<section>
+<h2>context</h2>
+<table>
+<thead><tr><th>size</th><th>event</th><th>turn</th><th>what it held</th></tr></thead>
+<tbody>
+{{- range .Fills}}
+<tr><td class="num">{{.Size}}</td><td>{{.Name}}</td><td class="when">{{.Turn}}</td><td>{{.Label}}</td></tr>
+{{- end}}
+</tbody>
+</table>
+</section>
+{{- end}}
+</main>
+</body>
+</html>
+`
