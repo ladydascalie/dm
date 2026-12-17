@@ -100,6 +100,24 @@ func TestParseSettingsRefuses(t *testing.T) {
 		{"bad hide pattern", "skills-hide \"[\"\n", `line 1: skills-hide "[" is not a pattern`},
 		{"no value", "turn-limit\n", "line 1: turn-limit takes one value"},
 		{"block", "turn-limit {\n  }\n", "line 1: turn-limit takes no block"},
+		{"keys with no block", "keys\n", "line 1: keys wants a block of key names and values"},
+		{"keys with a value", "keys \"work\"\n", "line 1: keys wants a block of key names and values"},
+		{"keys twice", "keys {\n  work \"sk-a\"\n}\nkeys {\n  other \"sk-b\"\n}\n", "line 4: keys is set twice"},
+		{"key with no value", "keys {\n  work\n}\n", "line 2: a key wants one string, got \"}\""},
+		{"key with a bare value", "keys {\n  work 7\n}\n", "line 2: a key wants one string, got \"7\""},
+		// The wrong value is on line 3 and the refusal names the child's own
+		// line, because the child is what the operator named.
+		{"key with a bare value on the next line", "keys {\n  work\n  7\n}\n", "line 2: a key wants one string, got \"7\""},
+		{"key with two values", "keys {\n  work \"sk-a\" \"sk-b\"\n}\n", "line 2: a key wants one string, got \"sk-b\""},
+		{"key set twice", "keys {\n  work \"sk-a\"\n  work \"sk-b\"\n}\n", "line 3: key work is set twice"},
+		{"unclosed keys block", "keys {\n  work \"sk-a\"\n", "line 1: keys block is not closed"},
+		{"a key with no name", "keys {\n  \"sk-a\"\n}\n", "line 2: a key wants a name, got \"sk-a\""},
+		{"default-key names nothing", "default-key \"work\"\n", "line 1: default-key \"work\" names no key in the keys block"},
+		{"default-key names a stranger", "keys {\n  work \"sk-a\"\n}\ndefault-key \"home\"\n", "line 4: default-key \"home\" names no key in the keys block"},
+		{"empty default-key", "default-key \"\"\n", "line 1: default-key \"\" names no key in the keys block"},
+		{"empty default-key beside a healthy block", "keys {\n  work \"sk-a\"\n}\ndefault-key \"\"\n", "line 4: default-key \"\" names no key in the keys block"},
+		{"default-key set twice", "keys {\n  work \"sk-a\"\n}\ndefault-key \"work\"\ndefault-key \"work\"\n", "line 5: default-key is set twice"},
+		{"default-key not a string", "keys {\n  work \"sk-a\"\n}\ndefault-key work\n", "line 4: default-key wants a string, got \"work\""},
 		{"unterminated string", "model \"open\n", "line 1: unterminated string"},
 		{"unterminated comment", "turn-limit 1 /*\n", "line 1: unterminated block comment"},
 		{"value on its own line", "model\n\"a/b\"\n", "line 1: model takes one value"},
@@ -599,5 +617,309 @@ func TestLoadConfigRefusesRouteFloor(t *testing.T) {
 	}
 	if errors.As(err, &ce) && (ce.Path != "" || ce.Line != 0) {
 		t.Fatalf("ConfigError = %+v, want no file and no line for the environment", ce)
+	}
+}
+
+// parseKeysTestSettings is one keys block written the way an operator writes
+// it: two entries, one literal and one !command, the second value on its own
+// line. Every keys test starts here so the shape is proved once.
+const parseKeysTestSettings = `keys {
+  work "sk-or-work"
+  personal "!echo sk-or-personal"
+}
+default-key "personal"
+`
+
+// TestParseSettingsKeysBlock proves the block reads as a list in file order,
+// both value positions, and that default-key may sit above or below it.
+func TestParseSettingsKeysBlock(t *testing.T) {
+	fs, err := parseSettings(parseKeysTestSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs.Keys) != 2 {
+		t.Fatalf("Keys = %+v, want two entries", fs.Keys)
+	}
+	if fs.Keys[0] != (KeyEntry{Name: "work", Value: "sk-or-work"}) {
+		t.Fatalf("Keys[0] = %+v", fs.Keys[0])
+	}
+	if fs.Keys[1] != (KeyEntry{Name: "personal", Value: "!echo sk-or-personal"}) {
+		t.Fatalf("Keys[1] = %+v", fs.Keys[1])
+	}
+	if fs.DefaultKey != "personal" {
+		t.Fatalf("DefaultKey = %q", fs.DefaultKey)
+	}
+
+	// default-key first, block second: order never matters, because the
+	// cross-check runs once the whole file is read.
+	before := `default-key "personal"
+` + "keys {\n  work \"sk-or-work\"\n  personal \"sk-or-personal\"\n}\n"
+	fs, err = parseSettings(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs.DefaultKey != "personal" || len(fs.Keys) != 2 {
+		t.Fatalf("settings = %+v", fs)
+	}
+}
+
+// TestLoadConfigKeysBlock pins the keys block's precedence: the block is a door
+// under the environment and over sin-key, default-key picks its entry, and a
+// block with no default runs on the first.
+func TestLoadConfigKeysBlock(t *testing.T) {
+	// seamHome exports the environment key, so a test that means the block to
+	// answer clears it once the seam's own setting is in place.
+	keysHome := func(t *testing.T, file string, envKey bool) {
+		t.Helper()
+		seamHome(t, file)
+		t.Setenv("OPENROUTER_API_KEY", "")
+		if envKey {
+			t.Setenv("OPENROUTER_API_KEY", "sk-env")
+		}
+	}
+	cfgPath := func() string {
+		return filepath.Join(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dm"), configName)
+	}
+
+	t.Run("two keys and default-key picks the second", func(t *testing.T) {
+		keysHome(t, "keys {\n  work \"sk-or-work\"\n  personal \"sk-or-personal\"\n}\ndefault-key \"personal\"\n", false)
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Key != "sk-or-personal" {
+			t.Fatalf("Key = %q, want the default-key's entry", cfg.Key)
+		}
+		if cfg.KeyName != "personal" {
+			t.Fatalf("KeyName = %q, want personal", cfg.KeyName)
+		}
+		if strings.Join(cfg.KeyNames, ",") != "work,personal" {
+			t.Fatalf("KeyNames = %v, want file order", cfg.KeyNames)
+		}
+		if want := cfgPath() + " (keys:personal)"; cfg.KeyFrom != want {
+			t.Fatalf("KeyFrom = %q, want %q", cfg.KeyFrom, want)
+		}
+	})
+
+	t.Run("three keys and no default-key picks the first", func(t *testing.T) {
+		keysHome(t, "keys {\n  work \"sk-or-work\"\n  personal \"sk-or-personal\"\n  spare \"sk-or-spare\"\n}\n", false)
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Key != "sk-or-work" || cfg.KeyName != "work" {
+			t.Fatalf("Key = %q, KeyName = %q, want the first entry", cfg.Key, cfg.KeyName)
+		}
+		if strings.Join(cfg.KeyNames, ",") != "work,personal,spare" {
+			t.Fatalf("KeyNames = %v", cfg.KeyNames)
+		}
+	})
+
+	t.Run("an empty default-key refuses the load at its own line", func(t *testing.T) {
+		// The node is written, so it names an entry and names none. The
+		// environment key does not save it: the refusal is the file's shape.
+		keysHome(t, "keys {\n  work \"sk-or-work\"\n}\ndefault-key \"\"\n", true)
+		cfg, err := LoadConfig()
+		if err == nil {
+			t.Fatalf("an empty default-key was accepted: %+v", cfg)
+		}
+		var ce *ConfigError
+		if !errors.As(err, &ce) {
+			t.Fatalf("err = %v (%T), want a *ConfigError", err, err)
+		}
+		if ce.Line != 4 {
+			t.Fatalf("Line = %d, want 4: the default-key node's own line", ce.Line)
+		}
+		if want := `default-key "" names no key in the keys block`; !strings.Contains(ce.Error(), want) {
+			t.Fatalf("err = %v, want %q", ce, want)
+		}
+		if !reflect.DeepEqual(cfg, Config{}) {
+			t.Fatalf("cfg = %+v, want the zero value", cfg)
+		}
+	})
+
+	t.Run("a keys block never refuses the env key", func(t *testing.T) {
+		keysHome(t, "keys {\n  work \"sk-or-work\"\n  personal \"sk-or-personal\"\n}\n", true)
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Key != "sk-env" || cfg.KeyFrom != "OPENROUTER_API_KEY" {
+			t.Fatalf("Key = %q from %q, want the environment's", cfg.Key, cfg.KeyFrom)
+		}
+		// The names still travel, so a session on the env key can switch to
+		// either entry, but it runs on none of them.
+		if strings.Join(cfg.KeyNames, ",") != "work,personal" {
+			t.Fatalf("KeyNames = %v, want both names", cfg.KeyNames)
+		}
+		if cfg.KeyName != "" {
+			t.Fatalf("KeyName = %q, want empty for a key from elsewhere", cfg.KeyName)
+		}
+	})
+
+	t.Run("a !command value runs", func(t *testing.T) {
+		keysHome(t, "keys {\n  work \"!echo sk-or-from-command\"\n}\n", false)
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Key != "sk-or-from-command" {
+			t.Fatalf("Key = %q, want the command's output", cfg.Key)
+		}
+		if cfg.KeyName != "work" {
+			t.Fatalf("KeyName = %q, want work", cfg.KeyName)
+		}
+	})
+
+	t.Run("a broken !command refuses only the key that names it", func(t *testing.T) {
+		keysHome(t, "keys {\n  work \"!exit 3\"\n  spare \"sk-or-spare\"\n}\ndefault-key \"spare\"\n", false)
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Key != "sk-or-spare" || cfg.KeyName != "spare" {
+			t.Fatalf("Key = %q, KeyName = %q, want the working entry", cfg.Key, cfg.KeyName)
+		}
+		// The block is still carried whole, so a session may switch to the
+		// broken entry and hear the command fail then.
+		if len(cfg.Keys) != 2 {
+			t.Fatalf("Keys = %+v, want both entries", cfg.Keys)
+		}
+	})
+
+	t.Run("the block wins over sin-key", func(t *testing.T) {
+		keysHome(t, "keys {\n  work \"sk-or-work\"\n}\n", false)
+		dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dm")
+		if err := os.WriteFile(filepath.Join(dir, keyName), []byte("sk-file"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Key != "sk-or-work" {
+			t.Fatalf("Key = %q, want the block's entry over sin-key", cfg.Key)
+		}
+	})
+
+	t.Run("sin-key still answers a file with no block", func(t *testing.T) {
+		keysHome(t, "rounds 4\n", false)
+		dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dm")
+		keyPath := filepath.Join(dir, keyName)
+		if err := os.WriteFile(keyPath, []byte("sk-file"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Key != "sk-file" || cfg.KeyFrom != keyPath {
+			t.Fatalf("Key = %q from %q, want sin-key", cfg.Key, cfg.KeyFrom)
+		}
+		if cfg.KeyName != "" || len(cfg.KeyNames) != 0 {
+			t.Fatalf("KeyName = %q, KeyNames = %v, want none", cfg.KeyName, cfg.KeyNames)
+		}
+	})
+}
+
+// TestAgentSetKeySwitchesTheSession proves the switch moves every place the next
+// request reads its key from: the name, the client, and the router. A reroute
+// after the switch carries the new key, so the credential answers the request
+// that goes out and not the one the turn started with.
+func TestAgentSetKeySwitchesTheSession(t *testing.T) {
+	router, api, _ := newRouteServer(t, routeBody(hostCreek, hostDeepInfra))
+	router.Key = "sk-or-work"
+	log, err := OpenSession(t.TempDir(), "key-switch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+
+	cfg := Config{
+		Model: routeTestModel,
+		Key:   "sk-or-work",
+		Keys: []KeyEntry{
+			{Name: "work", Value: "sk-or-work"},
+			{Name: "personal", Value: "!echo sk-or-personal"},
+		},
+		KeyNames:  []string{"work", "personal"},
+		KeyName:   "work",
+		Workspace: t.TempDir(),
+	}
+	prompts := Prompts{System: "test system prompt", Fold: "test fold prompt"}
+	a := NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }})
+	a.client.Router = router
+
+	if a.Key() != "sk-or-work" || a.KeyName() != "work" {
+		t.Fatalf("Key = %q, KeyName = %q, want the work entry", a.Key(), a.KeyName())
+	}
+	if got := strings.Join(a.KeyNames(), ","); got != "work,personal" {
+		t.Fatalf("KeyNames = %q, want file order", got)
+	}
+
+	// The switch resolves its value again, so a !command runs now.
+	if err := a.SetKey("personal"); err != nil {
+		t.Fatal(err)
+	}
+	if a.Key() != "sk-or-personal" {
+		t.Fatalf("Key = %q, want the command's output", a.Key())
+	}
+	if a.KeyName() != "personal" {
+		t.Fatalf("KeyName = %q, want personal", a.KeyName())
+	}
+	if got := router.keyValue(); got != "sk-or-personal" {
+		t.Fatalf("router key = %q, want the switched key", got)
+	}
+
+	// A reroute reads past the cache, so this is a real request under the new
+	// key rather than a cached answer from the old one.
+	if table := a.Reroute(context.Background()); table.Err != nil {
+		t.Fatalf("reroute: %v", table.Err)
+	}
+	if got := api.count(); got != 1 {
+		t.Fatalf("fetches = %d, want one reroute", got)
+	}
+	if want := "Bearer sk-or-personal"; api.authorization(0) != want {
+		t.Fatalf("authorization = %q, want %q", api.authorization(0), want)
+	}
+
+	// A name the block does not hold lists the names it does, in file order.
+	err = a.SetKey("home")
+	if err == nil || err.Error() != `no key named "home"; keys: work, personal` {
+		t.Fatalf("err = %v, want the block's names listed", err)
+	}
+	if a.KeyName() != "personal" || a.Key() != "sk-or-personal" {
+		t.Fatalf("a refused switch moved the session: %q, %q", a.KeyName(), a.Key())
+	}
+}
+
+// TestAgentSetKeyWithoutABlock proves a session whose key came from the
+// environment, sin-key or pi has nothing to switch to and says so.
+func TestAgentSetKeyWithoutABlock(t *testing.T) {
+	log, err := OpenSession(t.TempDir(), "keyless-block")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
+	a := &Agent{client: &Client{Key: "k", Model: "m"}, log: log}
+	if err := a.SetKey("work"); err == nil || err.Error() != "no keys block in sin.kdl" {
+		t.Fatalf("err = %v, want the missing block named", err)
+	}
+	if got := a.KeyNames(); len(got) != 0 {
+		t.Fatalf("KeyNames = %v, want none", got)
+	}
+}
+
+// TestClientKeyLiteralStaysUsable proves the exported Key field still answers a
+// literal client a test builds, which is what the same lock the model uses is
+// for.
+func TestClientKeyLiteralStaysUsable(t *testing.T) {
+	c := &Client{Key: "sk-literal"}
+	if got := c.KeyOf(); got != "sk-literal" {
+		t.Fatalf("KeyOf = %q, want the literal field", got)
+	}
+	c.SetKeyId("sk-moved")
+	if c.Key != "sk-moved" {
+		t.Fatalf("Key = %q, want the switch written to the field", c.Key)
 	}
 }

@@ -92,6 +92,9 @@ type RouteHost struct {
 // 15 minutes after a success and 2 after a failure, and shares one in-flight
 // fetch between the callers that arrive while it runs.
 type Router struct {
+	// Key is the provider key a lookup carries. A named key switch moves it
+	// while a turn runs, so it is read through keyValue and written through
+	// SetKey. The field stays exported for a literal router in a test.
 	Key string
 	// HTTP is the transport. Nil means http.DefaultClient.
 	HTTP *http.Client
@@ -285,6 +288,23 @@ func (r *Router) SetFloor(floor int) {
 	// write. The rows themselves are floor-independent, so one that lands late
 	// is still a true reading; it just gets ranked again.
 	clear(r.cache)
+}
+
+// SetKey moves the key every lookup carries. It is one field under the lock the
+// fetch and the floor read take, so a switch that lands mid-turn is what the
+// next lookup sends. Nothing is cleared: the endpoint rows belong to the model,
+// not to the credential that read them.
+func (r *Router) SetKey(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Key = key
+}
+
+// keyValue is the key as it stands now, read under the lock a setter takes.
+func (r *Router) keyValue() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.Key
 }
 
 // floorValue is the floor as it stands now, read under the lock a setter takes.
@@ -595,7 +615,7 @@ func (r *Router) fetch(ctx context.Context, model string) ([]RouteHost, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+r.Key)
+	req.Header.Set("Authorization", "Bearer "+r.keyValue())
 
 	hc := r.HTTP
 	if hc == nil {

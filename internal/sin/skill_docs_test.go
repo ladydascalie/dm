@@ -161,7 +161,8 @@ var nodeValue = regexp.MustCompile(`^(".*"|-?[0-9]+[km]?|[a-z0-9]+)$`)
 // wrong node in the first screen or in a prose line fails as surely as one in
 // the settings table. Three shapes count as a citation:
 //
-//   - the first word of each line of a ```kdl block,
+//   - the first word of each line of a ```kdl block, but the lines inside a
+//     keys block, which are key names and never nodes,
 //   - a node-shaped code span alone in the first cell of a row of a table whose
 //     first column is headed node or mistake, which is how the node table and
 //     the refusal table name theirs,
@@ -182,6 +183,10 @@ func citedKDLNodes(body string) []string {
 		out = append(out, token)
 	}
 	inKDL := false
+	// blockIndent is the indentation of the line that opened a keys block, or
+	// -1 outside one. The block's children are key names, not nodes, so the
+	// scan skips to the closing brace at that same indentation.
+	blockIndent := -1
 	// tableHead is the first cell of the header row of the table being read, so
 	// a key table or a command table is never mistaken for a node table.
 	tableHead := ""
@@ -190,14 +195,27 @@ func citedKDLNodes(body string) []string {
 		switch {
 		case strings.HasPrefix(trimmed, "```kdl"):
 			inKDL = true
+			blockIndent = -1
 			continue
 		case trimmed == "```":
 			inKDL = false
+			blockIndent = -1
 			continue
 		}
 		if inKDL {
-			if field := strings.Fields(trimmed); len(field) > 0 {
+			indent := len(line) - len(strings.TrimLeft(line, " \t"))
+			if blockIndent >= 0 {
+				if strings.HasPrefix(trimmed, "}") && indent <= blockIndent {
+					blockIndent = -1
+				}
+				continue
+			}
+			field := strings.Fields(trimmed)
+			if len(field) > 0 {
 				add(field[0])
+				if field[0] == "keys" && strings.Contains(trimmed, "{") {
+					blockIndent = indent
+				}
 			}
 			continue
 		}
@@ -422,4 +440,44 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// TestCitedKDLNodesSkipsKeyNames proves the one shape a fence may carry that is
+// not a node: the children of a keys block are key names. A skill that shows
+// the block must not be read as citing a node called work, and a wrong node
+// after the block must still fail.
+func TestCitedKDLNodesSkipsKeyNames(t *testing.T) {
+	body := strings.Join([]string{
+		"```kdl",
+		"keys {",
+		`  work "sk-or-a"`,
+		`  personal "!op read op://b/openrouter/key"`,
+		"}",
+		"model \"someone/else\"",
+		"```",
+	}, "\n")
+	cited := citedKDLNodes(body)
+	if contains(cited, "work") || contains(cited, "personal") {
+		t.Fatalf("cited = %v, want the key names skipped", cited)
+	}
+	if !contains(cited, "keys") || !contains(cited, "model") {
+		t.Fatalf("cited = %v, want keys and model", cited)
+	}
+
+	// The same body with the block closed early: the line after it is a node
+	// again, and a wrong one fails the parser.
+	after := strings.Join([]string{
+		"```kdl",
+		"keys {",
+		`  work "sk-or-a"`,
+		"}",
+		"colour \"red\"",
+		"```",
+	}, "\n")
+	if got := citedKDLNodes(after); !contains(got, "colour") {
+		t.Fatalf("cited = %v, want colour read as a node after the block", got)
+	}
+	if _, err := parseSettings("colour \"red\"\n"); err == nil || !strings.Contains(err.Error(), "unknown node") {
+		t.Fatalf("err = %v, want the wrong node refused", err)
+	}
 }
