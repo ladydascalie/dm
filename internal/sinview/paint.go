@@ -65,6 +65,10 @@ type layout struct {
 	// queuedRows is how many rows it took: one per message.
 	queued     int
 	queuedRows int
+	// anStrip is the annotate mode's row just above the prompt, -1 when the
+	// mode is closed. It costs one row of the body, so the mode never paints
+	// over the transcript, the header or the footer.
+	anStrip    int
 	strip      int // -1 when no images are attached
 	prompt     int // the prompt block's first row, -1 when the frame has no room for it
 	promptRows int // the block's rows: one or more whenever prompt is set
@@ -77,7 +81,7 @@ type layout struct {
 // keeps the content off the pane's edge; below four columns the margin goes and
 // the content takes the whole row.
 func (m *model) layoutOf() layout {
-	l := layout{header: 0, rule: -1, queued: -1, strip: -1, prompt: -1, footer: -1}
+	l := layout{header: 0, rule: -1, queued: -1, anStrip: -1, strip: -1, prompt: -1, footer: -1}
 	if m.cols >= 4 {
 		l.margin = 1
 	}
@@ -103,6 +107,14 @@ func (m *model) layoutOf() layout {
 		l.strip = top - 1
 		top = l.strip
 	}
+	// The annotate strip sits above the attachment strip, for the same reason:
+	// it is the mode's own text, and it reads before the conversation does. It
+	// takes one row and only while the mode is open, so a closed mode costs no
+	// row at all.
+	if m.annotate && top-1 > l.header {
+		l.anStrip = top - 1
+		top = l.anStrip
+	}
 	// The queue block sits above the attachment strip. It needs one row per
 	// message and one body row must be left for the conversation, so a frame
 	// too short for the whole queue drops it rather than crowding out the body.
@@ -120,6 +132,8 @@ func (m *model) layoutOf() layout {
 		end = l.rule
 	case l.queued >= 0:
 		end = l.queued
+	case l.anStrip >= 0:
+		end = l.anStrip
 	case l.strip >= 0:
 		end = l.strip
 	case l.prompt >= 0:
@@ -181,6 +195,9 @@ func (m *model) frame() []rowRun {
 	}
 	if l.strip >= 0 {
 		rows[l.strip] = rowRun{segs: m.stripRow(l), caret: -1}
+	}
+	if l.anStrip >= 0 {
+		rows[l.anStrip] = rowRun{segs: m.anStripRow(l), caret: -1}
 	}
 	if l.prompt >= 0 {
 		for i, r := range m.promptRowsOf(l) {
@@ -287,6 +304,21 @@ func (m *model) withMargins(l layout, rows [][]segment.Seg) [][]segment.Seg {
 	return rows
 }
 
+// windowRows fits n rows into height, following the tail unless offset says
+// otherwise. It returns the index of the first row the window shows and how many
+// ground rows sit above it: a short conversation sits at the bottom, against the
+// prompt, so its first row is below the ground.
+//
+// The paint and the mouse both read this one arithmetic, so a click cannot name
+// a row the frame did not draw.
+func windowRows(n, height, offset int) (start, pad int) {
+	if n <= height {
+		return 0, height - n
+	}
+	offset = min(max(offset, 0), n-height)
+	return max(0, n-offset-height), 0
+}
+
 // window clips the rows to the body, following the tail unless the operator
 // scrolled up. A short conversation sits at the bottom, against the prompt, the
 // way a conversation grows upward from where it is typed.
@@ -300,18 +332,16 @@ func window(rows [][]segment.Seg, height, width, offset int) ([][]segment.Seg, i
 		FG:   th.Palette.RailBG,
 		BG:   th.Palette.RailBG,
 	}
-	offset = max(offset, 0)
-	if len(rows) <= height {
-		out := make([][]segment.Seg, 0, height)
-		for i := 0; i < height-len(rows); i++ {
-			out = append(out, []segment.Seg{ground})
-		}
-		return append(out, rows...), 0
+	start, pad := windowRows(len(rows), height, offset)
+	offset = len(rows) - height - start
+	if offset < 0 {
+		offset = 0
 	}
-	offset = min(offset, len(rows)-height)
-	end := len(rows) - offset
-	start := max(0, end-height)
-	out := append([][]segment.Seg{}, rows[start:end]...)
+	out := make([][]segment.Seg, 0, height)
+	for i := 0; i < pad; i++ {
+		out = append(out, []segment.Seg{ground})
+	}
+	out = append(out, rows[start:min(start+height-pad, len(rows))]...)
 	for len(out) < height {
 		out = append(out, []segment.Seg{ground})
 	}
@@ -699,7 +729,7 @@ func (m *model) previewRows(width, budget int) [][]segment.Seg {
 		// The preview goes through the conversation's own painter, so the
 		// operator cannot see one thing in the column and another after
 		// choosing the log.
-		m.resumePreviewRuns = m.buildRows(width, m.resumePreview)
+		m.resumePreviewRuns, _ = m.buildRows(width, m.resumePreview)
 		m.resumePreviewWide = width
 	}
 	rows := m.resumePreviewRuns
@@ -816,17 +846,24 @@ func (m *model) transcript(width int) [][]segment.Seg {
 		}
 	}
 	key := rowsKey{width: width, session: session, recs: recs, think: m.showThink, expand: m.expandTools, running: running}
+	// The annotate selection is a ground painted into the answer rows, so the
+	// key carries it: moving the selection repaints, and a closed mode leaves the
+	// key as it was.
+	if m.annotate {
+		key.anSeq, key.anStart, key.anEnd = m.anSeq, m.anStart, m.anEnd
+	}
 	if key == m.cacheKey && m.cache != nil {
 		return m.cache
 	}
 	if m.log == nil {
-		m.cache, m.cacheKey, m.bill = nil, key, ""
+		m.cache, m.cacheOrigins, m.cacheKey, m.bill = nil, nil, key, ""
 		return m.cache
 	}
 	// One snapshot serves the rows and the bill: the turn may append while the
 	// view is reading, so the copy is the frame's whole conversation.
 	snapshot := m.log.Transcript()
-	m.cache, m.cacheKey = m.buildRows(width, snapshot), key
+	m.cache, m.cacheOrigins = m.buildRows(width, snapshot)
+	m.cacheKey = key
 	// The bill is folded to this frame's width: it is pinned on the header, so
 	// a narrow pane is the meter's own business, not the row's.
 	m.bill = sin.TurnMeter(snapshot, m.window, width)
@@ -900,19 +937,34 @@ func gateBlock(question string) (string, bool) {
 	return rest[:j] + " more " + unit, true
 }
 
-// buildRows renders one conversation at width. The caller hands in the snapshot
-// it read from the log, so the rows and the bill come from one read.
+// buildRows renders one conversation at width, with the origin each row carries
+// back into the record it came from. The caller hands in the snapshot it read
+// from the log, so the rows and the bill come from one read.
 //
 // It takes records and not the log alone, because the session picker previews
 // a log this view has not opened. The preview and the resumed conversation then
 // read the same records the same way, so the operator cannot see one thing in
 // the column and another after choosing the log.
-func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
+func (m *model) buildRows(width int, recs []sin.Record) ([][]segment.Seg, []answerOrigin) {
 	var rows [][]segment.Seg
+	var origins []answerOrigin
+	// push appends rows that are not answer text: each carries no record and no
+	// offsets, so a click on one names nothing.
+	push := func(rs [][]segment.Seg) {
+		rows = append(rows, rs...)
+		for range rs {
+			origins = append(origins, noneOrigin)
+		}
+	}
+	// pushAnswer appends answer rows beside the origins they were painted with.
+	pushAnswer := func(rs [][]segment.Seg, os []answerOrigin) {
+		rows = append(rows, rs...)
+		origins = append(origins, os...)
+	}
 	blank := false
 	line := func(text string, fg theme.RGB) {
 		for _, row := range m.textRows(text, width, fg) {
-			rows = append(rows, row)
+			push([][]segment.Seg{row})
 			blank = strings.TrimSpace(plainRow(row)) == ""
 		}
 	}
@@ -920,7 +972,7 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 	// answer that already ends with one leaves the log as it is.
 	space := func() {
 		if !blank {
-			rows = append(rows, m.ground(width))
+			push([][]segment.Seg{m.ground(width)})
 			blank = true
 		}
 	}
@@ -932,7 +984,7 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 		}
 		space()
 		for i := 1; i < turnGap; i++ {
-			rows = append(rows, m.ground(width))
+			push([][]segment.Seg{m.ground(width)})
 		}
 		blank = true
 	}
@@ -1024,13 +1076,13 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 					text = r.Msg.Content
 				}
 				gap()
-				rows = append(rows, m.bandRows(width, text, r.Msg.Images)...)
+				push(m.bandRows(width, text, r.Msg.Images))
 				blank = false
 				pad()
 			case "assistant":
 				if strings.TrimSpace(r.Msg.Content) != "" {
-					if md, ok := m.answerRows(width, r.Msg.Content); ok {
-						rows = append(rows, md...)
+					if md, os, ok := m.answerRowsOrigin(width, r.Seq, r.Msg.Content); ok {
+						pushAnswer(md, os)
 						blank = strings.TrimSpace(plainRow(md[len(md)-1])) == ""
 					} else {
 						line(r.Msg.Content, th.Palette.RailText)
@@ -1039,14 +1091,14 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 				for _, call := range r.Msg.ToolCalls {
 					space()
 					got := results[call.ID]
-					rows = append(rows, m.blockRows(width, blockCall{
+					push(m.blockRows(width, blockCall{
 						name:   call.Function.Name,
 						args:   call.Function.Arguments,
 						result: got.content,
 						found:  hasResult(results, call.ID),
 						start:  stamped(r),
 						end:    got.at,
-					})...)
+					}))
 					blank = false
 					space()
 				}
@@ -1056,17 +1108,17 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 					continue
 				}
 				space()
-				rows = append(rows, m.blockRows(width, blockCall{
+				push(m.blockRows(width, blockCall{
 					name:   "tool",
 					result: r.Msg.Content,
 					found:  true,
-				})...)
+				}))
 				blank = false
 				space()
 			}
 		}
 	}
-	return rows
+	return rows, origins
 }
 
 // hasResult says whether the log holds a result for one call. An empty result
@@ -1102,31 +1154,104 @@ func (m *model) textRows(text string, width int, fg theme.RGB) [][]segment.Seg {
 // The rows carry their own block spacing, including the blank above a heading,
 // so this paints every row as it comes and never inserts ground of its own.
 func (m *model) answerRows(width int, text string) ([][]segment.Seg, bool) {
+	rows, _, ok := m.answerRowsOrigin(width, noOrigin, text)
+	return rows, ok
+}
+
+// answerRowsOrigin is answerRows with the origin of every row it paints, for a
+// record's Seq. seq is -1 for a caller that has no record, such as the streaming
+// prefix a view has not written to the log yet: the rows are the same and their
+// origins name nothing.
+func (m *model) answerRowsOrigin(width int, seq int, text string) ([][]segment.Seg, []answerOrigin, bool) {
 	mdRows := markdown.Rows(text, width)
 	if len(mdRows) == 0 {
-		return nil, false
+		return nil, nil, false
 	}
-	out := make([][]segment.Seg, 0, len(mdRows))
+	rows := make([][]segment.Seg, 0, len(mdRows))
+	origins := make([]answerOrigin, 0, len(mdRows))
 	for _, row := range mdRows {
-		out = append(out, m.answerRow(width, row))
+		segs, offs := m.answerRowOrigin(width, seq, row)
+		rows = append(rows, segs)
+		origins = append(origins, answerOriginOf(seq, segs, offs))
 	}
-	return out, true
+	return rows, origins, true
 }
 
 // answerRow maps one markdown row to its runs and pads it to the content width,
 // so every painted row owns its ground end to end.
 func (m *model) answerRow(width int, row markdown.Row) []segment.Seg {
+	segs, _ := m.answerRowOrigin(width, noOrigin, row)
+	return segs
+}
+
+// answerRowOrigin is answerRow with the offset each painted segment names in the
+// record's own bytes. A span with no rune in the source, and the pad the row
+// carries to the content width, both name no offset.
+//
+// seq is the record the row was painted for, so the annotate mode can paint the
+// selection over the target answer alone: a span of another record, or a span
+// with no rune in the source, is never selected.
+func (m *model) answerRowOrigin(width int, seq int, row markdown.Row) ([]segment.Seg, []int) {
 	segs := make([]segment.Seg, 0, len(row)+1)
+	offs := make([]int, 0, len(row)+1)
 	for _, span := range row {
 		if span.Text == "" {
 			continue
 		}
-		segs = append(segs, answerSeg(span))
+		for _, part := range m.coverSpan(seq, span) {
+			segs = append(segs, part.seg)
+			offs = append(offs, part.src)
+		}
 	}
 	if pad := max(width-segment.SegCells(segs), 0); pad > 0 {
 		segs = append(segs, segment.Seg{Text: strings.Repeat(" ", pad), FG: th.Palette.RailBG, BG: th.Palette.RailBG})
+		offs = append(offs, noOrigin)
 	}
-	return segs
+	return segs, offs
+}
+
+// segPart is one painted run and the byte its first rune sits at.
+type segPart struct {
+	seg segment.Seg
+	src int
+}
+
+// coverSpan paints one markdown span, cut where the annotate selection covers
+// part of it. The selection is a ground, so the run keeps its foreground,
+// weight and slant and only the covered bytes move to the focus ground. A span
+// with no source rune, or one from another record, is painted whole.
+func (m *model) coverSpan(seq int, span markdown.Span) []segPart {
+	seg := answerSeg(span)
+	from, to, ok := m.selectionCover(seq, span.Src, span.Text)
+	if !ok {
+		return []segPart{{seg: seg, src: span.Src}}
+	}
+	bg := selGround()
+	out := make([]segPart, 0, 3)
+	// The text before the selection, the selection, the text after it. Each
+	// piece carries the offset of its own first rune, so the map stays true
+	// inside a selected span.
+	for _, cut := range []struct {
+		at, end int
+		ground  theme.RGB
+	}{
+		{0, from, seg.BG},
+		{from, to, bg},
+		{to, len(span.Text), seg.BG},
+	} {
+		if cut.at >= cut.end {
+			continue
+		}
+		part := seg
+		part.Text = span.Text[cut.at:cut.end]
+		part.BG = cut.ground
+		src := noOrigin
+		if span.Src != noOrigin {
+			src = span.Src + cut.at
+		}
+		out = append(out, segPart{seg: part, src: src})
+	}
+	return out
 }
 
 // answerSeg paints one span in sin's own palette: prose in the rail text, the
@@ -2604,14 +2729,14 @@ func idleHints() []hintbar.Hint {
 
 // promptIdle reports whether the field is the frame's only surface and nothing
 // is typed on it, which is when the footer may teach the prefixes. A picker or a
-// list owns the line, and a panel owns the body: under any of them the hint
-// would teach keys the frame does not honour, so the hint waits. The file list
-// is asked the same way and not by its token alone: a token holds text, so the
-// empty line never opens one, and it is named here so a future door cannot open
-// it on nothing.
+// list owns the line, a panel owns the body, and the annotate mode owns both its
+// own strip and every key: under any of them the hint would teach keys the frame
+// does not honour, so the hint waits. The file list is asked the same way and not
+// by its token alone: a token holds text, so the empty line never opens one, and
+// it is named here so a future door cannot open it on nothing.
 func (m *model) promptIdle() bool {
 	return len(m.prompt) == 0 && !m.pickerOpen() && !m.resumeOpen && !m.modelOpen &&
-		!m.keyOpen && !m.mentionOpen() && m.panel == nil
+		!m.keyOpen && !m.mentionOpen() && m.panel == nil && !m.annotate
 }
 
 // footerRow is the row that speaks only when it has something to say: a notice,

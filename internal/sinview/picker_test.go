@@ -730,17 +730,19 @@ func TestPickerHintsSitInTheTablesColumn(t *testing.T) {
 		}
 	}
 	// The narrowed list holds one row, and its hint still starts where the
-	// whole table put it, not where the one name ends.
-	typeLine(m, "new")
+	// whole table put it, not where the one name ends. The query is one that
+	// names a single command: a short one can also match a longer command's
+	// hint, since the filter scores a hint as a subsequence too.
+	typeLine(m, "reload")
 	matches := m.pickerMatches()
-	if len(matches) != 1 || commandTable[matches[0]].Name != "/new" {
-		t.Fatalf("/new kept %d rows, want /new alone", len(matches))
+	if len(matches) != 1 || commandTable[matches[0]].Name != "/reload" {
+		t.Fatalf("/reload kept %d rows, want /reload alone", len(matches))
 	}
-	line := find("/new")
+	line := find("/reload")
 	if got := strings.Index(line, commandTable[matches[0]].Hint); got != col {
 		t.Errorf("the narrowed hint starts at %d, want the table's column %d in %q", got, col, line)
 	}
-	if narrow := pickerInset + cells.Cells("/new") + pickerGap; col == narrow {
+	if narrow := pickerInset + cells.Cells("/reload") + pickerGap; col == narrow {
 		t.Errorf("the hint column came from the filtered set: %d", narrow)
 	}
 }
