@@ -29,27 +29,27 @@ Text:␣␣␣ | Bullet:1.␣ | Text:Nested ordered
 Text:␣␣␣ | Bullet:2.␣ | Text:Another
 Bullet:3.␣ | Text:Ordered third
 Text:␣
-Bullet:•␣ | Text:[x] Done task
-Bullet:•␣ | Text:[ ] Open task
-Bullet:•␣ | Text:[ ] Another open task
+Bullet:•␣ | Text:[x] | Text:␣ | Text:Done task
+Bullet:•␣ | Text:[ ] | Text:␣ | Text:Open task
+Bullet:•␣ | Text:[ ] | Text:␣ | Text:Another open task
 Text:␣
 Heading2:Table
-TableHeader:Column␣ | Text:␣␣ | TableHeader:Type␣␣␣␣␣ | Text:␣␣ | TableHeader:Notes
+TableHeader:Column | TableHeader:␣ | Text:␣␣ | TableHeader:Type | TableHeader:␣␣␣␣␣ | Text:␣␣ | TableHeader:Notes
 Rule:───────────────────────────────────────────────────────
-Text:turnGap  const int  blank rows around a human turn
-Text:pad      func       gap above and below the band
-Text:space    func       one blank ground row, never doubles
+Text:turnGap | Text:␣␣ | Text:const int | Text:␣␣ | Text:blank rows around a human turn
+Text:pad | Text:␣␣␣␣␣␣ | Text:func | Text:␣␣␣␣␣␣␣ | Text:gap above and below the band
+Text:space | Text:␣␣␣␣ | Text:func | Text:␣␣␣␣␣␣␣ | Text:one blank ground row, never doubles
 Text:␣
 Heading2:Go
 FenceLabel:go
 FenceBody:// pad is the gap between a human turn and the turn on either side.
 FenceBody:func (m *model) pad(width int) {
-FenceBody:␣␣␣␣if turnGap <= 0 {
-FenceBody:␣␣␣␣␣␣␣␣return
-FenceBody:␣␣␣␣}
-FenceBody:␣␣␣␣for i := 0; i < turnGap; i++ {
-FenceBody:␣␣␣␣␣␣␣␣m.rows = append(m.rows, m.ground(width))
-FenceBody:␣␣␣␣}
+FenceBody:␣␣␣␣ | FenceBody:if turnGap <= 0 {
+FenceBody:␣␣␣␣␣␣␣␣ | FenceBody:return
+FenceBody:␣␣␣␣ | FenceBody:}
+FenceBody:␣␣␣␣ | FenceBody:for i := 0; i < turnGap; i++ {
+FenceBody:␣␣␣␣␣␣␣␣ | FenceBody:m.rows = append(m.rows, m.ground(width))
+FenceBody:␣␣␣␣ | FenceBody:}
 FenceBody:}
 Text:␣
 Heading2:Shell
@@ -63,15 +63,15 @@ FenceLabel:diff
 FenceBody:--- a/internal/sinview/paint.go
 FenceBody:+++ b/internal/sinview/paint.go
 FenceBody:@@ -255,7 +255,7 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
-FenceBody:␣␣␣␣gap := func() {
-FenceBody:␣␣␣␣␣␣␣␣if len(rows) > 0 {
-FenceBody:-           space()
-FenceBody:+           pad()
-FenceBody:␣␣␣␣␣␣␣␣}
-FenceBody:␣␣␣␣}
+FenceBody:␣ | FenceBody:␣␣␣ | FenceBody:gap := func() {
+FenceBody:␣ | FenceBody:␣␣␣␣␣␣␣ | FenceBody:if len(rows) > 0 {
+FenceBody:- | FenceBody:␣␣␣␣␣␣␣␣␣␣␣ | FenceBody:space()
+FenceBody:+ | FenceBody:␣␣␣␣␣␣␣␣␣␣␣ | FenceBody:pad()
+FenceBody:␣ | FenceBody:␣␣␣␣␣␣␣ | FenceBody:}
+FenceBody:␣ | FenceBody:␣␣␣ | FenceBody:}
 Text:␣
 Heading2:Quote
-Quote:│␣ | Text:A lane's summary is not evidence. 68% to 82% of failed agent runs end with a finished-sounding
+Quote:│␣ | Text:A lane's summary is not evidence. | Text:␣ | Text:68% to 82% of failed agent runs end with a finished-sounding
 Quote:│␣ | Text:answer.
 Quote:│␣
 Quote:│ │␣ | Text:Nested quote, one level deeper.

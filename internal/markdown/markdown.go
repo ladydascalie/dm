@@ -9,7 +9,6 @@ package markdown
 import (
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -307,31 +306,28 @@ func (r *render) code(n *ast.CodeBlock, e env) {
 }
 
 // codeLine lays one code line on as many rows as it needs. A break hard-cuts
-// the line, and every continuation keeps the line's leading indentation. A
-// continuation's indentation is the renderer's own, so that row names the code
-// byte it resumes at, not the space that opens it.
+// the line, and every continuation keeps the line's leading indentation. The
+// indentation a continuation opens with is the renderer's own, so it names no
+// source rune; the code beside it names the byte the row resumes at, whether
+// the line is indented or not.
 func (r *render) codeLine(line blockLine, e env) {
 	pre := r.prefix(e, 0, "")
-	text := sanitize(line.text, spansCells(pre))
+	col := spansCells(pre)
+	text := sanitize(line.text, col)
 	if text == "" {
 		return
 	}
-	// A line sanitize rewrote no longer maps one to one onto the source.
-	src := line.src
-	if text != line.text {
-		src = noSrc
-	}
-	avail := r.width - spansCells(pre)
+	mp := codeMap(line.text, col)
+	avail := r.width - col
 	if avail < 1 {
 		avail = 1
 	}
 	for _, chunk := range codeRows(text, avail) {
 		row := cloneSpans(pre)
-		at := noSrc
-		if src != noSrc && !chunk.hang {
-			at = src + chunk.at
+		if chunk.indent != "" {
+			row = append(row, Span{Text: chunk.indent, Role: FenceBody, Src: noSrc})
 		}
-		row = append(row, Span{Text: chunk.text, Role: FenceBody, Src: at})
+		row = append(row, codeRuns(mp, text, chunk.at, chunk.at+len(chunk.body), line.src, FenceBody)...)
 		r.rows = append(r.rows, row)
 	}
 }
@@ -521,18 +517,25 @@ func (r *render) tableRow(line []cell, widths []int, header bool, e env) {
 			role = TableHeader
 		}
 		// Elide marks the cut, then Pad keeps the columns after it aligned. The
-		// pad is inside the span and the offset still names the cell's first
-		// rune. A cut that left the ellipsis where the first rune stood leaves
-		// no rune of the cell to name.
+		// cell's own text is the source's bytes, so it keeps the offset of the
+		// cell's first rune. The ellipsis and the pad are the renderer's, and a
+		// reader counts painted cells as source bytes, so each is its own span
+		// with no rune to name.
 		text := cells.Elide(c.text, widths[i])
-		src := c.src
-		if text != "" && c.text != "" && firstRune(text) != firstRune(c.text) {
-			src = noSrc
+		if text != "" && text != c.text && strings.HasSuffix(text, cells.Ellipsis) {
+			body := strings.TrimSuffix(text, cells.Ellipsis)
+			add(&spans, Span{Text: body, Role: role, Src: c.src})
+			add(&spans, Span{Text: cells.Ellipsis, Role: role, Src: noSrc})
+		} else {
+			src := c.src
+			if text == "" {
+				src = noSrc
+			}
+			add(&spans, Span{Text: text, Role: role, Src: src})
 		}
-		if text == "" {
-			src = noSrc
+		if pad := widths[i] - cells.Cells(text); pad > 0 {
+			add(&spans, Span{Text: strings.Repeat(" ", pad), Role: role, Src: noSrc})
 		}
-		add(&spans, Span{Text: cells.Pad(text, widths[i]), Role: role, Src: src})
 	}
 	if n := len(spans); n > 0 {
 		spans[n-1].Text = strings.TrimRight(spans[n-1].Text, " ")
@@ -559,12 +562,6 @@ func (r *render) tableRule(widths []int, e env) {
 	row := cloneSpans(r.prefix(e, 0, ""))
 	row = append(row, Span{Text: strings.Repeat("─", w), Role: Rule, Src: noSrc})
 	r.rows = append(r.rows, row)
-}
-
-// firstRune is a string's first rune, or 0 when it holds none.
-func firstRune(s string) rune {
-	r, _ := utf8.DecodeRuneInString(s)
-	return r
 }
 
 // plain joins spans into the text a table cell holds: the roles are dropped

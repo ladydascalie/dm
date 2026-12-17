@@ -8,9 +8,12 @@ package markdown
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"dm/internal/cells"
 )
 
 // fixture is the fixture answer, read once for the offset tests.
@@ -84,9 +87,12 @@ func TestPaintedMarksCarryNoOffset(t *testing.T) {
 				if marks[s.Role] {
 					seen++
 				}
-				// A row that holds only a space, or only a space-lead indent,
-				// is paint the renderer laid down.
-				if strings.TrimSpace(s.Text) == "" && s.Src != noSrc {
+				// A span of nothing but spaces names a rune only when the
+				// source holds those spaces at that offset: an indent inside a
+				// fence is code the operator can click, and the fixture's diff
+				// block has them. What names nothing is a run the painter
+				// invented, which the mark roles above cover.
+				if strings.TrimSpace(s.Text) == "" && s.Src != noSrc && !strings.HasPrefix(src[s.Src:], s.Text) {
 					t.Errorf("width %d row %d: painted space %q names src byte %d, want -1",
 						width, i, s.Text, s.Src)
 				}
@@ -305,9 +311,10 @@ func TestCodeSpanOffsetNamesTheCode(t *testing.T) {
 	}
 }
 
-// TestRewrittenSpanCarriesNoOffset proves a span sanitize rewrote names no
-// rune: an expanded tab and a dropped control byte both break the one-to-one
-// map onto the source.
+// TestRewrittenSpanCarriesNoOffset proves a span sanitize rewrote names no rune:
+// an expanded tab and a dropped control byte both break the one-to-one map onto
+// the source. The run the rewrite invented names nothing, and the runs either
+// side of it that are still the source's own bytes keep their offsets.
 func TestRewrittenSpanCarriesNoOffset(t *testing.T) {
 	for _, c := range []string{
 		"a\tb prose\n",
@@ -318,20 +325,31 @@ func TestRewrittenSpanCarriesNoOffset(t *testing.T) {
 		if len(rows) == 0 {
 			t.Fatalf("%q: no rows to check", c)
 		}
+		rewritten := 0
 		for i, row := range rows {
 			for _, s := range row {
-				if s.Src != noSrc {
-					t.Errorf("%q row %d span %s names src byte %d, want -1",
-						c, i, spanName(s), s.Src)
+				if s.Src == noSrc {
+					rewritten++
+					continue
+				}
+				// Whatever a fix names must be a rune the source holds there.
+				first, _ := utf8.DecodeRuneInString(s.Text)
+				held, _ := utf8.DecodeRuneInString(c[s.Src:])
+				if first != held {
+					t.Errorf("%q row %d span %s names src byte %d, which holds %q",
+						c, i, spanName(s), s.Src, held)
 				}
 			}
+		}
+		if rewritten == 0 {
+			t.Errorf("%q: no span names nothing, so the rewrite lost nothing", c)
 		}
 	}
 }
 
 // TestTableCellOffsetNamesTheCell proves a table cell's span names the cell's
-// first rune, and that the pad inside the span and the gap between two columns
-// cost it nothing.
+// first rune, and that neither the two-space gap between two columns nor the
+// pad inside a cell costs it any of its own bytes.
 func TestTableCellOffsetNamesTheCell(t *testing.T) {
 	src := "| name | count |\n| --- | --- |\n| x | 12 |\n"
 	rows := Rows(src, 80)
@@ -343,30 +361,57 @@ func TestTableCellOffsetNamesTheCell(t *testing.T) {
 		t.Fatalf("header cells = %q", header)
 	}
 	for i, want := range []string{"name", "count"} {
-		cell := rows[0][i*2]
-		if cell.Role != TableHeader || !strings.HasPrefix(cell.Text, want) {
-			t.Fatalf("span %d = %s, want the %q cell", i, spanName(cell), want)
+		at := -1
+		for _, s := range rows[0] {
+			if s.Role == TableHeader && s.Src != noSrc && strings.HasPrefix(src[s.Src:], want) {
+				at = s.Src
+				break
+			}
 		}
-		if cell.Src == noSrc {
-			t.Fatalf("cell %q names no rune", want)
-		}
-		if !strings.HasPrefix(src[cell.Src:], want+" ") {
-			t.Errorf("cell %q names src[%d:] = %q", want, cell.Src, src[cell.Src:])
+		if at < 0 {
+			t.Fatalf("header cell %d names no rune for %q in %s", i, want, rowSpanNames(rows[0]))
 		}
 	}
-	data := rows[2]
-	if len(data) != 1 {
-		t.Fatalf("data row = %s, want one span", rowText(rows[2]))
+	// Every named span on the data row is the source's own bytes at its
+	// offset, so the x cell and the 12 cell each name their own first rune.
+	named := 0
+	for _, s := range rows[2] {
+		if s.Src == noSrc {
+			continue
+		}
+		named++
+		if !strings.HasPrefix(src[s.Src:], s.Text) {
+			t.Errorf("data row span %s names src[%d:] = %q", spanName(s), s.Src, src[s.Src:])
+		}
 	}
-	if data[0].Src == noSrc || !strings.HasPrefix(src[data[0].Src:], "x | 12") {
-		t.Errorf("data row names src[%d:] = %q, want the x cell",
-			data[0].Src, src[max(0, data[0].Src):])
+	if named != 2 {
+		t.Errorf("the data row names %d spans, want the two cells: %s", named, rowSpanNames(rows[2]))
 	}
 	// The gap between the two header cells is paint.
-	gap := rows[0][1]
-	if strings.TrimSpace(gap.Text) != "" || gap.Src != noSrc {
-		t.Errorf("column gap = %s, want painted space with -1", spanName(gap))
+	for _, s := range rows[0] {
+		if s.Role == Text && strings.TrimSpace(s.Text) == "" && s.Src != noSrc {
+			t.Errorf("column gap %s names src byte %d, want -1", spanName(s), s.Src)
+		}
 	}
+}
+
+// rowSpanNames writes one row's spans the way a failure reads.
+func rowSpanNames(row Row) string {
+	var b strings.Builder
+	for i, s := range row {
+		if i > 0 {
+			b.WriteString(" | ")
+		}
+		b.WriteString(s.Role.String())
+		b.WriteByte(':')
+		if s.Src == noSrc {
+			b.WriteString("-1:")
+		} else {
+			b.WriteString(strconv.Itoa(s.Src) + ":")
+		}
+		b.WriteString(strconv.Quote(s.Text))
+	}
+	return b.String()
 }
 
 // TestEveryOffsetNamesItsRuneOverTheWidths proves the invariant holds while the
@@ -382,7 +427,14 @@ func TestEveryOffsetNamesItsRuneOverTheWidths(t *testing.T) {
 			"1. an ordered item with a long tail that must wrap onto another row\n\n" +
 			"> a quote that runs long enough that it has to wrap within the width\n\n" +
 			"```go\n\tindented := \"a code line long enough that it must hard break at forty\"\n```\n\n" +
-			"| column one | column two |\n| --- | --- |\n| a long cell value here | another long cell value |\n",
+			"| column one | column two |\n| --- | --- |\n| a long cell value here | another long cell value |\n\n" +
+			// The four shapes the round-one findings named: a table with an
+			// elided cell, a paragraph past both break kinds, and a fenced
+			// block whose line wraps.
+			"| name | description |\n| --- | --- |\n| alpha | a very long description that will elide |\n\n" +
+			"first line  \nsecond line here\n\n" +
+			"first line\nsecond line here\n\n" +
+			"```go\nfunc main() {\n\tprintln(\"a fenced line that wraps too\")\n}\n```\n",
 	}
 	for _, src := range srcs {
 		for width := 1; width <= 100; width++ {
@@ -401,6 +453,230 @@ func TestEveryOffsetNamesItsRuneOverTheWidths(t *testing.T) {
 						t.Fatalf("width %d row %d span %s: src[%d:] holds %q, not %q",
 							width, i, spanName(s), s.Src, held, painted)
 					}
+				}
+			}
+		}
+	}
+}
+
+// verbatimAt says whether a span's text is the source's own bytes at its
+// offset. A span that is not verbatim cannot say which rune a later cell inside
+// it names, so a fix that keeps the offset must keep this true.
+func verbatimAt(src string, s Span) bool {
+	if s.Src == noSrc || s.Src < 0 || s.Src+len(s.Text) > len(src) {
+		return false
+	}
+	return src[s.Src:s.Src+len(s.Text)] == s.Text
+}
+
+// TestF1TableSecondColumnNamesItsOwnByte proves the two-space gap between two
+// table columns and a cell's pad are not source bytes: every named span of a
+// data row is the source's own run, so the second column's first cell names the
+// byte the operator sees and not one shifted by the gap or the pad.
+func TestF1TableSecondColumnNamesItsOwnByte(t *testing.T) {
+	const answer = "| name | description |\n| --- | --- |\n| alpha | a very long description that will elide |\n"
+	rows := Rows(answer, 34)
+	if len(rows) != 3 {
+		t.Fatalf("rows = %q", allText(rows))
+	}
+	data := rows[2]
+	named := map[string]int{}
+	for _, s := range data {
+		if s.Src == noSrc {
+			continue
+		}
+		if !verbatimAt(answer, s) {
+			t.Errorf("span %s names src[%d:] = %q, which is not its text",
+				spanName(s), s.Src, answer[s.Src:])
+		}
+		named[s.Text] = s.Src
+	}
+	// The alpha cell names the alpha bytes, and the description cell names the
+	// byte that "a very long" opens on, not one shifted by the gap.
+	want := map[string]int{
+		"alpha":                      strings.Index(answer, "alpha"),
+		"a very long description th": strings.Index(answer, "a very long description"),
+	}
+	for text, at := range want {
+		got, ok := named[text]
+		if !ok {
+			t.Errorf("the data row holds no named span %q: %s", text, rowSpanNames(data))
+			continue
+		}
+		if got != at {
+			t.Errorf("%q names byte %d, want %d", text, got, at)
+		}
+	}
+	// The gap and the eliding ellipsis name nothing.
+	for _, s := range data {
+		if s.Text == "  " && s.Src != noSrc {
+			t.Errorf("the column gap names src byte %d, want -1", s.Src)
+		}
+		if strings.Trim(s.Text, cells.Ellipsis) == "" && s.Src != noSrc {
+			t.Errorf("the elision %q names src byte %d, want -1", s.Text, s.Src)
+		}
+	}
+	if len(named) == 0 {
+		t.Error("no span of the data row names a rune")
+	}
+}
+
+// TestF2ElidingCellNamesNoRunePastTheText proves an ellipsis the width added
+// names nothing: it stands where the cell's tail was, so a reader must not count
+// it as source cells. A cell the width trimmed with no ellipsis keeps its
+// offset, and a cell that is nothing but the ellipsis names nothing.
+func TestF2ElidingCellNamesNoRunePastTheText(t *testing.T) {
+	const answer = "| description |\n| --- |\n| a very long description that will elide |\n"
+	for _, width := range []int{26, 20, 14} {
+		rows := Rows(answer, width)
+		if len(rows) != 3 {
+			t.Fatalf("width %d: rows = %q", width, allText(rows))
+		}
+		elided := 0
+		for _, s := range rows[2] {
+			if s.Src == noSrc {
+				continue
+			}
+			if !verbatimAt(answer, s) {
+				t.Errorf("width %d: span %s names src[%d:] = %q, which is not its text",
+					width, spanName(s), s.Src, answer[s.Src:])
+			}
+			if strings.Contains(s.Text, cells.Ellipsis) {
+				t.Errorf("width %d: span %s holds the ellipsis and names byte %d",
+					width, spanName(s), s.Src)
+			}
+		}
+		for _, s := range rows[2] {
+			if strings.Contains(s.Text, cells.Ellipsis) {
+				elided++
+				if s.Src != noSrc {
+					t.Errorf("width %d: the eliding %s names src byte %d, want -1",
+						width, spanName(s), s.Src)
+				}
+			}
+		}
+		if elided == 0 {
+			t.Errorf("width %d: the row elided nothing, so the case pins nothing: %s",
+				width, rowSpanNames(rows[2]))
+		}
+	}
+
+	// A cell trimmed with no ellipsis keeps its offset.
+	trimmed := Rows("| ab | cd |\n| --- | --- |\n| ef | gh |\n", 12)
+	for _, s := range trimmed[2] {
+		if s.Src == noSrc {
+			continue
+		}
+		if !verbatimAt("| ab | cd |\n| --- | --- |\n| ef | gh |\n", s) {
+			t.Errorf("a trimmed cell %s names a byte that is not its text", spanName(s))
+		}
+	}
+}
+
+// TestF3BreakSpaceNamesNothing proves a line break painted as one space names no
+// source rune and breaks the run: every cell after a hard or a soft break names
+// its own byte, at a wide width and at a width that wraps the paragraph.
+func TestF3BreakSpaceNamesNothing(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		src  string
+	}{
+		{"hard", "first line  \nsecond line here\n"},
+		{"soft", "first line\nsecond line here\n"},
+	} {
+		for _, width := range []int{48, 34} {
+			rows := Rows(c.src, width)
+			if len(rows) == 0 {
+				t.Fatalf("%s width %d: no rows", c.name, width)
+			}
+			breaks := 0
+			seen := map[string]bool{}
+			for i, row := range rows {
+				for _, s := range row {
+					if s.Src == noSrc {
+						if strings.TrimSpace(s.Text) == "" {
+							breaks++
+						}
+						continue
+					}
+					if !verbatimAt(c.src, s) {
+						t.Errorf("%s width %d row %d: span %s names src[%d:] = %q, which is not its text",
+							c.name, width, i, spanName(s), s.Src, c.src[s.Src:])
+					}
+					seen[strings.TrimSpace(s.Text)] = true
+				}
+			}
+			if breaks == 0 {
+				t.Errorf("%s width %d: no break space names nothing: %s",
+					c.name, width, allText(rows))
+			}
+			// Every word of the paragraph is named by a span that holds its own
+			// first byte, so no cell past the break is off.
+			for _, word := range []string{"first line", "second line here"} {
+				if !seen[word] {
+					t.Errorf("%s width %d: no span holds %q: %s", c.name, width, word, allText(rows))
+				}
+			}
+		}
+	}
+}
+
+// TestF4CodeRowResumesAtItsOwnByte proves a fenced block row that wraps names the
+// byte it resumes at, whether the line is indented or not: the indent the
+// renderer lays on names nothing, and the code beside it names its own first
+// byte. A tab-indented fence names every row the same way.
+func TestF4CodeRowResumesAtItsOwnByte(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{"plain", "```bash\ngit show HEAD -m --first-parent -- internal/sinview/paint.go\n```\n"},
+		{"indented", "```go\n    a fenced line that wraps over the width of the pane here\n```\n"},
+		{"tab indented", "```go\nfunc main() {\n\tprintln(\"a fenced line that wraps too\")\n}\n```\n"},
+	}
+	for _, c := range cases {
+		for _, width := range []int{30, 46} {
+			rows := Rows(c.src, width)
+			namedRows := map[int]bool{}
+			for i, row := range rows {
+				for _, s := range row {
+					if s.Role != FenceBody || s.Src == noSrc {
+						continue
+					}
+					namedRows[i] = true
+					if !verbatimAt(c.src, s) {
+						t.Errorf("%s width %d row %d: span %s names src[%d:] = %q, which is not its text",
+							c.name, width, i, spanName(s), s.Src, c.src[s.Src:])
+					}
+				}
+			}
+			// Every body row names at least one rune, and each row's named byte
+			// is further into the source than the row before it.
+			last := -1
+			for i, row := range rows {
+				if len(row) == 0 || row[len(row)-1].Role != FenceBody && row[0].Role != FenceBody {
+					continue
+				}
+				if row[0].Role == FenceLabel {
+					continue
+				}
+				if !namedRows[i] {
+					t.Errorf("%s width %d row %d names no rune: %s", c.name, width, i, rowSpanNames(row))
+					continue
+				}
+				at := -1
+				for _, s := range row {
+					if s.Role == FenceBody && s.Src != noSrc {
+						at = s.Src
+						break
+					}
+				}
+				if at >= 0 && last >= 0 && at <= last {
+					t.Errorf("%s width %d row %d names byte %d, which does not follow %d",
+						c.name, width, i, at, last)
+				}
+				if at >= 0 {
+					last = at
 				}
 			}
 		}

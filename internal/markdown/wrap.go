@@ -160,13 +160,81 @@ func trimSpaceEnd(text string, start, end int) int {
 	return end
 }
 
-// codeChunk is one row a code line was broken into: its painted text, the byte
-// offset in the line its own body starts at, and whether a hanging indent
-// opens it.
+// codeChunk is one row a code line was broken into: the indent the renderer
+// opens a continuation with, the painted code bytes the row carries, and the
+// byte offset in the painted line those bytes start at.
+//
+// The indent is the renderer's own, laid on so a continuation starts where the
+// code does, so it names no source rune. The code beside it is the line's own
+// bytes, so it names the byte the row resumes at.
 type codeChunk struct {
-	text string
-	at   int
-	hang bool
+	indent string
+	body   string
+	at     int
+}
+
+// codeMap is the source byte each painted byte of a code line came from, in
+// order, or -1 where the painter invented the byte. raw is the line's source
+// bytes and col is the column the line starts at, which is what a tab expands
+// against. A tab becomes up to tabStop spaces and a control byte is dropped, so
+// those bytes name no rune and they break the one-to-one map: a run of painted
+// bytes is only one run of the source while the numbers step by one.
+func codeMap(raw string, col int) []int {
+	out := make([]int, 0, len(raw)+tabStop)
+	for i := 0; i < len(raw); {
+		r, n := utf8.DecodeRuneInString(raw[i:])
+		if !isControl(r) {
+			for k := 0; k < n; k++ {
+				out = append(out, i+k)
+			}
+			col += cells.Cells(string(r))
+			i += n
+			continue
+		}
+		if r == '\t' {
+			pad := tabStop - col%tabStop
+			for k := 0; k < pad; k++ {
+				out = append(out, noSrc)
+			}
+			col += pad
+		}
+		i += n
+	}
+	return out
+}
+
+// codeRuns cuts one painted slice of a code line into spans by origin. A run of
+// painted bytes the source holds next to each other becomes one span naming the
+// byte it opens on; a run the painter invented, an expanded tab or a dropped
+// control byte, becomes one span naming nothing. base is the source offset of
+// the line's first byte, or -1 when the line has none.
+func codeRuns(mp []int, text string, from, to, base int, role Role) []Span {
+	if from >= to {
+		return nil
+	}
+	if base == noSrc || len(mp) < to {
+		return []Span{{Text: text[from:to], Role: role, Src: noSrc}}
+	}
+	same := func(a, b int) bool {
+		if a == noSrc || b == noSrc {
+			return a == b
+		}
+		return b == a+1
+	}
+	var out []Span
+	start := from
+	for i := from + 1; i <= to; i++ {
+		if i < to && same(mp[i-1], mp[i]) {
+			continue
+		}
+		src := noSrc
+		if mp[start] != noSrc {
+			src = base + mp[start]
+		}
+		paint(&out, Span{Text: text[start:i], Role: role, Src: src})
+		start = i
+	}
+	return out
 }
 
 // codeRows breaks one code line into rows at most width cells wide. A break is
@@ -189,7 +257,7 @@ func codeRows(line string, width int) []codeChunk {
 		}
 		rest := line[start:]
 		if cells.Cells(rest) <= budget {
-			rows = append(rows, codeChunk{text: prefix + rest, at: start, hang: prefix != ""})
+			rows = append(rows, codeChunk{indent: prefix, body: rest, at: start})
 			break
 		}
 		n := len(cells.Clip(rest, budget))
@@ -197,7 +265,7 @@ func codeRows(line string, width int) []codeChunk {
 			first, _ := cells.FirstCluster(rest)
 			n = len(first)
 		}
-		rows = append(rows, codeChunk{text: prefix + rest[:n], at: start, hang: prefix != ""})
+		rows = append(rows, codeChunk{indent: prefix, body: rest[:n], at: start})
 		start += n
 	}
 	return rows
@@ -264,17 +332,33 @@ func sliceSpans(text string, ranges []spanRange, start, end int) []Span {
 }
 
 // paint appends s and merges it into a neighbour of the same role, so a caller
-// paints one run. A merged run keeps the offset of the span that opens it,
-// because that span holds its first rune.
+// paints one run. It merges only when the two runs sit next to each other in
+// the source too: a merged run keeps the offset of the span that opens it, and
+// a reader counts the merged cells as source bytes from there on. The two-space
+// gap between table cells, a cell's pad and the space a line break becomes are
+// all painted text the source does not hold at that spot, so a run across one
+// of them is not one run of the source and must not be merged.
 func paint(out *[]Span, s Span) {
 	if s.Text == "" {
 		return
 	}
-	if n := len(*out); n > 0 && (*out)[n-1].Role == s.Role {
+	if n := len(*out); n > 0 && (*out)[n-1].Role == s.Role && adjacent((*out)[n-1], s) {
 		(*out)[n-1].Text += s.Text
 		return
 	}
 	*out = append(*out, s)
+}
+
+// adjacent says whether two spans sit next to each other in the source, which
+// is what makes their merged text one verbatim run. Two spans with no source
+// rune merge freely: the merged span still has none to name. A span with an
+// offset and one without never merge, and neither do two spans the source
+// holds a gap between.
+func adjacent(prev, next Span) bool {
+	if prev.Src == noSrc || next.Src == noSrc {
+		return prev.Src == next.Src
+	}
+	return next.Src == prev.Src+len(prev.Text)
 }
 
 // spansCells is the painted width of a span set.
