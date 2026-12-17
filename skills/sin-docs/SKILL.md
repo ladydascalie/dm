@@ -176,6 +176,19 @@ sin reads the wrappers in this order, and the first `sin-tool-*` that names a to
 
 A line that starts with `/` hands the keys to the command list: `up` / `down` move the selection, `tab` completes it, `enter` runs it. The caret inside an `@word` hands them to the file list.
 
+The annotate mode owns the keys while it is open, at `/annotate`. It swallows every other key.
+
+| key | what it does |
+| --- | --- |
+| `w` | extend the selection to the end of the next word |
+| `b` | move the whole selection to the previous word |
+| `h` / `l` | move the selection's far edge one rune left or right |
+| `e` | extend the selection to the end of the word it ends in |
+| `enter` | comment the selection, or keep the comment |
+| `ctrl+d` | drop the comment over the selection, else the last one |
+| `ctrl+s` | send the comments as one turn, and leave the mode |
+| `esc` | drop a half-written comment, else leave the mode |
+
 ## The slash commands
 
 | command | what it does |
@@ -192,9 +205,24 @@ A line that starts with `/` hands the keys to the command list: `up` / `down` mo
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
 | `/key` | switch the session's key |
+| `/annotate` | annotate the last answer: open the mode over it |
+| `/comment` | the alias that dispatches `/annotate` |
 | `/sessions` | the plural alias that dispatches `/session` |
 
 `/key` with no name opens a picker over the names the `keys` block holds: the line is the filter, `up` / `down` move, `enter` switches, `esc` closes, and the current row is marked `current`. `/key work` switches straight, and the notice names the key it landed on.
+
+`/annotate` opens a mode over the last assistant answer that has content, with its first word selected. An answer still streaming is not a target. A word is a run of letters, digits or underscore. A click on a word of the last answer selects it and enters the mode when the mode is closed, and a click on an earlier answer changes nothing. The selection is a byte range in the answer's own text, so it survives a rewrap. A second `/annotate` while the mode is open is refused, and an empty comment is refused and stays in the line, and so is a comment on an empty selection.
+
+`ctrl+s` sends every comment as one plain user line and leaves the mode. An empty list says there is nothing to send and stays in the mode, and a turn in flight refuses with the busy notice. One blank line sits between two entries and each line of a comment is indented two spaces:
+
+```
+Annotating your last answer:
+
+1. "the quoted words"
+  the comment
+```
+
+A quote folds a newline inside it to one space. A quote longer than 200 runes is cut and ends with `…`.
 
 ## Steering a running turn
 
@@ -206,7 +234,7 @@ A turn holds the transcript while it runs. Three doors still reach it.
 | `alt+enter` | queues a follow-up; the model reads it when it asks for no more tools, so the turn runs one more call |
 | `alt+up` | takes every queued line back into the line, oldest first, and empties the queue |
 
-The queue paints above the line. A slash command that only reads (`/system-prompt`, `/timeline`, `/keybindings`, `/route`) runs at once, because it asks for what the log already holds. Every other slash command refuses with `busy: finish or esc first`, and so does every `!` line, because the turn uses the same shell. `esc` aborts the turn and drops the line; `ctrl+c` does the same and quits when nothing runs.
+The queue paints above the line. A slash command that only reads (`/system-prompt`, `/timeline`, `/keybindings`, `/route`, `/annotate`) runs at once, because it asks for what the log already holds. Every other slash command refuses with `busy: finish or esc first`, and so does every `!` line, because the turn uses the same shell. `esc` aborts the turn and drops the line; `ctrl+c` does the same and quits when nothing runs.
 
 ## Headless reports
 
