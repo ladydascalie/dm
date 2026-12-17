@@ -229,9 +229,7 @@ func newRegistry(c toolsConfig) *registry {
 	}
 
 	if len(r.skills) > 0 {
-		r.add("skill", "Load a skill's full instructions by name.", object(map[string]any{
-			"name": strProp("Skill name from the skills list."),
-		}, "name"), r.loadSkillTool)
+		r.addSkillTool()
 	}
 
 	// A background command needs a runner that can own a pane. The flag on bash
@@ -295,6 +293,22 @@ func (r *registry) decls() []ToolDecl {
 		}
 	}
 	return out
+}
+
+// setSkills swaps in a freshly discovered skill set. /reload calls it, so the
+// skill tool serves the same list the prompt advertises: a skill added while
+// the session runs is loadable at once, and one that left is refused.
+func (r *registry) setSkills(skills map[string]Skill) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.skills = skills
+}
+
+// addSkillTool registers the model's door to the skill bodies.
+func (r *registry) addSkillTool() {
+	r.add("skill", "Load a skill's full instructions by name.", object(map[string]any{
+		"name": strProp("Skill name from the skills list."),
+	}, "name"), r.loadSkillTool)
 }
 
 // exists reports whether the registry has a tool by this name at all, declared
@@ -593,9 +607,12 @@ func (r *registry) loadSkillTool(_ context.Context, raw json.RawMessage) string 
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return "error: " + err.Error()
 	}
-	text, ok := loadSkill(r.skills, a.Name)
+	r.mu.RLock()
+	skills := r.skills
+	r.mu.RUnlock()
+	text, ok := loadSkill(skills, a.Name)
 	if !ok {
-		if s, known := r.skills[a.Name]; known && s.Hidden {
+		if s, known := skills[a.Name]; known && s.Hidden {
 			return fmt.Sprintf("error: %q is not available to you; the operator must call it", a.Name)
 		}
 		return fmt.Sprintf("error: no skill named %q", a.Name)

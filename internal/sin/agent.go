@@ -394,6 +394,33 @@ func (a *Agent) SkillBody(name string) (string, bool) {
 	return skillBody(s), true
 }
 
+// SkillReload is what one skill reload changed: the names that arrived and the
+// names that left. A reload that found the same set reports empty lists.
+type SkillReload struct {
+	Added   []string
+	Removed []string
+	Total   int
+}
+
+// ReloadSkills walks the skill directories again and swaps the result into the
+// prompt and the skill tool. It is the /reload door: the operator installs a
+// skill while the session runs, reloads, and the next call advertises it.
+//
+// The new set is built before the old one is replaced, so a turn reading the
+// prompt or loading a skill sees one whole set or the other, never a mix.
+func (a *Agent) ReloadSkills() SkillReload {
+	before := a.prompts.Skills
+	next := a.prompts.reloadSkills()
+	changed := SkillReload{
+		Added:   addedSkills(next.Skills, before),
+		Removed: removedSkills(next.Skills, before),
+		Total:   len(next.Skills),
+	}
+	a.prompts = next
+	a.tools.setSkills(next.SkillMap())
+	return changed
+}
+
 // Turn runs one turn from the operator's line.
 func (a *Agent) Turn(ctx context.Context, input string) error {
 	return a.TurnTyped(ctx, input, input, nil)

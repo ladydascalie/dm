@@ -39,6 +39,13 @@ type promptter interface {
 	Prompts() sin.Prompts
 }
 
+// skillReloader is a loop that walks the skill directories again and swaps the
+// result into the prompt and the skill tool. /reload asks for this alone, so a
+// loop without it says it cannot reload skills.
+type skillReloader interface {
+	ReloadSkills() sin.SkillReload
+}
+
 // folder is a loop that can rewrite its conversation into a summary. It is the
 // operator's door only: nothing calls it but the /fold command.
 type folder interface {
@@ -1454,6 +1461,7 @@ var commandTable = []commandEntry{
 	{Name: "/timeline", Hint: "show the session's timetable", Reads: true},
 	{Name: "/keybindings", Hint: "show the keys the frame answers", Reads: true},
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
+	{Name: "/reload", Hint: "reload the skill list: pick up skills added mid session"},
 	{Name: "/model", Hint: "switch the session's model"},
 	{Name: "/route", Hint: "show the hosts this model could route to", Reads: true},
 	{Name: "/reroute", Hint: "read the host list again and pin what it ranks"},
@@ -1533,6 +1541,8 @@ func (m *model) command(text string) []tui.Cmd {
 		}
 	case "/system-prompt":
 		m.showSystemPrompt()
+	case "/reload":
+		m.reloadSkills()
 	case "/timeline":
 		m.showTimeline()
 	case "/keybindings":
@@ -1817,6 +1827,34 @@ func (m *model) showSystemPrompt() {
 	sin.ReportPrompt(&b, prompts)
 	header := fmt.Sprintf("system prompt  %d chars  pgup/pgdown scroll  any other key closes", len(prompts.System))
 	m.openPanel(append([]string{header}, strings.Split(strings.TrimRight(b.String(), "\n"), "\n")...))
+}
+
+// reloadSkills walks the skill directories again mid session, so a skill
+// installed while the frame was open is advertised on the next call. It answers
+// with one notice line naming what arrived, what left and the total, because a
+// reload that said nothing would read the same as one that found nothing.
+func (m *model) reloadSkills() {
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return
+	}
+	loop, ok := m.agent.(skillReloader)
+	if !ok {
+		m.notice, m.noticeErr = "this session cannot reload skills", true
+		return
+	}
+	changed := loop.ReloadSkills()
+	msg := fmt.Sprintf("skills %d", changed.Total)
+	if len(changed.Added) > 0 {
+		msg += "  added " + strings.Join(changed.Added, " ")
+	}
+	if len(changed.Removed) > 0 {
+		msg += "  removed " + strings.Join(changed.Removed, " ")
+	}
+	if len(changed.Added) == 0 && len(changed.Removed) == 0 {
+		msg += "  unchanged"
+	}
+	m.notice, m.noticeErr = msg, false
 }
 
 // keyEntry is one key the frame answers and what it does, as the panel prints

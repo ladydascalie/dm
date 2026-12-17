@@ -178,7 +178,8 @@ func (a *Agent) BeginResume(workspace string) (Resume, error) {
 	// Once per log: a second check would fold the same paragraph in again.
 	if !r.Empty() && !a.resumed {
 		a.resumed = true
-		a.prompts.System = strings.TrimSpace(a.prompts.System) + "\n\n" + r.Paragraph()
+		a.prompts.extra = r.Paragraph()
+		a.prompts = a.prompts.build()
 	}
 	return r, nil
 }

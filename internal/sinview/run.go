@@ -359,19 +359,20 @@ func (r *reloadingChat) TurnTyped(ctx context.Context, input, typed string, imag
 // The view asserts each of these on its loop, so a wrapper that hid one would
 // drop that door in silence. The assertions make that a build failure instead.
 var (
-	_ chat        = (*reloadingChat)(nil)
-	_ steerer     = (*reloadingChat)(nil)
-	_ followUpper = (*reloadingChat)(nil)
-	_ taker       = (*reloadingChat)(nil)
-	_ queuer      = (*reloadingChat)(nil)
-	_ localer     = (*reloadingChat)(nil)
-	_ folder      = (*reloadingChat)(nil)
-	_ promptter   = (*reloadingChat)(nil)
-	_ closer      = (*reloadingChat)(nil)
-	_ noted       = (*reloadingChat)(nil)
-	_ modeler     = (*reloadingChat)(nil)
-	_ keyer       = (*reloadingChat)(nil)
-	_ router      = (*reloadingChat)(nil)
+	_ chat          = (*reloadingChat)(nil)
+	_ steerer       = (*reloadingChat)(nil)
+	_ followUpper   = (*reloadingChat)(nil)
+	_ taker         = (*reloadingChat)(nil)
+	_ queuer        = (*reloadingChat)(nil)
+	_ localer       = (*reloadingChat)(nil)
+	_ folder        = (*reloadingChat)(nil)
+	_ promptter     = (*reloadingChat)(nil)
+	_ closer        = (*reloadingChat)(nil)
+	_ noted         = (*reloadingChat)(nil)
+	_ modeler       = (*reloadingChat)(nil)
+	_ keyer         = (*reloadingChat)(nil)
+	_ router        = (*reloadingChat)(nil)
+	_ skillReloader = (*reloadingChat)(nil)
 )
 
 // releaser is the runner that ends the pane its session ran commands in. A

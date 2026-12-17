@@ -87,6 +87,7 @@ The session picker owns the keys at `/session` and at `--resume`.
 | `/timeline` | show the session's timetable |
 | `/keybindings` | show the keys the frame answers |
 | `/fold` | fold the conversation into a summary |
+| `/reload` | walk the skill directories again: a skill added mid session is advertised on the next call |
 | `/model` | switch the session's model |
 | `/route` | show the hosts this model could route to |
 | `/reroute` | read the host list again and pin what it ranks |

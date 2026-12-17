@@ -37,6 +37,37 @@ type Prompts struct {
 	Skills []Skill
 	// Fold is the summariser's instructions.
 	Fold string
+	// extra is what a resume folded in after the skills: the "Since you last
+	// ran" paragraph. It is kept apart from System so a skill reload can
+	// rebuild the message without losing it.
+	extra string
+	// root, home and hide are where discovery looked and what it left out, kept
+	// so a reload walks the same tree the session was built from.
+	root string
+	home string
+	hide []string
+}
+
+// build assembles the one system message from its parts: the preamble, the
+// working directory, the context files, the skill advertisement and whatever a
+// resume folded in. Every writer of a Prompts goes through here, so a reload
+// and a load cannot disagree about the order.
+func (p Prompts) build() Prompts {
+	sections := []string{p.Base}
+	if cwd := cwdPrompt(p.Cwd); cwd != "" {
+		sections = append(sections, cwd)
+	}
+	if c := contextPrompt(p.Context); c != "" {
+		sections = append(sections, c)
+	}
+	if s := skillsPrompt(p.Skills); s != "" {
+		sections = append(sections, s)
+	}
+	if p.extra != "" {
+		sections = append(sections, p.extra)
+	}
+	p.System = strings.Join(sections, "\n\n")
+	return p
 }
 
 // PromptPaths is where a prompt may come from: the workspace is the standing
@@ -93,19 +124,59 @@ func LoadPrompts(p PromptPaths) Prompts {
 		Context: discoverContext(p.Root, p.Agents),
 		Skills:  hideSkills(discoverSkills(skillDirs(p.Root, home)), p.Hide),
 		Fold:    strings.TrimSpace(foldPromptFile),
+		root:    p.Root,
+		home:    home,
+		hide:    p.Hide,
 	}
+	return out.build()
+}
 
-	sections := []string{base}
-	if cwd := cwdPrompt(out.Cwd); cwd != "" {
-		sections = append(sections, cwd)
+// reloadSkills walks the skill directories again and rebuilds the system
+// message around the result. It is the /reload door: a skill installed while
+// the session runs is advertised in the next call without a restart, and the
+// skills the session has never seen arrive with the ones it has lost removed.
+//
+// A Prompts built by a test, with no discovery root recorded, keeps its skills
+// as they are: there is no tree to walk a second time.
+func (p Prompts) reloadSkills() Prompts {
+	if p.root == "" && p.home == "" {
+		return p
 	}
-	if c := contextPrompt(out.Context); c != "" {
-		sections = append(sections, c)
+	home := p.home
+	if home == "" {
+		home = homeDir()
 	}
-	if s := skillsPrompt(out.Skills); s != "" {
-		sections = append(sections, s)
+	p.Skills = hideSkills(discoverSkills(skillDirs(p.root, home)), p.hide)
+	return p.build()
+}
+
+// addedSkills is the skills this set holds and the older one did not.
+func addedSkills(now, was []Skill) []string {
+	had := make(map[string]bool, len(was))
+	for _, s := range was {
+		had[s.Name] = true
 	}
-	out.System = strings.Join(sections, "\n\n")
+	var out []string
+	for _, s := range now {
+		if !had[s.Name] {
+			out = append(out, s.Name)
+		}
+	}
+	return out
+}
+
+// removedSkills is the skills the older set held and this one does not.
+func removedSkills(now, was []Skill) []string {
+	has := make(map[string]bool, len(now))
+	for _, s := range now {
+		has[s.Name] = true
+	}
+	var out []string
+	for _, s := range was {
+		if !has[s.Name] {
+			out = append(out, s.Name)
+		}
+	}
 	return out
 }
 
