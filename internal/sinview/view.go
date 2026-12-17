@@ -159,6 +159,10 @@ type clipboardRead struct {
 // so its record count plus the render switches name every change a frame needs.
 // running is the one thing that changes with no record: how long the call the
 // log has not answered has been out, folded to the coarse value it paints.
+//
+// anSeq, anStart and anEnd are the annotate selection, because the selection is
+// a ground painted into the answer rows: moving it repaints them, and a zero
+// range with the mode closed is every other frame.
 type rowsKey struct {
 	width   int
 	session string
@@ -166,6 +170,9 @@ type rowsKey struct {
 	think   bool
 	expand  bool
 	running int
+	anSeq   int
+	anStart int
+	anEnd   int
 }
 
 // model is one sin frame: its size, the session it names, the transcript read
@@ -428,6 +435,20 @@ type model struct {
 	// cell names the record and byte it came from. It is built with the rows and
 	// keyed by the same key, so a repaint at the same width costs no second pass.
 	cacheOrigins []answerOrigin
+
+	// annotate is the mode: the last settled answer is selected over. anSeq is
+	// the target record's Seq, -1 when there is nothing to annotate, and anText
+	// is that record's content as it read when the mode opened, so a later record
+	// or a fold cannot move the selection under the operator. anStart and anEnd
+	// are byte offsets into anText, Start <= End. anEditing says the comment is
+	// being written; anList is the comments committed so far.
+	annotate  bool
+	anSeq     int
+	anText    string
+	anStart   int
+	anEnd     int
+	anEditing bool
+	anList    []annotation
 }
 
 // opened is one session the opener built: the log, the loop reading it, and the
@@ -509,7 +530,8 @@ func newModel(session string) *model {
 	if session == "" {
 		session = "main"
 	}
-	return &model{cols: 80, rows: 24, session: session, catalogPath: sin.ModelsCachePath()}
+	// anSeq is -1 until a mode opens on an answer: no record to annotate.
+	return &model{cols: 80, rows: 24, session: session, anSeq: noOrigin, catalogPath: sin.ModelsCachePath()}
 }
 
 // shortModel drops the vendor prefix: a header is not a catalogue entry.
@@ -691,6 +713,17 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		if !editsLine(k) {
 			return nil
 		}
+	}
+
+	// The annotate mode owns the keys while it is open, after the panel and the
+	// three flag lists: one surface at a time, and a list that owns the frame
+	// keeps its own keys first. The hook sits above the mention and command
+	// pickers because the comment line is the operator's own text: a "/" or an
+	// "@" typed into a comment is a character, not a list. The mode has no line
+	// of its own to fall back on, so every key it does not name is swallowed
+	// rather than landing in the prompt.
+	if m.annotate {
+		return m.annotateKey(k)
 	}
 
 	// The file list is open while the caret sits in a mention token. It sits
@@ -1526,11 +1559,13 @@ var commandTable = []commandEntry{
 	{Name: "/reroute", Hint: "read the host list again and pin what it ranks"},
 	{Name: "/route-floor", Hint: "set the context floor: 500k, 1m, 250000 or off", Arg: true},
 	{Name: "/key", Hint: "switch the session's key", Arg: true},
+	{Name: "/annotate", Hint: "annotate the last answer", Reads: true},
 }
 
 // commandAliases are the names that dispatch a table entry without listing it.
-// /sessions is the plural the operator's fingers already know.
-var commandAliases = map[string]string{"/sessions": "/session"}
+// /sessions is the plural the operator's fingers already know, and /comment is
+// the name the mode goes by once the operator has used it.
+var commandAliases = map[string]string{"/sessions": "/session", "/comment": "/annotate"}
 
 // lookupCommand finds the table entry a typed name dispatches, following an
 // alias when the name is one.
@@ -1619,6 +1654,8 @@ func (m *model) command(text string) []tui.Cmd {
 		return m.showReroute()
 	case "/route-floor":
 		m.setRouteFloor(arg)
+	case "/annotate":
+		m.openAnnotate()
 	}
 	return nil
 }
@@ -1781,7 +1818,13 @@ func (m *model) fold() []tui.Cmd {
 // non-empty, starts with the slash and holds no whitespace, because whitespace
 // starts the argument and the line is not a command name any more. A newline
 // counts, so a command line that breaks a row is an argument line.
+//
+// The annotate mode's comment line is the operator's own text, so a slash in it
+// is a character: no picker opens behind the mode.
 func (m *model) pickerOpen() bool {
+	if m.annotate {
+		return false
+	}
 	line := string(m.prompt)
 	return len(line) > 0 && strings.HasPrefix(line, "/") && !strings.ContainsFunc(line, unicode.IsSpace)
 }
@@ -1974,6 +2017,15 @@ var keySections = []struct {
 		{"ctrl+d", "delete its log"},
 		{"esc", "close the list, or quit the start-up picker"},
 	}},
+	{"the annotate mode, at /annotate", []keyEntry{
+		{"w / b", "next word, or the whole selection to the previous word"},
+		{"h / l", "one rune left or right, moving the selection's far edge"},
+		{"e", "to the end of the word the selection ends in"},
+		{"enter", "comment the selection, or keep the comment"},
+		{"ctrl+d", "drop the comment over the selection, or the last one"},
+		{"ctrl+s", "send the comments and leave the mode"},
+		{"esc", "drop a half-written comment, or leave the mode"},
+	}},
 }
 
 // showKeybindings puts the keys over the transcript until the next key. The
@@ -2088,6 +2140,9 @@ func (m *model) switchSession(id string) {
 	m.stopPage()
 	m.prompt, m.caret = nil, 0
 	m.images = nil
+	// The annotate mode names one record's answer, and that record belongs to
+	// the log being left, so the mode goes with it.
+	m.closeAnnotate()
 	// A new loop holds a new queue, and the old one's lines belong to the old
 	// log's turn.
 	m.queued = nil
