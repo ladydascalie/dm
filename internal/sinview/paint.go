@@ -253,6 +253,8 @@ func (m *model) body(l layout) [][]segment.Seg {
 		rows = m.pickerBody(l)
 	case m.modelOpen:
 		rows = m.pickerBody(l)
+	case m.keyOpen:
+		rows = m.pickerBody(l)
 	case m.mentionOpen():
 		rows = m.pickerBody(l)
 	case m.pickerOpen():
@@ -363,6 +365,10 @@ func (m *model) pickerBody(l layout) [][]segment.Seg {
 		rows := m.modelMatches()
 		sel = selIn(rows, m.modelSel)
 		list = m.modelRows(l.width, rows)
+	case m.keyOpen:
+		rows := m.keyMatches()
+		sel = selIn(rows, m.keySel)
+		list = m.keyRows(l.width, rows)
 	case m.mentionOpen():
 		// The file list is read the way the model list is: the filter's answer
 		// and the pick as the last key settled it. Paint changes no state, so a
@@ -529,6 +535,36 @@ func (m *model) modelNameWidth() int {
 	w := 0
 	for _, e := range m.models {
 		w = max(w, cells.Cells(modelName(e)))
+	}
+	return w
+}
+
+// keyRows paints the key picker: one row per name the block holds and the
+// filter keeps, or one dim row when it keeps none, so the list never collapses
+// while the operator types. rows are indexes into the loop's names, best match
+// first. The name column is the widest name in the block, so the current mark
+// stays still as the query narrows.
+func (m *model) keyRows(width int, rows []int) [][]segment.Seg {
+	if len(rows) == 0 {
+		return [][]segment.Seg{m.pickerNoteRow(width, "no key matches")}
+	}
+	names := m.keyNames()
+	col := keyNameWidth(names)
+	sel := selIn(rows, m.keySel)
+	out := make([][]segment.Seg, 0, len(rows))
+	for i, at := range rows {
+		name := names[at]
+		out = append(out, rowWithHint(width, name, m.keyHint(name), col, i == sel))
+	}
+	return out
+}
+
+// keyNameWidth is the widest name the block holds. Measuring the whole set and
+// not the filtered rows keeps the hint column still as the query narrows.
+func keyNameWidth(names []string) int {
+	w := 0
+	for _, name := range names {
+		w = max(w, cells.Cells(name))
 	}
 	return w
 }
@@ -2575,7 +2611,7 @@ func idleHints() []hintbar.Hint {
 // it on nothing.
 func (m *model) promptIdle() bool {
 	return len(m.prompt) == 0 && !m.pickerOpen() && !m.resumeOpen && !m.modelOpen &&
-		!m.mentionOpen() && m.panel == nil
+		!m.keyOpen && !m.mentionOpen() && m.panel == nil
 }
 
 // footerRow is the row that speaks only when it has something to say: a notice,

@@ -70,6 +70,26 @@ func transcriptTail(t *testing.T, m *model) string {
 	return strings.TrimRight(plainRow(rows[len(rows)-1]), " ")
 }
 
+// pickerRowLine is the picker row one command paints. It matches the whole
+// name and not a prefix of it, because /key sits inside /keybindings: the row
+// pads the name, so a longer name continues with a letter where a padded one
+// continues with a space.
+func pickerRowLine(t *testing.T, m *model, name string) string {
+	t.Helper()
+	head := strings.Repeat(" ", pickerInset) + name
+	for _, line := range bodyLines(m) {
+		content := contentOf(m, line)
+		if !strings.HasPrefix(content, head) {
+			continue
+		}
+		if rest := content[len(head):]; rest == "" || strings.HasPrefix(rest, " ") {
+			return content
+		}
+	}
+	t.Fatalf("the picker does not list %s:\n%s", name, m.view())
+	return ""
+}
+
 // TestPickerListsEveryCommandInTableOrder pins the empty query: every command,
 // in the table's order, with the first row selected.
 func TestPickerListsEveryCommandInTableOrder(t *testing.T) {
@@ -87,13 +107,10 @@ func TestPickerListsEveryCommandInTableOrder(t *testing.T) {
 	if m.pick != 0 {
 		t.Errorf("the selection is %d, want the first row", m.pick)
 	}
-	view := m.view()
+	body := strings.Join(bodyLines(m), "\n")
 	at := -1
 	for _, c := range commandTable {
-		next := strings.Index(view, c.Name)
-		if next < 0 {
-			t.Fatalf("the picker does not list %s:\n%s", c.Name, view)
-		}
+		next := strings.Index(body, pickerRowLine(t, m, c.Name))
 		if next < at {
 			t.Errorf("%s is painted above the command before it", c.Name)
 		}
@@ -705,16 +722,7 @@ func TestPickerHintsSitInTheTablesColumn(t *testing.T) {
 	m := newModel("main")
 	m.cols, m.rows = 80, 24
 	typeLine(m, "/")
-	find := func(name string) string {
-		for _, line := range bodyLines(m) {
-			content := contentOf(m, line)
-			if strings.HasPrefix(content, strings.Repeat(" ", pickerInset)+name) {
-				return content
-			}
-		}
-		t.Fatalf("the picker does not list %s", name)
-		return ""
-	}
+	find := func(name string) string { return pickerRowLine(t, m, name) }
 	for _, c := range commandTable {
 		line := find(c.Name)
 		if got := strings.Index(line, c.Hint); got != col {
