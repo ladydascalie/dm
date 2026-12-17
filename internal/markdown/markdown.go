@@ -9,6 +9,7 @@ package markdown
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -96,11 +97,19 @@ func (r Role) String() string {
 	}
 }
 
-// Span is one run of text and what it is for.
+// Span is one run of text, what it is for, and where in the source it came
+// from.
 type Span struct {
 	Text string
 	Role Role
+	// Src is the byte offset in the src Rows was given where Text's first
+	// rune sits, or -1 when the span has no rune in the source.
+	Src int
 }
+
+// noSrc marks a span with no rune in the source: a marker, a prefix, a rule,
+// a pad, or a run whose runes the painter invented.
+const noSrc = -1
 
 // Row is one painted line: its spans in order, at most width cells wide.
 type Row []Span
@@ -111,7 +120,8 @@ type Row []Span
 var engine = goldmark.New(goldmark.WithExtensions(extension.GFM))
 
 // Rows renders src as rows at most width cells wide. An empty answer yields no
-// rows, so a caller can skip the block it would paint.
+// rows, so a caller can skip the block it would paint. Every span carries the
+// byte offset in src its first rune came from, or -1 when it has none.
 func Rows(src string, width int) []Row {
 	if width < 1 || strings.TrimSpace(src) == "" {
 		return nil
@@ -130,11 +140,14 @@ type env struct {
 	indent int
 }
 
-// render holds the source, the width and the rows built so far.
+// render holds the source, the width and the rows built so far. cur is the
+// source byte the inline walk has reached, so a node goldmark keeps a private
+// segment for can still be found again.
 type render struct {
 	src   []byte
 	width int
 	rows  []Row
+	cur   int
 }
 
 // blocks renders every child of n as a block, with one blank row between two
@@ -168,7 +181,7 @@ func separate(prev, next ast.Node) bool {
 func (r *render) blank(e env) {
 	row := cloneSpans(r.prefix(e, 0, ""))
 	if len(row) == 0 {
-		row = Row{{Text: " ", Role: Text}}
+		row = Row{{Text: " ", Role: Text, Src: noSrc}}
 	}
 	r.rows = append(r.rows, row)
 }
@@ -229,7 +242,7 @@ func (r *render) block(n ast.Node, e env) {
 		r.rule(e)
 	case *ast.HTMLBlock:
 		for _, line := range blockLines(node, r.src) {
-			r.emit([]Span{{Text: line, Role: Text}}, e, "", 0)
+			r.emit([]Span{{Text: line.text, Role: Text, Src: line.src}}, e, "", 0)
 		}
 	case *gast.Table:
 		r.table(node, e)
@@ -238,7 +251,7 @@ func (r *render) block(n ast.Node, e env) {
 			r.blocks(n, e)
 			return
 		}
-		r.emit([]Span{{Text: leafText(r.src, n), Role: Text}}, e, "", 0)
+		r.emit([]Span{{Text: leafText(r.src, n), Role: Text, Src: noSrc}}, e, "", 0)
 	}
 }
 
@@ -275,10 +288,11 @@ func headingRole(level int) Role {
 }
 
 // fence renders a fenced code block: its language as a label row, then its
-// code with the indentation it was written with.
+// code with the indentation it was written with. The label is paint, so it
+// carries no offset; each code line carries the offset of its own first byte.
 func (r *render) fence(n *ast.FencedCodeBlock, e env) {
 	if lang := strings.TrimSpace(string(n.Language(r.src))); lang != "" {
-		r.emit([]Span{{Text: lang, Role: FenceLabel}}, e, "", 0)
+		r.emit([]Span{{Text: lang, Role: FenceLabel, Src: noSrc}}, e, "", 0)
 	}
 	for _, line := range blockLines(n, r.src) {
 		r.codeLine(line, e)
@@ -293,20 +307,31 @@ func (r *render) code(n *ast.CodeBlock, e env) {
 }
 
 // codeLine lays one code line on as many rows as it needs. A break hard-cuts
-// the line, and every continuation keeps the line's leading indentation.
-func (r *render) codeLine(line string, e env) {
+// the line, and every continuation keeps the line's leading indentation. A
+// continuation's indentation is the renderer's own, so that row names the code
+// byte it resumes at, not the space that opens it.
+func (r *render) codeLine(line blockLine, e env) {
 	pre := r.prefix(e, 0, "")
-	line = sanitize(line, spansCells(pre))
-	if line == "" {
+	text := sanitize(line.text, spansCells(pre))
+	if text == "" {
 		return
+	}
+	// A line sanitize rewrote no longer maps one to one onto the source.
+	src := line.src
+	if text != line.text {
+		src = noSrc
 	}
 	avail := r.width - spansCells(pre)
 	if avail < 1 {
 		avail = 1
 	}
-	for _, text := range codeRows(line, avail) {
+	for _, chunk := range codeRows(text, avail) {
 		row := cloneSpans(pre)
-		row = append(row, Span{Text: text, Role: FenceBody})
+		at := noSrc
+		if src != noSrc && !chunk.hang {
+			at = src + chunk.at
+		}
+		row = append(row, Span{Text: chunk.text, Role: FenceBody, Src: at})
 		r.rows = append(r.rows, row)
 	}
 }
@@ -365,7 +390,8 @@ func (r *render) item(n ast.Node, e env, marker string) {
 	}
 }
 
-// rule paints a thematic break as a line of box drawing across the width.
+// rule paints a thematic break as a line of box drawing across the width. The
+// line is paint, so it carries no offset.
 func (r *render) rule(e env) {
 	pre := r.prefix(e, 0, "")
 	n := r.width - spansCells(pre)
@@ -373,21 +399,35 @@ func (r *render) rule(e env) {
 		n = 1
 	}
 	row := cloneSpans(pre)
-	row = append(row, Span{Text: strings.Repeat("─", n), Role: Rule})
+	row = append(row, Span{Text: strings.Repeat("─", n), Role: Rule, Src: noSrc})
 	r.rows = append(r.rows, row)
+}
+
+// cell is one table cell: its text and the offset in the source its first rune
+// sits at, or -1 when that rune has no origin.
+type cell struct {
+	text string
+	src  int
 }
 
 // table renders a table as a header, a rule, then aligned data. The header's
 // cells carry TableHeader so a caller can pick them out; the alignment row is
-// the parser's, so it never becomes a row.
+// the parser's, so it never becomes a row. A cell is padded into one span, and
+// that span keeps the offset of the cell's first rune, so the pad does not cost
+// the cell its origin.
 func (r *render) table(n *gast.Table, e env) {
-	var lines [][]string
+	var lines [][]cell
 	for row := n.FirstChild(); row != nil; row = row.NextSibling() {
-		var cells []string
-		for cell := row.FirstChild(); cell != nil; cell = cell.NextSibling() {
-			cells = append(cells, plain(r.inline(cell, Text, false)))
+		var line []cell
+		for node := row.FirstChild(); node != nil; node = node.NextSibling() {
+			spans := r.inline(node, Text, false)
+			c := cell{text: plain(spans), src: noSrc}
+			if len(spans) > 0 {
+				c.src = spans[0].Src
+			}
+			line = append(line, c)
 		}
-		lines = append(lines, cells)
+		lines = append(lines, line)
 	}
 	if len(lines) == 0 {
 		return
@@ -400,8 +440,8 @@ func (r *render) table(n *gast.Table, e env) {
 	}
 	natural := make([]int, cols)
 	for _, line := range lines {
-		for i, cell := range line {
-			if w := cells.Cells(cell); w > natural[i] {
+		for i, c := range line {
+			if w := cells.Cells(c.text); w > natural[i] {
 				natural[i] = w
 			}
 		}
@@ -463,23 +503,36 @@ func fitColumns(natural []int, avail int) ([]int, int) {
 }
 
 // tableRow lays one table line on as aligned cells, the header's cells under
-// TableHeader and a data row's under Text.
-func (r *render) tableRow(line []string, widths []int, header bool, e env) {
+// TableHeader and a data row's under Text. The gap between two columns and the
+// space a pad adds have no rune in the source, so a cell's span names the
+// cell's first rune and nothing else on the row carries an offset.
+func (r *render) tableRow(line []cell, widths []int, header bool, e env) {
 	var spans []Span
 	for i := range widths {
 		if i > 0 {
-			add(&spans, Span{Text: "  ", Role: Text})
+			add(&spans, Span{Text: "  ", Role: Text, Src: noSrc})
 		}
-		cell := ""
+		c := cell{src: noSrc}
 		if i < len(line) {
-			cell = line[i]
+			c = line[i]
 		}
 		role := Text
 		if header {
 			role = TableHeader
 		}
-		// Elide marks the cut, then Pad keeps the columns after it aligned.
-		add(&spans, Span{Text: cells.Pad(cells.Elide(cell, widths[i]), widths[i]), Role: role})
+		// Elide marks the cut, then Pad keeps the columns after it aligned. The
+		// pad is inside the span and the offset still names the cell's first
+		// rune. A cut that left the ellipsis where the first rune stood leaves
+		// no rune of the cell to name.
+		text := cells.Elide(c.text, widths[i])
+		src := c.src
+		if text != "" && c.text != "" && firstRune(text) != firstRune(c.text) {
+			src = noSrc
+		}
+		if text == "" {
+			src = noSrc
+		}
+		add(&spans, Span{Text: cells.Pad(text, widths[i]), Role: role, Src: src})
 	}
 	if n := len(spans); n > 0 {
 		spans[n-1].Text = strings.TrimRight(spans[n-1].Text, " ")
@@ -504,8 +557,14 @@ func (r *render) tableRule(widths []int, e env) {
 		w = 1
 	}
 	row := cloneSpans(r.prefix(e, 0, ""))
-	row = append(row, Span{Text: strings.Repeat("─", w), Role: Rule})
+	row = append(row, Span{Text: strings.Repeat("─", w), Role: Rule, Src: noSrc})
 	r.rows = append(r.rows, row)
+}
+
+// firstRune is a string's first rune, or 0 when it holds none.
+func firstRune(s string) rune {
+	r, _ := utf8.DecodeRuneInString(s)
+	return r
 }
 
 // plain joins spans into the text a table cell holds: the roles are dropped
@@ -518,20 +577,37 @@ func plain(spans []Span) string {
 	return b.String()
 }
 
-// blockLines returns a block's source lines, without their line endings.
-func blockLines(n ast.Node, src []byte) []string {
-	var b strings.Builder
+// blockLine is one source line of a code block, with the byte offset its first
+// rune sits at.
+type blockLine struct {
+	text string
+	src  int
+}
+
+// blockLines returns a block's source lines, without their line endings, each
+// with the offset of its own first byte. A segment that carries a padding opens
+// with spaces the source does not hold, so its first line takes -1.
+func blockLines(n ast.Node, src []byte) []blockLine {
+	var out []blockLine
 	lines := n.Lines()
 	for i := 0; i < lines.Len(); i++ {
 		seg := lines.At(i)
-		b.Write(seg.Value(src))
-	}
-	if b.Len() == 0 {
-		return nil
-	}
-	out := strings.Split(b.String(), "\n")
-	if len(out) > 0 && out[len(out)-1] == "" {
-		out = out[:len(out)-1]
+		at := noSrc
+		if seg.Padding == 0 {
+			at = seg.Start
+		}
+		text := string(seg.Value(src))
+		for text != "" {
+			line, rest, split := strings.Cut(text, "\n")
+			out = append(out, blockLine{text: line, src: at})
+			if at != noSrc {
+				at += len(line) + len("\n")
+			}
+			if !split {
+				break
+			}
+			text = rest
+		}
 	}
 	return out
 }

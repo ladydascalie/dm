@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"bytes"
 	"strings"
 	"unicode/utf8"
 
@@ -61,7 +62,7 @@ func sanitize(text string, col int) string {
 func (r *render) emit(spans []Span, e env, marker string, hang int) {
 	first := r.prefix(e, 0, marker)
 	next := r.prefix(e, hang, "")
-	text, ranges := flatten(spans, spansCells(first))
+	text, ranges := r.flatten(spans, spansCells(first))
 	cuts := wrapCuts(text, r.width-spansCells(first), r.width-spansCells(next))
 	if len(cuts) == 0 {
 		// An empty paragraph still paints its marker, so an empty list item
@@ -84,17 +85,19 @@ func (r *render) emit(spans []Span, e env, marker string, hang int) {
 
 // prefix is the paint that opens a row: the quote marks, the list indent, and
 // the marker. It never takes more than width-1 cells, so the row always has a
-// cell left for text and can never stand wider than the width.
+// cell left for text and can never stand wider than the width. No prefix span
+// has a rune of its own: the quote marks and the marker are painted, not
+// copied.
 func (r *render) prefix(e env, extra int, marker string) []Span {
 	var out []Span
 	if e.quote > 0 {
-		out = append(out, Span{Text: strings.Repeat("│ ", e.quote), Role: Quote})
+		out = append(out, Span{Text: strings.Repeat("│ ", e.quote), Role: Quote, Src: noSrc})
 	}
 	if gap := e.indent + extra; gap > 0 {
-		out = append(out, Span{Text: strings.Repeat(" ", gap), Role: Text})
+		out = append(out, Span{Text: strings.Repeat(" ", gap), Role: Text, Src: noSrc})
 	}
 	if marker != "" {
-		out = append(out, Span{Text: marker, Role: Bullet})
+		out = append(out, Span{Text: marker, Role: Bullet, Src: noSrc})
 	}
 	return fitSpans(out, r.width-1)
 }
@@ -157,16 +160,25 @@ func trimSpaceEnd(text string, start, end int) int {
 	return end
 }
 
+// codeChunk is one row a code line was broken into: its painted text, the byte
+// offset in the line its own body starts at, and whether a hanging indent
+// opens it.
+type codeChunk struct {
+	text string
+	at   int
+	hang bool
+}
+
 // codeRows breaks one code line into rows at most width cells wide. A break is
 // by cells, never at a space: indentation is the code's meaning. Every row
 // after the first keeps the line's leading indentation.
-func codeRows(line string, width int) []string {
+func codeRows(line string, width int) []codeChunk {
 	indent := line[:len(line)-len(strings.TrimLeft(line, " "))]
 	ind := cells.Cells(indent)
 	if ind >= width {
 		indent, ind = "", 0
 	}
-	var rows []string
+	var rows []codeChunk
 	for start := 0; start < len(line); {
 		prefix, budget := "", width
 		if len(rows) > 0 {
@@ -177,7 +189,7 @@ func codeRows(line string, width int) []string {
 		}
 		rest := line[start:]
 		if cells.Cells(rest) <= budget {
-			rows = append(rows, prefix+rest)
+			rows = append(rows, codeChunk{text: prefix + rest, at: start, hang: prefix != ""})
 			break
 		}
 		n := len(cells.Clip(rest, budget))
@@ -185,23 +197,29 @@ func codeRows(line string, width int) []string {
 			first, _ := cells.FirstCluster(rest)
 			n = len(first)
 		}
-		rows = append(rows, prefix+rest[:n])
+		rows = append(rows, codeChunk{text: prefix + rest[:n], at: start, hang: prefix != ""})
 		start += n
 	}
 	return rows
 }
 
-// spanRange is where one span's text sits in a flattened line.
+// spanRange is where one span's text sits in a flattened line, the source byte
+// its first rune came from, and whether that text is the source's own bytes
+// from there on. A span that is not its own source bytes, such as a table cell
+// padded or elided, names its first rune and nothing after it.
 type spanRange struct {
 	start int
 	end   int
 	role  Role
+	src   int
+	exact bool
 }
 
 // flatten joins spans into one string, sanitizes it, and remembers where each
 // role sits so a wrapped row can be cut back into spans. col is the column the
-// line starts at, for tab expansion.
-func flatten(spans []Span, col int) (string, []spanRange) {
+// line starts at, for tab expansion. A span sanitize rewrote takes -1: its
+// painted runes no longer map one to one onto the source bytes.
+func (r *render) flatten(spans []Span, col int) (string, []spanRange) {
 	var b strings.Builder
 	var out []spanRange
 	for _, s := range spans {
@@ -209,15 +227,26 @@ func flatten(spans []Span, col int) (string, []spanRange) {
 		if text == "" {
 			continue
 		}
+		src := s.Src
+		if text != s.Text {
+			src = noSrc
+		}
 		start := b.Len()
 		b.WriteString(text)
-		out = append(out, spanRange{start: start, end: b.Len(), role: s.Role})
+		exact := src != noSrc && src+len(text) <= len(r.src) &&
+			bytes.Equal(r.src[src:src+len(text)], []byte(text))
+		out = append(out, spanRange{start: start, end: b.Len(), role: s.Role, src: src, exact: exact})
 		col += cells.Cells(text)
 	}
 	return b.String(), out
 }
 
-// sliceSpans cuts the spans of text down to the byte range start..end.
+// sliceSpans cuts the spans of text down to the byte range start..end. A piece
+// that opens inside a span starts on a later rune, so its offset moves by the
+// bytes the cut consumed inside that span; a span whose text is not the
+// source's own bytes cannot say which rune that is, so a later piece takes -1.
+// Neighbours of one role merge here, once no later cut needs to know which rune
+// inside them a row opened on.
 func sliceSpans(text string, ranges []spanRange, start, end int) []Span {
 	var out []Span
 	for _, rg := range ranges {
@@ -225,9 +254,27 @@ func sliceSpans(text string, ranges []spanRange, start, end int) []Span {
 		if from >= to {
 			continue
 		}
-		add(&out, Span{Text: text[from:to], Role: rg.role})
+		src := noSrc
+		if rg.src != noSrc && (from == rg.start || rg.exact) {
+			src = rg.src + (from - rg.start)
+		}
+		paint(&out, Span{Text: text[from:to], Role: rg.role, Src: src})
 	}
 	return out
+}
+
+// paint appends s and merges it into a neighbour of the same role, so a caller
+// paints one run. A merged run keeps the offset of the span that opens it,
+// because that span holds its first rune.
+func paint(out *[]Span, s Span) {
+	if s.Text == "" {
+		return
+	}
+	if n := len(*out); n > 0 && (*out)[n-1].Role == s.Role {
+		(*out)[n-1].Text += s.Text
+		return
+	}
+	*out = append(*out, s)
 }
 
 // spansCells is the painted width of a span set.
@@ -263,7 +310,7 @@ func fitSpans(spans []Span, budget int) []Span {
 			continue
 		}
 		budget -= cells.Cells(text)
-		out = append(out, Span{Text: text, Role: s.Role})
+		out = append(out, Span{Text: text, Role: s.Role, Src: s.Src})
 	}
 	return out
 }
