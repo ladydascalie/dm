@@ -26,7 +26,7 @@ dm sin -p 'what changed?'    # one turn, the answer on stdout
 
 `dm sin -h` prints the same switches with the argument each takes. A session belongs to the directory it was opened in. The same name in two checkouts is two conversations.
 
-A turn needs an OpenRouter key, and so does `--routes`, because the host table carries throughput. A frame on a terminal needs the same key. A piped `--once` frame and the other reports need none. sin reads the key from `OPENROUTER_API_KEY`, then from `sin-key`, then from pi's `~/.pi/agent/auth.json`. A value that starts with `!` runs as a shell command, and sin uses its output as the key.
+A turn needs an OpenRouter key, and so does `--routes`, because the host table carries throughput. A frame on a terminal needs the same key. A piped `--once` frame and the other reports need none. sin reads the key from `OPENROUTER_API_KEY`, then from the `keys` block in `sin.kdl`, then from `sin-key`, then from pi's `~/.pi/agent/auth.json`. A value that starts with `!` runs as a shell command, and sin uses its output as the key.
 
 `--rounds` sets the round cap for this run. At the cap sin asks Continue or Hand off. Every other setting that decides a turn lives in the config, below.
 
@@ -91,6 +91,7 @@ The session picker owns the keys at `/session` and at `--resume`.
 | `/route` | show the hosts this model could route to |
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
+| `/key [name]` | switch the session's key; with no name it opens a picker over the names the block holds, and `/key work` switches straight |
 
 `/sessions` is the plural that dispatches `/session`.
 
@@ -170,6 +171,8 @@ The `sin-docs` skill carries the same settings in the form an agent reads. dm co
 | `runtime` | `python3`, `python`, `lua`, `node`, `deno` or `auto` | the interpreter the run tool drives |
 | `mcp-config` | a path | the MCP file this run reads |
 | `skills-hide` | one or more patterns | the skills sin leaves out of the advertisement, by name or glob |
+| `keys` | a block of `name "value"` children | the named OpenRouter keys sin can run on |
+| `default-key` | a name from the `keys` block | the entry a session starts on; unset is the first entry in file order |
 
 `budget` is refused with a line of its own. sin warns on the model's window instead of summarising on a budget.
 
@@ -192,6 +195,24 @@ Every setting that can move for one run has an environment override. The environ
 
 The frame re-reads `rounds` and `SIN_ROUNDS` at the start of each turn, so a raised allowance lands without a restart. A file that breaks mid-session keeps the last good values and warns once.
 
+## The keys
+
+A `keys` block holds one child per name, each with one value: a literal key, or a `!command` whose output is the key. The lines inside the block are key names and not nodes, so a name is free to be any word.
+
+```kdl
+keys {
+  work "sk-or-v1-aaa"
+  personal "!op read op://b/openrouter/key"
+}
+default-key "work"
+```
+
+`default-key` names the entry a session starts on. With no `default-key` the first entry in file order is the one, so a block is a list you read top down. A `default-key` that names no entry of the block is refused at its own line, whichever side of the block it sits on.
+
+The order is unchanged: `OPENROUTER_API_KEY` first, then the `keys` block, then `sin-key`, then pi's `~/.pi/agent/auth.json`. The environment still wins at startup. A block in the file never refuses a session that has a key from elsewhere, and a broken `!command` in one named key refuses only the entry that names it. `sin-key` stays the single unnamed file, and the named keys live in `sin.kdl`.
+
+`/key` opens a picker over the names the block holds and switches the session to the row you pick. `/key work` switches straight. The switch lasts the session: nothing writes `sin.kdl`, so the file stays yours. An unknown name is one notice naming the keys the block does hold: `no key named "home"; keys: work, personal`.
+
 ## The files
 
 The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm` when `XDG_CONFIG_HOME` is unset. The state directory is `$XDG_STATE_HOME/sin`, or `$HOME/.local/state/sin`. The cache directory is `$XDG_CACHE_HOME/sin`, or `$HOME/.cache/sin`.
@@ -207,7 +228,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm` when `XDG_C
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and the timeline page beside it |
 | `<cache>/sin/models.json` | the model catalog, which the model picker reads |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`. A run that took its key from the `keys` block adds a `key from` row reading `<config>/sin.kdl (keys:work)`. That row already answered for `sin-key` and for pi's store, so no row changed; only this value can.
 
 The registry reads every wrapper it finds, in this order: `SIN_TOOLS`, then `sin-tools/`, then `<state>/tools`, then `PATH`. Your own wrapper therefore wins over the shipped copy. The shipped copy needs no install.
 

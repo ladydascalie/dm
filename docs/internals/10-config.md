@@ -194,10 +194,21 @@ node per line, the same KDL `internal/kdl` reads. sin's prompt override and its
 settings are separate files because a prompt is prose and the settings are names.
 
 The nodes are `model`, `turn-limit`, `rounds`, `route-context`, `runtime`,
-`mcp-config` and `skills-hide` (`internal/sin/config.go#parseSettings`). A node
-sin does not know is refused at its line, and so is a node it knows a second
-time. A refused file answers nothing: even `dm sin --config` exits non-zero
-rather than print a half-built config dressed as a setting.
+`mcp-config`, `skills-hide`, `keys` and `default-key`
+(`internal/sin/config.go#parseSettings`). A node sin does not know is refused at
+its line, and so is a node it knows a second time. A refused file answers
+nothing: even `dm sin --config` exits non-zero rather than print a half-built
+config dressed as a setting.
+
+`keys` is the one node with a block: one child per key name, one string value
+each, in file order. `default-key` names the entry a session starts on, and a
+block with no `default-key` starts on its first entry. The cross-check runs once
+the whole file is read, so `default-key` may sit above or below the block. The
+key order is unchanged: `OPENROUTER_API_KEY`, then the block, then `sin-key`,
+then pi's auth store (`internal/sin/config.go#apiKey`). `Config.KeyNames` lists
+the block's names and `Config.KeyName` is the active one, empty for every other
+door. `Agent.SetKey` moves the session to another name, and the `/key` picker in
+`internal/sinview` calls it.
 
 Every node that can move for one run has an environment override that wins over
 the file: `SIN_MODEL`, `SIN_TURN_LIMIT`, `SIN_ROUNDS`, `SIN_ROUTE_CONTEXT` and

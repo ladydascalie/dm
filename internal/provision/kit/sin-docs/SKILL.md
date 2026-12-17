@@ -38,6 +38,8 @@ One file holds every sin setting: `sin.kdl` in dm's config directory. One node p
 | `runtime` | a quoted name: `python3`, `python`, `lua`, `node`, `deno` or `auto` | the interpreter the run tool drives |
 | `mcp-config` | a quoted path | the MCP file this run reads |
 | `skills-hide` | one or more quoted patterns | the skills sin leaves out of the advertisement, by name or glob |
+| `keys` | a block, one child per key name with one quoted value | the named OpenRouter keys sin resolves, in file order |
+| `default-key` | a quoted name from the `keys` block | the entry a session runs on; unset is the first entry in file order |
 
 ```kdl
 model "deepseek/deepseek-v4.1-flash-1017"
@@ -47,6 +49,11 @@ route-context 500k
 runtime "python3"
 mcp-config "~/.config/dm/sin-mcp.json"
 skills-hide "htmx-*"
+keys {
+  work "sk-or-v1-aaa"
+  personal "!op read op://b/openrouter/key"
+}
+default-key "work"
 ```
 
 A wrong value is refused at its line, with the file named first:
@@ -61,6 +68,12 @@ A wrong value is refused at its line, with the file named first:
 | `turn-limit -1` | `turn-limit wants a non-negative integer, got "-1"` |
 | `route-context big` | `route-context wants 500k, 1m, 250000 or off, got "big"` |
 | `runtime "rust"` | `runtime "rust" is not one of python3, python, lua, node, deno, auto` |
+| `keys "work"` | `keys wants a block of key names and values` |
+| a `keys` block with no closing brace | `line 1: keys block is not closed` |
+| a key whose value is not a string | `line 2: a key wants one string, got "7"` |
+| one name set twice in the block | `line 3: key work is set twice` |
+| `default-key "home"`, no such entry | `default-key "home" names no key in the keys block` |
+| a `default-key` that is not a quoted name | `line 4: default-key wants a string, got "work"` |
 
 A refused file answers no report, not even the one that only prints. sin prints the file and the line on stderr and exits non-zero.
 
@@ -89,11 +102,24 @@ The environment wins over the file, for one run.
 
 sin resolves the OpenRouter key in this order, and stops at the first hit:
 
-1. `OPENROUTER_API_KEY` in the environment.
-2. the `sin-key` file in dm's config directory.
-3. the `openrouter` entry in pi's `~/.pi/agent/auth.json`.
+1. `OPENROUTER_API_KEY` in the environment. It still wins at startup.
+2. the `keys` block in `sin.kdl`: `default-key`'s entry, else the first entry in file order.
+3. the `sin-key` file in dm's config directory.
+4. the `openrouter` entry in pi's `~/.pi/agent/auth.json`.
 
-A value that starts with `!` runs the rest as a shell command, and sin uses that command's output as the key.
+A value that starts with `!` runs the rest as a shell command, and sin uses that command's output as the key. That holds for `sin-key` and for every entry of the `keys` block.
+
+```kdl
+keys {
+  work "sk-or-v1-aaa"
+  personal "!op read op://b/openrouter/key"
+}
+default-key "work"
+```
+
+The lines inside the block are key names, not nodes. `default-key` names the entry a session starts on, and with no `default-key` the first entry is the one. A `default-key` that names no entry is refused at its own line. A `keys` node with no block, a child whose value is not one string, and a child name set twice are each refused at their line. A block in the file never refuses a session whose key came from the environment, `sin-key` or pi, and a broken `!command` in one entry refuses only that entry.
+
+`sin-key` stays the single unnamed file; the named keys live in `sin.kdl`. `/key` lists the names the block holds and switches the session to one, and `/key work` switches straight. The switch lasts the session and writes no file. An unknown name is one notice: `no key named "home"; keys: work, personal`. With no keys block, both doors refuse with `no keys block in sin.kdl`.
 
 An interactive frame in a terminal needs a key. With no key it prints `sin: no OpenRouter key: set OPENROUTER_API_KEY or write <config>/sin-key` and exits 1. `--once` answers with no key, in a terminal or through a pipe, and so do `--prompt`, `--stats`, `--config`, `--tools`, `--skills`, `--mcp` and `--mcp-call`. `--routes`, `-p` and the `/model` picker do.
 
@@ -164,7 +190,10 @@ A line that starts with `/` hands the keys to the command list: `up` / `down` mo
 | `/route` | show the hosts this model could route to |
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
+| `/key` | switch the session's key |
 | `/sessions` | the plural alias that dispatches `/session` |
+
+`/key` with no name opens a picker over the names the `keys` block holds: the line is the filter, `up` / `down` move, `enter` switches, `esc` closes, and the current row is marked `current`. `/key work` switches straight, and the notice names the key it landed on.
 
 ## Steering a running turn
 

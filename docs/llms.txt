@@ -545,7 +545,7 @@ The marks are defined by the semantic prompts proposal: https://gitlab.freedeskt
 | `$DM_STATE/sessions/<name>/panes/<id>.log` | Pane output log. |
 | `$XDG_CONFIG_HOME/dm/config.kdl` | Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-width, padding, history-lines, glyphs, window-label, dashboard-preview, palette-rows, ask-rows, ask-cols, ask-split, diff-command, web-addr, web-token, web-auto, dashboard-layout, dashboard-peek, shelf-layout, shelf-size, float-shadow and theme name; written on first run. |
 | `$XDG_CONFIG_HOME/dm/themes/<name>.kdl` | Theme palette, accents, glyphs and state styles. |
-| `$XDG_CONFIG_HOME/dm/sin.kdl` | sin's settings: model, turn-limit, rounds, route-context, runtime, mcp-config and skills-hide. sin reads it and never writes it. |
+| `$XDG_CONFIG_HOME/dm/sin.kdl` | sin's settings: model, turn-limit, rounds, route-context, runtime, mcp-config, skills-hide, keys and default-key. sin reads it and never writes it. |
 | `$XDG_CONFIG_HOME/dm/sin-system.md` | sin's system prompt, in place of the embedded one. |
 | `$XDG_CONFIG_HOME/dm/sin-key` | sin's OpenRouter key, or a !command whose output is the key. |
 | `$XDG_CONFIG_HOME/dm/sin-mcp.json` | sin's MCP server list, in the shape every MCP client uses. |
