@@ -77,6 +77,8 @@ The session picker owns the keys at `/session` and at `--resume`.
 | `ctrl+d` | delete its log |
 | `esc` | close the list, or quit the start-up picker |
 
+The annotate mode owns the keys while it is open, and swallows every other key. The annotate mode section below carries them.
+
 ## The commands
 
 | command | what it does |
@@ -93,8 +95,9 @@ The session picker owns the keys at `/session` and at `--resume`.
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
 | `/key [name]` | switch the session's key; with no name it opens a picker over the names the block holds, and `/key work` switches straight |
+| `/annotate` | annotate the last answer; `/comment` is the alias |
 
-`/sessions` is the plural that dispatches `/session`.
+`/sessions` is the plural that dispatches `/session`. `/comment` dispatches `/annotate`.
 
 `/timeline` builds the timetable from the log and puts it over the transcript. Inside that panel `b` writes the same table to a page beside the log and opens it in the browser. The page opens held still, so you can read an expanded row. Press `b` again to follow the running turn, then reload the tab once. Press `s` to stop the page from either live state. `pgup` and `pgdown` scroll, and any other key closes the panel.
 
@@ -123,6 +126,42 @@ Files are taken in the order you named them, so a late file may find the turn's 
 The log keeps paths and not bytes, so each request re-reads the files. An edit after a turn changes what the model reads on the next round.
 
 `ctrl+v` attaches a clipboard image that the same turn carries. `SIN_IMAGE_DIR` moves where the image lands on disk.
+
+## The annotate mode
+
+`/annotate` opens a mode over the last answer and selects its first word. The target is the last assistant answer in the log whose content is not blank. An answer still streaming is not a target, so annotate it once it settles. An earlier answer is out of reach. A second `/annotate` while the mode is open is refused, and so is one with no answer to annotate.
+
+A word is a run of letters, digits or underscore, so punctuation and spaces break one. The selection is a byte range in the answer's own text, so it survives a rewrap at another width. The mode only reads, so it opens while a turn runs.
+
+A click on a word selects that word, and opens the mode on it when the mode is closed.
+
+| key | what it does |
+| --- | --- |
+| `w` | extend the selection to the end of the next word |
+| `b` | move the whole selection to the previous word |
+| `h` / `l` | move the selection's far edge one rune left or right |
+| `e` | extend the selection to the end of the word it ends in |
+| `enter` | comment the selection, or keep the comment |
+| `ctrl+d` | drop the comment over the selection, else the last one |
+| `ctrl+s` | send the comments as one turn, and leave the mode |
+| `esc` | drop a half-written comment, else leave the mode |
+
+The mode swallows every other key, so a stray rune never lands in the line.
+
+`enter` opens a comment on the selection, and the line edits as it always does. `enter` again keeps it. An empty comment is refused and stays in the line. `esc` drops the half-written comment and keeps the selection. A second `esc` leaves the mode and drops the comments with it. `ctrl+d` drops the comment whose range covers the selection, and drops the last one when none covers it. An empty list says nothing. A session switch leaves the mode too, because the answer it names belongs to the log you left.
+
+The strip above the line shows the annotation count and the keys while you select. While you write, it quotes the selection and names the keys that keep or drop it. The selection paints with the rail's focus ground, and the answer text keeps its own colour.
+
+`ctrl+s` sends every comment as one user turn and leaves the mode. An empty list says there is nothing to send and stays in the mode. A turn in flight refuses with the busy notice and sends nothing.
+
+```
+Annotating your last answer:
+
+1. "the quoted words"
+   the comment
+```
+
+One blank line sits between two entries. A quote is the selected bytes, with a newline in it written as one space. A quote longer than 200 runes is cut and ends with `…`. The comment sits on the line below, indented two spaces, and every line of it carries the same indent.
 
 ## Steering a turn
 
