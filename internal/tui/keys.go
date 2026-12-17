@@ -30,8 +30,9 @@ import (
 // Key is one decoded input event. Name is the key's name in the views'
 // vocabulary; a printable key's name is the rune itself, so a prompt that
 // collects text appends it. An empty name is a sequence nothing binds: the
-// caller drops it. Mouse is set instead of Name when the sequence was a wheel
-// report: a mouse is not a key, so the loop hands it to a MouseView alone.
+// caller drops it. Mouse is set instead of Name when the sequence was a mouse
+// report: a wheel notch, a button press or a release. A mouse is not a key, so
+// the loop hands it to a MouseView alone.
 type Key struct {
 	Name  string
 	Mouse *Mouse

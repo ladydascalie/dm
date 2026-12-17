@@ -18,10 +18,10 @@ import (
 
 // Mouse is one mouse report. Wheel is the notch count: positive scrolls up,
 // toward the head of a conversation, negative scrolls down, and 0 for a button
-// report. Col and Row are the cell the pointer was over, so a view can decide
-// which surface it clicked. Button is 0 for left, 1 for middle and 2 for right,
-// and -1 for a wheel report, which names no button. Release is true on a
-// release and false on a press.
+// report. Col and Row are the cell the pointer was over, 1-based as the report
+// carried them, so a view can decide which surface it clicked. Button is 0 for
+// left, 1 for middle and 2 for right, and -1 for a wheel report, which names no
+// button. Release is true on a release and false on a press.
 type Mouse struct {
 	Wheel    int
 	Col, Row int

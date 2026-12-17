@@ -5,6 +5,7 @@ package sinview
 // strip paints at any width.
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -599,9 +600,10 @@ func TestAnnotateSelectionKeepsTheMapTrue(t *testing.T) {
 	}
 }
 
-// clickAt is a left press at a painted cell, the report the terminal sends.
+// clickAt is a left press at a painted cell: the report the terminal sends,
+// which carries the cell 1-based. col and row are the 0-based painted cell.
 func clickAt(col, row int) tui.Mouse {
-	return tui.Mouse{Col: col, Row: row, Button: 0}
+	return tui.Mouse{Col: col + 1, Row: row + 1, Button: 0}
 }
 
 // paintFrame paints the model and returns the layout it painted at.
@@ -639,7 +641,7 @@ func TestClickSelectsTheWordUnderThePointer(t *testing.T) {
 	const answer = "The quick brown fox jumps over the lazy dog and keeps running.\n"
 	m := annotateModel(t, 40, 20, answer)
 	col, row := cellOf(t, m, "brown")
-	m.mouse(clickAt(col+1, row))
+	m.mouse(clickAt(col, row))
 
 	if !m.annotate {
 		t.Fatal("the click closed the mode")
@@ -764,38 +766,49 @@ func TestClickInAScrolledViewNamesTheRowUnderThePointer(t *testing.T) {
 	}
 }
 
-// TestClickWithTheModeClosedOpensItOnThatWord proves a left press on an older
-// answer opens the mode on that record and that word, not on the last answer.
+// TestClickWithTheModeClosedOpensItOnThatWord proves a left press on the last
+// answer's word opens the mode on that word, and a press on an older answer
+// leaves the mode closed and changes nothing: the mode covers the last settled
+// answer alone.
 func TestClickWithTheModeClosedOpensItOnThatWord(t *testing.T) {
 	log := fakeLog(t, "main",
 		assistantRecord("An older answer with words.\n"),
 		userRecord("go on"),
 		assistantRecord("The newest answer with words.\n"),
 	)
+
+	// An older answer is out of reach: the click changes nothing at all.
 	m := modelFor(t, log, 60, 20)
 	if m.annotate {
 		t.Fatal("the mode is open before the click")
 	}
 	col, row := cellOf(t, m, "older")
 	m.mouse(clickAt(col, row))
+	if m.annotate {
+		t.Errorf("a click on an earlier answer opened the mode on seq %d", m.anSeq)
+	}
+	if m.anSeq != noOrigin {
+		t.Errorf("the refused click kept target seq %d", m.anSeq)
+	}
+	if m.notice != "" || m.noticeErr {
+		t.Errorf("a click on an earlier answer said %q err=%v, want nothing", m.notice, m.noticeErr)
+	}
 
-	if !m.annotate {
-		t.Fatalf("the click did not open the mode: %q", m.notice)
+	// The last answer's own word opens the mode there.
+	m2 := modelFor(t, log, 60, 20)
+	col, row = cellOf(t, m2, "newest")
+	m2.mouse(clickAt(col, row))
+	if !m2.annotate {
+		t.Fatalf("a click on the last answer did not open the mode: %q", m2.notice)
 	}
-	if m.anSeq != 1 {
-		t.Errorf("the mode targets seq %d, want the clicked record's 1", m.anSeq)
+	if m2.anSeq != 3 {
+		t.Errorf("the mode targets seq %d, want the last answer's 3", m2.anSeq)
 	}
-	if got := selected(m); got != "older" {
-		t.Errorf("the mode opened on %q, want %q", got, "older")
+	if got := selected(m2); got != "newest" {
+		t.Errorf("the mode opened on %q, want %q", got, "newest")
 	}
-	if m.anText != "An older answer with words.\n" {
-		t.Errorf("anText = %q, want the clicked record's content", m.anText)
-	}
-	// The newest answer is still what a fresh /annotate opens on.
-	m.key(tui.Key{Name: "esc"})
-	m.command("/annotate")
-	if m.anSeq != 3 {
-		t.Errorf("/annotate opened on seq %d, want the last answer's 3", m.anSeq)
+	if m2.anText != "The newest answer with words.\n" {
+		t.Errorf("anText = %q, want the last record's content", m2.anText)
 	}
 }
 
@@ -1056,5 +1069,137 @@ func TestClickOnAnAnswerRowWithNoAnswerOpensNothing(t *testing.T) {
 	}
 	if m.anSeq != noOrigin {
 		t.Errorf("the refused click kept target seq %d", m.anSeq)
+	}
+}
+
+// TestFixF5ClickOnAnEarlierAnswerChangesNothing proves the mode covers the last
+// settled answer alone: a click on an earlier answer leaves the mode closed and
+// the mode's state untouched, and a click on the last answer's word still opens
+// it there.
+func TestFixF5ClickOnAnEarlierAnswerChangesNothing(t *testing.T) {
+	log := fakeLog(t, "main",
+		assistantRecord("the earlier answer text\n"),
+		userRecord("go on"),
+		assistantRecord("the latest answer text\n"),
+	)
+	m := modelFor(t, log, 60, 24)
+	if m.annotate {
+		t.Fatal("the mode is open before the click")
+	}
+	before := [4]any{m.annotate, m.anSeq, m.anStart, m.anEnd}
+
+	col, row := cellOf(t, m, "earlier")
+	m.mouse(clickAt(col, row))
+	if after := [4]any{m.annotate, m.anSeq, m.anStart, m.anEnd}; after != before {
+		t.Errorf("a click on an earlier answer changed the mode to %v, want %v", after, before)
+	}
+	if m.notice != "" || m.noticeErr {
+		t.Errorf("a click on an earlier answer said %q err=%v, want nothing", m.notice, m.noticeErr)
+	}
+
+	// The last answer's word still opens it, on that word.
+	col, row = cellOf(t, m, "latest")
+	m.mouse(clickAt(col, row))
+	if !m.annotate {
+		t.Fatalf("a click on the last answer did not open the mode: %q", m.notice)
+	}
+	if m.anSeq != 3 {
+		t.Errorf("the mode targets seq %d, want the last answer's 3", m.anSeq)
+	}
+	if got := selected(m); got != "latest" {
+		t.Errorf("the mode opened on %q, want %q", got, "latest")
+	}
+}
+
+// TestFixF6DecoderReportClickSelectsTheWord proves the report the decoder hands
+// the view, which carries the cell 1-based as the terminal sent it, lands on the
+// word the operator pointed at on both axes. The bytes are the ones a terminal
+// sends for that cell, decoded and then clicked: the two sides cannot drift.
+func TestFixF6DecoderReportClickSelectsTheWord(t *testing.T) {
+	const answer = "The quick brown fox jumps over the lazy dog and keeps on running for a while.\n"
+	m := annotateModel(t, 40, 30, answer)
+	col, row := cellOf(t, m, "brown")
+
+	// The terminal reports the cell 1-based, so the painted cell plus one.
+	report := []byte("\x1b[<0;" + strconv.Itoa(col+1) + ";" + strconv.Itoa(row+1) + "M")
+	k, n, ok := tui.Decode(report)
+	if !ok || n != len(report) {
+		t.Fatalf("Decode(%q) did not read the whole report: %d, %v", report, n, ok)
+	}
+	if k.Mouse == nil {
+		t.Fatalf("Decode(%q) emitted no mouse event", report)
+	}
+	if k.Mouse.Col != col+1 || k.Mouse.Row != row+1 {
+		t.Errorf("the decoder turned Cx=%d Cy=%d into Col=%d Row=%d, want the same 1-based pair",
+			col+1, row+1, k.Mouse.Col, k.Mouse.Row)
+	}
+	m.mouse(*k.Mouse)
+	if got := selected(m); got != "brown" {
+		t.Errorf("the real report selected %q, want %q: painted cell %d,%d", got, "brown", col, row)
+	}
+
+	// The same word on the wrapped second row: the row axis cannot drift either.
+	col, row = cellOf(t, m, "lazy")
+	report = []byte("\x1b[<0;" + strconv.Itoa(col+1) + ";" + strconv.Itoa(row+1) + "M")
+	k, _, ok = tui.Decode(report)
+	if !ok || k.Mouse == nil {
+		t.Fatalf("Decode(%q) emitted no mouse event", report)
+	}
+	m.mouse(*k.Mouse)
+	if got := selected(m); got != "lazy" {
+		t.Errorf("the second row's report selected %q, want %q: painted cell %d,%d", got, "lazy", col, row)
+	}
+
+	// The 0-based pair as a literal is not what the real report carries, and it
+	// must not be what the code reads: a click one cell off on both axes lands
+	// somewhere else.
+	m2 := annotateModel(t, 40, 30, answer)
+	col, row = cellOf(t, m2, "brown")
+	m2.mouse(tui.Mouse{Col: col, Row: row, Button: 0})
+	if got := selected(m2); got == "brown" {
+		t.Errorf("the 0-based pair %d,%d selected %q, so the 1-based report is not what the code reads",
+			col, row, got)
+	}
+}
+
+// TestFixF7EmptySelectionRefusesTheComment proves a comment on an empty
+// selection is refused the way an empty comment is: one notice, still editing,
+// nothing in the list. A comment on a selection of one rune still lands.
+func TestFixF7EmptySelectionRefusesTheComment(t *testing.T) {
+	m := annotateModel(t, 60, 20, "The quick brown fox\n")
+	for range 8 {
+		m.key(tui.Key{Name: "h"})
+	}
+	if m.anStart != 0 || m.anEnd != 0 {
+		t.Fatalf("the h motion left the selection %d..%d, want it empty at the head", m.anStart, m.anEnd)
+	}
+	m.key(tui.Key{Name: "enter"})
+	typeLine(m, "note on nothing")
+	m.key(tui.Key{Name: "enter"})
+
+	if !m.anEditing {
+		t.Error("the refused comment left editing")
+	}
+	if len(m.anList) != 0 {
+		t.Errorf("a comment on an empty selection landed in the list: %+v", m.anList)
+	}
+	if !m.noticeErr || m.notice == "" {
+		t.Errorf("the refusal left the notice %q err=%v, want one error notice", m.notice, m.noticeErr)
+	}
+
+	// One rune of selection is enough to commit.
+	m.key(tui.Key{Name: "esc"})
+	m.key(tui.Key{Name: "l"})
+	if m.anStart >= m.anEnd {
+		t.Fatalf("the l motion left the selection empty: %d..%d", m.anStart, m.anEnd)
+	}
+	m.key(tui.Key{Name: "enter"})
+	typeLine(m, "note on one rune")
+	m.key(tui.Key{Name: "enter"})
+	if len(m.anList) != 1 {
+		t.Fatalf("a comment on one rune left the list with %d entries, want 1", len(m.anList))
+	}
+	if got := annotatePayload(m.anList, m.anText, m.anSeq); strings.Contains(got, `""`) {
+		t.Errorf("the payload quotes nothing: %q", got)
 	}
 }

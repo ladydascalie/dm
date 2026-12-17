@@ -1,8 +1,8 @@
 package sinview
 
 // The annotate mode: the last settled answer is selected over, and one comment
-// can be attached to a byte range of it. This unit opens the mode, moves the
-// selection and keeps the comment list. Nothing here sends a turn.
+// can be attached to a byte range of it. This file opens the mode, moves the
+// selection, keeps the comment list, and sends the whole list as one user turn.
 //
 // The selection is a byte range into the target's own content, never a painted
 // column, so the same selection survives a rewrap at another width.
@@ -218,17 +218,6 @@ func (m *model) openAnnotate() {
 	m.beginAnnotate(seq, text)
 }
 
-// openAnnotateOn opens the mode on the record a click named, which need not be
-// the last answer: the operator pointed at that one. A record the log no longer
-// holds opens nothing.
-func (m *model) openAnnotateOn(seq int) {
-	text, ok := m.answerOf(seq)
-	if !ok {
-		return
-	}
-	m.beginAnnotate(seq, text)
-}
-
 // beginAnnotate opens the mode on one record's answer with its first word
 // selected, and clears whatever the last mode left behind.
 func (m *model) beginAnnotate(seq int, text string) {
@@ -273,27 +262,6 @@ func (m *model) lastAnswer() (seq int, text string, ok bool) {
 		return r.Seq, r.Msg.Content, true
 	}
 	return 0, "", false
-}
-
-// answerOf is the content of one assistant record, by its Seq. A Seq the log
-// does not hold, or one that is not an assistant message, answers false.
-func (m *model) answerOf(seq int) (string, bool) {
-	if m.log == nil {
-		return "", false
-	}
-	for _, r := range m.log.Transcript() {
-		if r.Seq != seq {
-			continue
-		}
-		if r.Kind != "msg" || r.Msg == nil || r.Msg.Role != "assistant" {
-			return "", false
-		}
-		if strings.TrimSpace(r.Msg.Content) == "" {
-			return "", false
-		}
-		return r.Msg.Content, true
-	}
-	return "", false
 }
 
 // annotateKey applies one key while the annotate mode is open. The motions are
@@ -419,10 +387,15 @@ func indentComment(note string) string {
 	return strings.Join(lines, "\n")
 }
 
-// commitAnnotation keeps the written comment against the current selection.
-// An empty comment is refused and the operator stays editing, because a
-// keystroke that threw the comment away would lose the words they typed.
+// commitAnnotation keeps the written comment against the current selection. An
+// empty comment and an empty selection are both refused, and the operator stays
+// editing: a keystroke that threw the words away would lose them, and a comment
+// on no rune would send a quote of nothing.
 func (m *model) commitAnnotation() {
+	if m.anStart >= m.anEnd {
+		m.notice, m.noticeErr = "an empty selection is not an annotation", true
+		return
+	}
 	note := strings.TrimSpace(string(m.prompt))
 	if note == "" {
 		m.notice, m.noticeErr = "an empty comment is not an annotation", true

@@ -1016,22 +1016,23 @@ func (m *model) click(ev tui.Mouse) {
 	if ev.Button != 0 || ev.Release || m.blockOpen() {
 		return
 	}
-	seq, at, ok := m.clickOrigin(ev.Col, ev.Row)
+	// The report carries a 1-based cell, because that is what the terminal
+	// sends; the frame counts its cells from zero.
+	seq, at, ok := m.clickOrigin(ev.Col-1, ev.Row-1)
 	if !ok {
 		return
 	}
-	// The target is the record the map names while the mode is closed, so a
-	// click on an older answer annotates that one and not the newest.
+	// The mode covers the last settled answer alone, so a click on any other
+	// record changes nothing: a selection there could not be quoted from the
+	// one answer the mode holds.
 	if !m.annotate {
-		m.openAnnotateOn(seq)
-		if !m.annotate {
+		last, text, ok := m.lastAnswer()
+		if !ok || last != seq {
 			return
 		}
+		m.beginAnnotate(last, text)
 	}
 	if seq != m.anSeq {
-		// The mode holds one record's bytes as its quote, so a click on another
-		// answer cannot move the selection: say so rather than look ignored.
-		m.notice, m.noticeErr = "annotating another answer: esc leaves this one", true
 		return
 	}
 	m.anStart, m.anEnd = wordAt(m.anText, at)
