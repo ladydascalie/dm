@@ -253,7 +253,7 @@ func (m *model) syncModel() {
 		m.window = window
 		// The bill is measured against the window, so a stale one would print
 		// the last model's share under this model's name.
-		m.cache, m.cacheKey = nil, rowsKey{}
+		m.cache, m.cacheOrigins, m.cacheKey = nil, nil, rowsKey{}
 	}
 }
 
@@ -279,7 +279,7 @@ func (m *model) pickModel() {
 	}
 	m.modelID = entry.ID
 	m.window = m.windowFor(entry.ID)
-	m.cache, m.cacheKey = nil, rowsKey{}
+	m.cache, m.cacheOrigins, m.cacheKey = nil, nil, rowsKey{}
 	m.closeModel()
 	m.notice, m.noticeErr = "model "+shortModel(entry.ID), false
 }

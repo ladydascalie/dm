@@ -424,6 +424,10 @@ type model struct {
 	// operator cannot see.
 	cache    [][]segment.Seg
 	cacheKey rowsKey
+	// cacheOrigins is one origin per cached row, so a click on a painted answer
+	// cell names the record and byte it came from. It is built with the rows and
+	// keyed by the same key, so a repaint at the same width costs no second pass.
+	cacheOrigins []answerOrigin
 }
 
 // opened is one session the opener built: the log, the loop reading it, and the
@@ -2087,7 +2091,7 @@ func (m *model) switchSession(id string) {
 	// A new loop holds a new queue, and the old one's lines belong to the old
 	// log's turn.
 	m.queued = nil
-	m.cache, m.cacheKey = nil, rowsKey{}
+	m.cache, m.cacheOrigins, m.cacheKey = nil, nil, rowsKey{}
 	m.bill, m.used, m.known = "", 0, false
 	if m.stream != nil {
 		m.stream.settle()

@@ -699,7 +699,7 @@ func (m *model) previewRows(width, budget int) [][]segment.Seg {
 		// The preview goes through the conversation's own painter, so the
 		// operator cannot see one thing in the column and another after
 		// choosing the log.
-		m.resumePreviewRuns = m.buildRows(width, m.resumePreview)
+		m.resumePreviewRuns, _ = m.buildRows(width, m.resumePreview)
 		m.resumePreviewWide = width
 	}
 	rows := m.resumePreviewRuns
@@ -820,13 +820,14 @@ func (m *model) transcript(width int) [][]segment.Seg {
 		return m.cache
 	}
 	if m.log == nil {
-		m.cache, m.cacheKey, m.bill = nil, key, ""
+		m.cache, m.cacheOrigins, m.cacheKey, m.bill = nil, nil, key, ""
 		return m.cache
 	}
 	// One snapshot serves the rows and the bill: the turn may append while the
 	// view is reading, so the copy is the frame's whole conversation.
 	snapshot := m.log.Transcript()
-	m.cache, m.cacheKey = m.buildRows(width, snapshot), key
+	m.cache, m.cacheOrigins = m.buildRows(width, snapshot)
+	m.cacheKey = key
 	// The bill is folded to this frame's width: it is pinned on the header, so
 	// a narrow pane is the meter's own business, not the row's.
 	m.bill = sin.TurnMeter(snapshot, m.window, width)
@@ -900,19 +901,34 @@ func gateBlock(question string) (string, bool) {
 	return rest[:j] + " more " + unit, true
 }
 
-// buildRows renders one conversation at width. The caller hands in the snapshot
-// it read from the log, so the rows and the bill come from one read.
+// buildRows renders one conversation at width, with the origin each row carries
+// back into the record it came from. The caller hands in the snapshot it read
+// from the log, so the rows and the bill come from one read.
 //
 // It takes records and not the log alone, because the session picker previews
 // a log this view has not opened. The preview and the resumed conversation then
 // read the same records the same way, so the operator cannot see one thing in
 // the column and another after choosing the log.
-func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
+func (m *model) buildRows(width int, recs []sin.Record) ([][]segment.Seg, []answerOrigin) {
 	var rows [][]segment.Seg
+	var origins []answerOrigin
+	// push appends rows that are not answer text: each carries no record and no
+	// offsets, so a click on one names nothing.
+	push := func(rs [][]segment.Seg) {
+		rows = append(rows, rs...)
+		for range rs {
+			origins = append(origins, noneOrigin)
+		}
+	}
+	// pushAnswer appends answer rows beside the origins they were painted with.
+	pushAnswer := func(rs [][]segment.Seg, os []answerOrigin) {
+		rows = append(rows, rs...)
+		origins = append(origins, os...)
+	}
 	blank := false
 	line := func(text string, fg theme.RGB) {
 		for _, row := range m.textRows(text, width, fg) {
-			rows = append(rows, row)
+			push([][]segment.Seg{row})
 			blank = strings.TrimSpace(plainRow(row)) == ""
 		}
 	}
@@ -920,7 +936,7 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 	// answer that already ends with one leaves the log as it is.
 	space := func() {
 		if !blank {
-			rows = append(rows, m.ground(width))
+			push([][]segment.Seg{m.ground(width)})
 			blank = true
 		}
 	}
@@ -932,7 +948,7 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 		}
 		space()
 		for i := 1; i < turnGap; i++ {
-			rows = append(rows, m.ground(width))
+			push([][]segment.Seg{m.ground(width)})
 		}
 		blank = true
 	}
@@ -1024,13 +1040,13 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 					text = r.Msg.Content
 				}
 				gap()
-				rows = append(rows, m.bandRows(width, text, r.Msg.Images)...)
+				push(m.bandRows(width, text, r.Msg.Images))
 				blank = false
 				pad()
 			case "assistant":
 				if strings.TrimSpace(r.Msg.Content) != "" {
-					if md, ok := m.answerRows(width, r.Msg.Content); ok {
-						rows = append(rows, md...)
+					if md, os, ok := m.answerRowsOrigin(width, r.Seq, r.Msg.Content); ok {
+						pushAnswer(md, os)
 						blank = strings.TrimSpace(plainRow(md[len(md)-1])) == ""
 					} else {
 						line(r.Msg.Content, th.Palette.RailText)
@@ -1039,14 +1055,14 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 				for _, call := range r.Msg.ToolCalls {
 					space()
 					got := results[call.ID]
-					rows = append(rows, m.blockRows(width, blockCall{
+					push(m.blockRows(width, blockCall{
 						name:   call.Function.Name,
 						args:   call.Function.Arguments,
 						result: got.content,
 						found:  hasResult(results, call.ID),
 						start:  stamped(r),
 						end:    got.at,
-					})...)
+					}))
 					blank = false
 					space()
 				}
@@ -1056,17 +1072,17 @@ func (m *model) buildRows(width int, recs []sin.Record) [][]segment.Seg {
 					continue
 				}
 				space()
-				rows = append(rows, m.blockRows(width, blockCall{
+				push(m.blockRows(width, blockCall{
 					name:   "tool",
 					result: r.Msg.Content,
 					found:  true,
-				})...)
+				}))
 				blank = false
 				space()
 			}
 		}
 	}
-	return rows
+	return rows, origins
 }
 
 // hasResult says whether the log holds a result for one call. An empty result
@@ -1102,31 +1118,54 @@ func (m *model) textRows(text string, width int, fg theme.RGB) [][]segment.Seg {
 // The rows carry their own block spacing, including the blank above a heading,
 // so this paints every row as it comes and never inserts ground of its own.
 func (m *model) answerRows(width int, text string) ([][]segment.Seg, bool) {
+	rows, _, ok := m.answerRowsOrigin(width, noOrigin, text)
+	return rows, ok
+}
+
+// answerRowsOrigin is answerRows with the origin of every row it paints, for a
+// record's Seq. seq is -1 for a caller that has no record, such as the streaming
+// prefix a view has not written to the log yet: the rows are the same and their
+// origins name nothing.
+func (m *model) answerRowsOrigin(width int, seq int, text string) ([][]segment.Seg, []answerOrigin, bool) {
 	mdRows := markdown.Rows(text, width)
 	if len(mdRows) == 0 {
-		return nil, false
+		return nil, nil, false
 	}
-	out := make([][]segment.Seg, 0, len(mdRows))
+	rows := make([][]segment.Seg, 0, len(mdRows))
+	origins := make([]answerOrigin, 0, len(mdRows))
 	for _, row := range mdRows {
-		out = append(out, m.answerRow(width, row))
+		segs, offs := m.answerRowOrigin(width, row)
+		rows = append(rows, segs)
+		origins = append(origins, answerOriginOf(seq, segs, offs))
 	}
-	return out, true
+	return rows, origins, true
 }
 
 // answerRow maps one markdown row to its runs and pads it to the content width,
 // so every painted row owns its ground end to end.
 func (m *model) answerRow(width int, row markdown.Row) []segment.Seg {
+	segs, _ := m.answerRowOrigin(width, row)
+	return segs
+}
+
+// answerRowOrigin is answerRow with the offset each painted segment names in the
+// record's own bytes. A span with no rune in the source, and the pad the row
+// carries to the content width, both name no offset.
+func (m *model) answerRowOrigin(width int, row markdown.Row) ([]segment.Seg, []int) {
 	segs := make([]segment.Seg, 0, len(row)+1)
+	offs := make([]int, 0, len(row)+1)
 	for _, span := range row {
 		if span.Text == "" {
 			continue
 		}
 		segs = append(segs, answerSeg(span))
+		offs = append(offs, span.Src)
 	}
 	if pad := max(width-segment.SegCells(segs), 0); pad > 0 {
 		segs = append(segs, segment.Seg{Text: strings.Repeat(" ", pad), FG: th.Palette.RailBG, BG: th.Palette.RailBG})
+		offs = append(offs, noOrigin)
 	}
-	return segs
+	return segs, offs
 }
 
 // answerSeg paints one span in sin's own palette: prose in the rail text, the
