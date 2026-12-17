@@ -95,14 +95,23 @@ func decodeEscape(buf []byte) (Key, int, bool) {
 	if len(buf) == 1 {
 		return Key{Name: "esc"}, 1, true
 	}
+	// An SGR mouse report has its own grammar, ESC [ < then fields then M or m.
+	// It is measured before seqLen's, because a report with a field that is not
+	// a number holds a letter that would otherwise end the CSI sequence there
+	// and free its digits to be typed into a prompt.
+	if rn, isReport := reportLen(buf); isReport {
+		if rn == 0 {
+			// The terminator is still arriving.
+			return Key{}, 0, false
+		}
+		if m, ok := mouseReport(buf[:rn]); ok {
+			return Key{Mouse: &m}, rn, true
+		}
+		return Key{}, rn, true
+	}
 	n, done := seqLen(buf)
 	if !done {
 		return Key{}, 0, false
-	}
-	// The wheel comes as a CSI sequence too, so it is read before the key table:
-	// a report that is not a notch falls through and is consumed whole.
-	if m, ok := mouseReport(buf[:n]); ok {
-		return Key{Mouse: &m}, n, true
 	}
 	if name, ok := escapeNames[string(buf[:n])]; ok {
 		return Key{Name: name}, n, true
