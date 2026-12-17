@@ -215,6 +215,23 @@ func (m *model) openAnnotate() {
 		m.notice, m.noticeErr = "no answer to annotate", true
 		return
 	}
+	m.beginAnnotate(seq, text)
+}
+
+// openAnnotateOn opens the mode on the record a click named, which need not be
+// the last answer: the operator pointed at that one. A record the log no longer
+// holds opens nothing.
+func (m *model) openAnnotateOn(seq int) {
+	text, ok := m.answerOf(seq)
+	if !ok {
+		return
+	}
+	m.beginAnnotate(seq, text)
+}
+
+// beginAnnotate opens the mode on one record's answer with its first word
+// selected, and clears whatever the last mode left behind.
+func (m *model) beginAnnotate(seq int, text string) {
 	m.annotate = true
 	m.anSeq, m.anText = seq, text
 	m.anStart, m.anEnd = firstWord(text)
@@ -256,6 +273,27 @@ func (m *model) lastAnswer() (seq int, text string, ok bool) {
 		return r.Seq, r.Msg.Content, true
 	}
 	return 0, "", false
+}
+
+// answerOf is the content of one assistant record, by its Seq. A Seq the log
+// does not hold, or one that is not an assistant message, answers false.
+func (m *model) answerOf(seq int) (string, bool) {
+	if m.log == nil {
+		return "", false
+	}
+	for _, r := range m.log.Transcript() {
+		if r.Seq != seq {
+			continue
+		}
+		if r.Kind != "msg" || r.Msg == nil || r.Msg.Role != "assistant" {
+			return "", false
+		}
+		if strings.TrimSpace(r.Msg.Content) == "" {
+			return "", false
+		}
+		return r.Msg.Content, true
+	}
+	return "", false
 }
 
 // annotateKey applies one key while the annotate mode is open. The motions are
@@ -300,12 +338,85 @@ func (m *model) annotateKey(k tui.Key) []tui.Cmd {
 	case "esc":
 		m.closeAnnotate()
 	case "ctrl+s":
-		// This unit leaves the mode and sends nothing. The send unit gives this
-		// key its work; the case is written here so the switch is whole and no
-		// rune falls through it.
-		m.closeAnnotate()
+		return m.sendAnnotations()
 	}
 	return nil
+}
+
+// sendAnnotations sends every comment as one user turn and leaves the mode. An
+// empty list has nothing to say, so it says so and the mode stays open; a turn
+// in flight refuses with the frame's own busy wording, because a bulk line must
+// never steer the turn the operator is watching.
+func (m *model) sendAnnotations() []tui.Cmd {
+	if len(m.anList) == 0 {
+		m.notice, m.noticeErr = "nothing to send: comment on a selection first", true
+		return nil
+	}
+	if m.busy {
+		m.notice, m.noticeErr = "busy: finish or esc first", true
+		return nil
+	}
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return nil
+	}
+	// The payload is built before the mode closes: the comments and the text
+	// they quote are the mode's own, and leaving drops both.
+	cmds := m.send(annotatePayload(m.anList, m.anText, m.anSeq))
+	m.closeAnnotate()
+	return cmds
+}
+
+// anQuoteCut is how many runes one quoted span may hold, the ellipsis included.
+// A longer span is cut so the last rune is the ellipsis and the turn stays
+// readable.
+const anQuoteCut = 200
+
+// annotatePayload is the turn the annotate mode sends: a heading, then one
+// numbered entry per comment, a blank line between two entries and none after
+// the last.
+//
+// A quote is the record's own bytes from Start to End, every newline turned into
+// one space, and cut at anQuoteCut runes with an ellipsis as the last rune. The
+// comment is verbatim on the line below, indented two spaces, and a comment with
+// newlines keeps every one of them at that indent.
+func annotatePayload(list []annotation, text string, seq int) string {
+	var b strings.Builder
+	b.WriteString("Annotating your last answer:")
+	for i, a := range list {
+		b.WriteString("\n\n")
+		b.WriteString(strconv.Itoa(i + 1))
+		b.WriteString(". \"")
+		b.WriteString(quoteSpan(a, text, seq))
+		b.WriteString("\"\n")
+		b.WriteString(indentComment(a.Note))
+	}
+	return b.String()
+}
+
+// quoteSpan is one annotation's quoted words. The offsets index the record's
+// content as the mode read it, so a comment on another record quotes nothing
+// rather than another answer's bytes.
+func quoteSpan(a annotation, text string, seq int) string {
+	if a.Seq != seq || a.Start < 0 || a.End > len(text) || a.Start >= a.End {
+		return ""
+	}
+	quote := strings.ReplaceAll(text[a.Start:a.End], "\n", " ")
+	r := []rune(quote)
+	if len(r) > anQuoteCut {
+		r = append(r[:anQuoteCut-1], '…')
+	}
+	return string(r)
+}
+
+// indentComment puts one comment under its quote, two spaces in, every line of
+// it.
+func indentComment(note string) string {
+	lines := strings.Split(strings.TrimRight(note, "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = "  " + line
+	}
+	return strings.Join(lines, "\n")
 }
 
 // commitAnnotation keeps the written comment against the current selection.

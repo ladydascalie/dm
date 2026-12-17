@@ -598,3 +598,463 @@ func TestAnnotateSelectionKeepsTheMapTrue(t *testing.T) {
 		t.Errorf("the column named src[%d:] = %q, want it to open %q", at, answer[at:], "ld run")
 	}
 }
+
+// clickAt is a left press at a painted cell, the report the terminal sends.
+func clickAt(col, row int) tui.Mouse {
+	return tui.Mouse{Col: col, Row: row, Button: 0}
+}
+
+// paintFrame paints the model and returns the layout it painted at.
+func paintFrame(m *model) layout {
+	m.view()
+	return m.layoutOf()
+}
+
+// cellOf finds the painted cell a word starts at: its body row and its content
+// column, found through the same geometry the paint uses.
+func cellOf(t *testing.T, m *model, want string) (col, row int) {
+	t.Helper()
+	l := m.layoutOf()
+	lines := strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")
+	for y := l.bodyTop; y < l.bodyTop+l.bodyRows && y < len(lines); y++ {
+		text := tui.StripStyles(lines[y])
+		if l.margin > 0 {
+			// The margin's own cell comes first in the painted row.
+			g, _ := cells.FirstCluster(text)
+			text = text[len(g):]
+		}
+		text = cells.Clip(text, l.width)
+		if j := strings.Index(text, want); j >= 0 {
+			return l.margin + cells.Cells(text[:j]), y
+		}
+	}
+	t.Fatalf("no painted row holds %q:\n%s", want, m.view())
+	return 0, 0
+}
+
+// TestClickSelectsTheWordUnderThePointer proves a left press names the word the
+// operator pointed at, at a width where the answer wraps, and the mode stays
+// open.
+func TestClickSelectsTheWordUnderThePointer(t *testing.T) {
+	const answer = "The quick brown fox jumps over the lazy dog and keeps running.\n"
+	m := annotateModel(t, 40, 20, answer)
+	col, row := cellOf(t, m, "brown")
+	m.mouse(clickAt(col+1, row))
+
+	if !m.annotate {
+		t.Fatal("the click closed the mode")
+	}
+	if got := selected(m); got != "brown" {
+		t.Errorf("the click selected %q, want %q", got, "brown")
+	}
+	want := strings.Index(answer, "brown")
+	if m.anStart != want || m.anEnd != want+len("brown") {
+		t.Errorf("the click named bytes %d..%d, want %d..%d", m.anStart, m.anEnd, want, want+len("brown"))
+	}
+	// A click in the middle of the second, wrapped row names its own word.
+	col, row = cellOf(t, m, "lazy")
+	m.mouse(clickAt(col, row))
+	if got := selected(m); got != "lazy" {
+		t.Errorf("the click on the wrapped row selected %q, want %q", got, "lazy")
+	}
+	if !m.annotate {
+		t.Error("the second click closed the mode")
+	}
+}
+
+// TestClickOnNothingChangesNothing proves a click on a painted mark, a pad, a
+// fence label, the header or the footer changes nothing and never panics.
+func TestClickOnNothingChangesNothing(t *testing.T) {
+	const answer = "First answer here.\n\n- a bulleted item\n\n```go\nfunc aName() {}\n```\n\nshort\n"
+	m := modelFor(t, fakeLog(t, "main", assistantRecord(answer)), 60, 20)
+	m.command("/annotate")
+	m.key(tui.Key{Name: "w"})
+	l := paintFrame(m)
+	before := [4]any{m.annotate, m.anSeq, m.anStart, m.anEnd}
+
+	// The bullet marker, the fence label, the pad past the text, the header and
+	// the footer.
+	type spot struct {
+		name     string
+		col, row int
+	}
+	var spots []spot
+	lines := strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n")
+	for y := l.bodyTop; y < l.bodyTop+l.bodyRows && y < len(lines); y++ {
+		text := cells.Clip(tui.StripStyles(lines[y]), l.margin+l.width)
+		if strings.HasPrefix(text[l.margin:], "•") {
+			spots = append(spots, spot{"the bullet marker", l.margin, y})
+		}
+		if strings.HasPrefix(text[l.margin:], "go") {
+			spots = append(spots, spot{"the fence label", l.margin, y})
+		}
+		if strings.HasPrefix(text[l.margin:], "short") {
+			spots = append(spots, spot{"the pad past the text", l.margin + l.width - 1, y})
+		}
+	}
+	spots = append(spots,
+		spot{"the header", l.margin, l.header},
+		spot{"the footer", l.margin, l.footer},
+		spot{"a column past the content width", m.cols - 1 + l.width, l.bodyTop},
+		spot{"a row past the body", l.margin, l.bodyTop + l.bodyRows + 3},
+		spot{"a negative row", l.margin, -1},
+		spot{"a negative column", -1, l.bodyTop},
+	)
+	if len(spots) < 4 {
+		t.Fatalf("the frame held too few marks to click: %+v", spots)
+	}
+	for _, s := range spots {
+		m.mouse(clickAt(s.col, s.row))
+		if after := [4]any{m.annotate, m.anSeq, m.anStart, m.anEnd}; after != before {
+			t.Errorf("%s: the click changed the mode to %v, want %v", s.name, after, before)
+		}
+	}
+	// A right press, a middle press and a release are not clicks either.
+	col, row := cellOf(t, m, "bulleted")
+	for _, ev := range []tui.Mouse{
+		{Col: col, Row: row, Button: 1},
+		{Col: col, Row: row, Button: 2},
+		{Col: col, Row: row, Button: 0, Release: true},
+	} {
+		m.mouse(ev)
+		if after := [4]any{m.annotate, m.anSeq, m.anStart, m.anEnd}; after != before {
+			t.Errorf("%+v changed the mode to %v, want %v", ev, after, before)
+		}
+	}
+}
+
+// TestClickInAScrolledViewNamesTheRowUnderThePointer proves the pointer's row is
+// mapped through the paint's own geometry: a scrolled view names the record the
+// operator is looking at, not the row at that index from the top.
+func TestClickInAScrolledViewNamesTheRowUnderThePointer(t *testing.T) {
+	log := fakeLog(t, "main",
+		assistantRecord("First answer here.\n"),
+		assistantRecord("Second answer here.\n"),
+		assistantRecord("Third answer here.\n"),
+		assistantRecord("Fourth answer here.\n"),
+		assistantRecord("Fifth answer here.\n"),
+		assistantRecord("Sixth answer here.\n"),
+		assistantRecord("Seventh answer here.\n"),
+		assistantRecord("Eighth answer here.\n"),
+	)
+	m := modelFor(t, log, 40, 10)
+	m.view()
+	if m.maxOffset() == 0 {
+		t.Fatal("the conversation does not scroll at this size")
+	}
+	m.scrollBy(1)
+	if m.offset == 0 {
+		t.Fatal("the window did not move off the tail")
+	}
+	l := paintFrame(m)
+
+	// The body's first row is the second answer now, and the top index from the
+	// head of the conversation is the first one.
+	col, row := cellOf(t, m, "Second answer")
+	seq, _, ok := m.clickOrigin(col, row)
+	if !ok {
+		t.Fatalf("the click at %d,%d named nothing: %q", col, row, plainRow(m.cache[0]))
+	}
+	if seq != 2 {
+		t.Errorf("the click named seq %d, want the second answer's 2: the row is %d", seq, row)
+	}
+	// The same column at the top row of the window is not the first answer.
+	if seq0, _, ok := m.clickOrigin(col, l.bodyTop); ok && seq0 == 1 {
+		t.Errorf("the scrolled window still mapped the first answer: row %d", l.bodyTop)
+	}
+}
+
+// TestClickWithTheModeClosedOpensItOnThatWord proves a left press on an older
+// answer opens the mode on that record and that word, not on the last answer.
+func TestClickWithTheModeClosedOpensItOnThatWord(t *testing.T) {
+	log := fakeLog(t, "main",
+		assistantRecord("An older answer with words.\n"),
+		userRecord("go on"),
+		assistantRecord("The newest answer with words.\n"),
+	)
+	m := modelFor(t, log, 60, 20)
+	if m.annotate {
+		t.Fatal("the mode is open before the click")
+	}
+	col, row := cellOf(t, m, "older")
+	m.mouse(clickAt(col, row))
+
+	if !m.annotate {
+		t.Fatalf("the click did not open the mode: %q", m.notice)
+	}
+	if m.anSeq != 1 {
+		t.Errorf("the mode targets seq %d, want the clicked record's 1", m.anSeq)
+	}
+	if got := selected(m); got != "older" {
+		t.Errorf("the mode opened on %q, want %q", got, "older")
+	}
+	if m.anText != "An older answer with words.\n" {
+		t.Errorf("anText = %q, want the clicked record's content", m.anText)
+	}
+	// The newest answer is still what a fresh /annotate opens on.
+	m.key(tui.Key{Name: "esc"})
+	m.command("/annotate")
+	if m.anSeq != 3 {
+		t.Errorf("/annotate opened on seq %d, want the last answer's 3", m.anSeq)
+	}
+}
+
+// TestAnnotatePayloadShape pins the whole string: the heading, one numbered
+// entry per comment, the quoted bytes, the comment indented two spaces, one
+// blank line between entries and none after the last.
+func TestAnnotatePayloadShape(t *testing.T) {
+	const answer = "The quick brown fox jumps over the lazy dog.\n"
+	m := annotateModel(t, 80, 24, answer)
+
+	// Three comments on three words.
+	for _, w := range []string{"quick", "brown", "lazy"} {
+		at := strings.Index(answer, w)
+		m.anStart, m.anEnd = at, at+len(w)
+		m.key(tui.Key{Name: "enter"})
+		typeLine(m, "note on "+w)
+		m.key(tui.Key{Name: "enter"})
+	}
+	if len(m.anList) != 3 {
+		t.Fatalf("anList holds %d entries, want 3: %+v", len(m.anList), m.anList)
+	}
+	want := "Annotating your last answer:\n" +
+		"\n" +
+		"1. \"quick\"\n" +
+		"  note on quick\n" +
+		"\n" +
+		"2. \"brown\"\n" +
+		"  note on brown\n" +
+		"\n" +
+		"3. \"lazy\"\n" +
+		"  note on lazy"
+	if got := annotatePayload(m.anList, m.anText, m.anSeq); got != want {
+		t.Errorf("the payload is:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+// TestCtrlSSendsOneTurnWithTheWholePayload proves ctrl+s sends one user turn
+// whose text is exactly the payload, and leaves the mode with an empty list.
+func TestCtrlSSendsOneTurnWithTheWholePayload(t *testing.T) {
+	const answer = "The quick brown fox jumps over the lazy dog.\n"
+	log := fakeLog(t, "main", assistantRecord(answer))
+	m := modelFor(t, log, 80, 24)
+	fake := &fakeChat{}
+	m.agent = fake
+	m.command("/annotate")
+	for _, w := range []string{"quick", "brown", "lazy"} {
+		at := strings.Index(answer, w)
+		m.anStart, m.anEnd = at, at+len(w)
+		m.key(tui.Key{Name: "enter"})
+		typeLine(m, "note on "+w)
+		m.key(tui.Key{Name: "enter"})
+	}
+	want := "Annotating your last answer:\n" +
+		"\n" +
+		"1. \"quick\"\n" +
+		"  note on quick\n" +
+		"\n" +
+		"2. \"brown\"\n" +
+		"  note on brown\n" +
+		"\n" +
+		"3. \"lazy\"\n" +
+		"  note on lazy"
+
+	// The same door the prompt's enter takes, so the refusal path in enter does
+	// not see it as a slash line.
+	if isCommandLine(want) {
+		t.Error("the payload reads as a command line")
+	}
+	cmds := m.key(tui.Key{Name: "ctrl+s"})
+	if len(cmds) != 1 || cmds[0].Read == nil {
+		t.Fatalf("ctrl+s asked for %+v, want one read", cmds)
+	}
+	if !m.busy {
+		t.Error("ctrl+s did not mark the turn busy")
+	}
+	m.apply(cmds[0].Read())
+	if fake.calls != 1 {
+		t.Errorf("the loop saw %d turns, want 1", fake.calls)
+	}
+	if fake.input != want {
+		t.Errorf("the turn text is:\n%q\nwant:\n%q", fake.input, want)
+	}
+	if m.annotate {
+		t.Error("the mode is still open after the send")
+	}
+	if len(m.anList) != 0 {
+		t.Errorf("the send kept %d annotations", len(m.anList))
+	}
+	if m.anSeq != noOrigin || m.anText != "" {
+		t.Errorf("the send kept the target: seq %d text %q", m.anSeq, m.anText)
+	}
+}
+
+// TestAnnotateQuoteCutsAtTwoHundredRunes proves a quote longer than the cut ends
+// with the ellipsis, and one exactly at the cut keeps its last rune.
+func TestAnnotateQuoteCutsAtTwoHundredRunes(t *testing.T) {
+	long := strings.Repeat("a", 300)
+	m := annotateModel(t, 80, 24, long+"\n")
+	m.anStart, m.anEnd = 0, 300
+	m.key(tui.Key{Name: "enter"})
+	typeLine(m, "long")
+	m.key(tui.Key{Name: "enter"})
+
+	got := annotatePayload(m.anList, m.anText, m.anSeq)
+	quote := strings.SplitN(got, "\n", 3)[2]
+	quote = strings.TrimPrefix(quote, "1. \"")
+	quote = strings.SplitN(quote, "\"\n", 2)[0]
+	if n := len([]rune(quote)); n != anQuoteCut {
+		t.Errorf("the cut quote is %d runes, want %d", n, anQuoteCut)
+	}
+	if !strings.HasSuffix(quote, "…") {
+		t.Errorf("the cut quote ends %q, want the ellipsis", quote[len(quote)-2:])
+	}
+	if strings.Contains(quote, "…") && strings.Count(quote, "…") != 1 {
+		t.Errorf("the cut quote holds %d ellipses, want one", strings.Count(quote, "…"))
+	}
+
+	// A span exactly at the cut is not cut, so its own last rune survives.
+	m.anList = []annotation{{Seq: m.anSeq, Start: 0, End: anQuoteCut, Note: "exact"}}
+	got = annotatePayload(m.anList, m.anText, m.anSeq)
+	if strings.Contains(strings.SplitN(got, "\n", 4)[2], "…") {
+		t.Errorf("a quote at the cut was elided: %q", got)
+	}
+}
+
+// TestAnnotateQuoteFoldsNewlines proves a newline inside a quote becomes one
+// space, and a comment with newlines keeps every line at the two-space indent.
+func TestAnnotateQuoteFoldsNewlines(t *testing.T) {
+	const answer = "first line\nsecond line\n"
+	m := annotateModel(t, 80, 24, answer)
+	m.anStart, m.anEnd = 0, len(answer)-1 // both lines, no trailing newline
+	m.key(tui.Key{Name: "enter"})
+	typeLine(m, "one")
+	m.key(tui.Key{Name: "shift+enter"})
+	typeLine(m, "two")
+	if got := string(m.prompt); got != "one\ntwo" {
+		t.Fatalf("the comment line is %q, want two lines", got)
+	}
+	m.key(tui.Key{Name: "enter"})
+	if len(m.anList) != 1 {
+		t.Fatalf("anList holds %d entries, want 1: %+v", len(m.anList), m.anList)
+	}
+	want := "Annotating your last answer:\n\n1. \"first line second line\"\n  one\n  two"
+	if got := annotatePayload(m.anList, m.anText, m.anSeq); got != want {
+		t.Errorf("the payload is:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+// TestCtrlSOnAnEmptyListSaysSo proves an empty list sends nothing, says there is
+// nothing to send, and stays in the mode.
+func TestCtrlSOnAnEmptyListSaysSo(t *testing.T) {
+	m := annotateModel(t, 80, 24, "The quick brown fox.\n")
+	fake := &fakeChat{}
+	m.agent = fake
+
+	cmds := m.key(tui.Key{Name: "ctrl+s"})
+	if len(cmds) != 0 {
+		t.Errorf("ctrl+s on an empty list asked for %+v, want nothing", cmds)
+	}
+	if !m.annotate {
+		t.Error("ctrl+s on an empty list closed the mode")
+	}
+	if !m.noticeErr || !strings.Contains(m.notice, "nothing to send") {
+		t.Errorf("ctrl+s on an empty list said %q err=%v, want one error notice", m.notice, m.noticeErr)
+	}
+	if fake.calls != 0 || m.busy {
+		t.Errorf("ctrl+s on an empty list started a turn: %d calls, busy %v", fake.calls, m.busy)
+	}
+}
+
+// TestCtrlSWhileBusyRefuses proves a turn in flight refuses ctrl+s with the
+// frame's own busy wording and sends nothing.
+func TestCtrlSWhileBusyRefuses(t *testing.T) {
+	m := annotateModel(t, 80, 24, "The quick brown fox.\n")
+	fake := &fakeChat{}
+	m.agent = fake
+	m.key(tui.Key{Name: "enter"})
+	typeLine(m, "a note")
+	m.key(tui.Key{Name: "enter"})
+	if len(m.anList) != 1 {
+		t.Fatalf("anList holds %d entries, want 1", len(m.anList))
+	}
+	m.busy = true
+
+	cmds := m.key(tui.Key{Name: "ctrl+s"})
+	if len(cmds) != 0 {
+		t.Errorf("ctrl+s while busy asked for %+v, want nothing", cmds)
+	}
+	if want := "busy: finish or esc first"; m.notice != want || !m.noticeErr {
+		t.Errorf("ctrl+s while busy said %q err=%v, want %q", m.notice, m.noticeErr, want)
+	}
+	if fake.calls != 0 {
+		t.Errorf("ctrl+s while busy sent %d turns, want none", fake.calls)
+	}
+	if !m.annotate {
+		t.Error("the refused send closed the mode")
+	}
+	if len(m.anList) != 1 {
+		t.Errorf("the refused send dropped the list: %+v", m.anList)
+	}
+}
+
+// TestClickUnderAPanelOrPickerChangesNothing proves a surface that owns the frame
+// swallows the click whole: the rows under it are not the conversation's.
+func TestClickUnderAPanelOrPickerChangesNothing(t *testing.T) {
+	const answer = "The quick brown fox.\n"
+	m := modelFor(t, fakeLog(t, "main", assistantRecord(answer)), 60, 20)
+	m.command("/annotate")
+	m.key(tui.Key{Name: "w"})
+	before := [4]any{m.annotate, m.anSeq, m.anStart, m.anEnd}
+
+	// A panel over the body.
+	m.openPanel([]string{"a panel line"})
+	paintFrame(m)
+	for y := 0; y < m.rows; y++ {
+		for x := 0; x < m.cols; x += 3 {
+			m.mouse(clickAt(x, y))
+			if after := [4]any{m.annotate, m.anSeq, m.anStart, m.anEnd}; after != before {
+				t.Fatalf("a click at %d,%d under a panel changed the mode to %v", x, y, after)
+			}
+		}
+	}
+	m.panel = nil
+
+	// The command picker, whose line holds a slash. The mode is closed first:
+	// its own comment line never opens a picker.
+	m.key(tui.Key{Name: "esc"})
+	m.prompt = []rune("/tim")
+	if !m.pickerOpen() {
+		t.Fatal("the command picker did not open")
+	}
+	paintFrame(m)
+	for y := 0; y < m.rows; y++ {
+		for x := 0; x < m.cols; x += 3 {
+			m.mouse(clickAt(x, y))
+		}
+	}
+	if !m.pickerOpen() {
+		t.Error("a click closed the picker")
+	}
+	if m.annotate {
+		t.Error("a click under the picker opened the mode")
+	}
+}
+
+// TestClickOnAnAnswerRowWithTheModeClosedNeedsAnAnswer proves a click on a
+// session with no answer opens nothing and never panics.
+func TestClickOnAnAnswerRowWithNoAnswerOpensNothing(t *testing.T) {
+	m := modelFor(t, fakeLog(t, "main", userRecord("only a question")), 60, 20)
+	l := paintFrame(m)
+	for y := l.bodyTop; y < l.bodyTop+l.bodyRows; y++ {
+		for x := 0; x < m.cols; x++ {
+			m.mouse(clickAt(x, y))
+		}
+	}
+	if m.annotate {
+		t.Error("a click on a session with no answer opened the mode")
+	}
+	if m.anSeq != noOrigin {
+		t.Errorf("the refused click kept target seq %d", m.anSeq)
+	}
+}

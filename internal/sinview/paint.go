@@ -304,6 +304,21 @@ func (m *model) withMargins(l layout, rows [][]segment.Seg) [][]segment.Seg {
 	return rows
 }
 
+// windowRows fits n rows into height, following the tail unless offset says
+// otherwise. It returns the index of the first row the window shows and how many
+// ground rows sit above it: a short conversation sits at the bottom, against the
+// prompt, so its first row is below the ground.
+//
+// The paint and the mouse both read this one arithmetic, so a click cannot name
+// a row the frame did not draw.
+func windowRows(n, height, offset int) (start, pad int) {
+	if n <= height {
+		return 0, height - n
+	}
+	offset = min(max(offset, 0), n-height)
+	return max(0, n-offset-height), 0
+}
+
 // window clips the rows to the body, following the tail unless the operator
 // scrolled up. A short conversation sits at the bottom, against the prompt, the
 // way a conversation grows upward from where it is typed.
@@ -317,18 +332,16 @@ func window(rows [][]segment.Seg, height, width, offset int) ([][]segment.Seg, i
 		FG:   th.Palette.RailBG,
 		BG:   th.Palette.RailBG,
 	}
-	offset = max(offset, 0)
-	if len(rows) <= height {
-		out := make([][]segment.Seg, 0, height)
-		for i := 0; i < height-len(rows); i++ {
-			out = append(out, []segment.Seg{ground})
-		}
-		return append(out, rows...), 0
+	start, pad := windowRows(len(rows), height, offset)
+	offset = len(rows) - height - start
+	if offset < 0 {
+		offset = 0
 	}
-	offset = min(offset, len(rows)-height)
-	end := len(rows) - offset
-	start := max(0, end-height)
-	out := append([][]segment.Seg{}, rows[start:end]...)
+	out := make([][]segment.Seg, 0, height)
+	for i := 0; i < pad; i++ {
+		out = append(out, []segment.Seg{ground})
+	}
+	out = append(out, rows[start:min(start+height-pad, len(rows))]...)
 	for len(out) < height {
 		out = append(out, []segment.Seg{ground})
 	}

@@ -993,14 +993,89 @@ func (m *model) bodyRows() int {
 // program the operator already scrolls.
 const wheelRows = 3
 
-// mouse applies one wheel report. A notch over a panel scrolls the panel,
-// because a long panel is a document the operator reads with the same wheel.
+// mouse applies one report. A wheel notch scrolls, because a long panel is a
+// document the operator reads with the same wheel. A left press selects the word
+// under the pointer, in the annotate mode or on the way into it.
 func (m *model) mouse(ev tui.Mouse) {
 	if m.panel != nil {
 		m.panelScrollBy(wheelRows * ev.Wheel)
 		return
 	}
+	if ev.Wheel == 0 {
+		m.click(ev)
+		return
+	}
 	m.scrollBy(wheelRows * ev.Wheel)
+}
+
+// click handles a report that names a button. Only a left press does anything:
+// a right or middle press and a release leave the frame as it was. A list or a
+// picker that owns the frame swallows the click whole, because the rows it
+// paints are not the conversation's.
+func (m *model) click(ev tui.Mouse) {
+	if ev.Button != 0 || ev.Release || m.blockOpen() {
+		return
+	}
+	seq, at, ok := m.clickOrigin(ev.Col, ev.Row)
+	if !ok {
+		return
+	}
+	// The target is the record the map names while the mode is closed, so a
+	// click on an older answer annotates that one and not the newest.
+	if !m.annotate {
+		m.openAnnotateOn(seq)
+		if !m.annotate {
+			return
+		}
+	}
+	if seq != m.anSeq {
+		// The mode holds one record's bytes as its quote, so a click on another
+		// answer cannot move the selection: say so rather than look ignored.
+		m.notice, m.noticeErr = "annotating another answer: esc leaves this one", true
+		return
+	}
+	m.anStart, m.anEnd = wordAt(m.anText, at)
+	m.anEditing = false
+	m.notice, m.noticeErr = "", false
+}
+
+// clickOrigin turns one painted cell into the record and byte it names: a click
+// names the cell, the map names its record, and this is the arithmetic between
+// them.
+//
+// The row is read the way the paint reads it: the body's first row is the header
+// plus one, the transcript's own first row is the tail of the conversation less
+// the window's offset, so a scrolled view names the row the operator is looking
+// at and not the row at that index from the top.
+func (m *model) clickOrigin(col, row int) (seq, at int, ok bool) {
+	if col < 0 || row < 0 || m.cols <= 0 || m.rows <= 0 {
+		return 0, 0, false
+	}
+	l := m.layoutOf()
+	if l.margin > 0 {
+		col -= l.margin
+	}
+	if col < 0 || col >= l.width {
+		return 0, 0, false
+	}
+	// A click outside the body is on the header, the strip, the prompt or the
+	// footer, none of which is answer text.
+	if row < l.bodyTop || row >= l.bodyTop+l.bodyRows {
+		return 0, 0, false
+	}
+	// The row count is the one the last paint settled on, never a fresh pass:
+	// a click is a read of the frame the operator is looking at, and the frame
+	// already counted its rows.
+	total := m.built
+	if total <= 0 {
+		return 0, 0, false
+	}
+	start, pad := windowRows(total, l.bodyRows, m.offset)
+	y := row - l.bodyTop - pad
+	if y < 0 {
+		return 0, 0, false
+	}
+	return m.originAt(start+y, col)
 }
 
 // scrollBy moves the transcript up by n rows. A negative n walks back toward
