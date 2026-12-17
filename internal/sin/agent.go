@@ -39,7 +39,14 @@ type Agent struct {
 	rounds  int
 	// floor is the routing floor this session was built with, kept for a
 	// session with no router to report and for a setter to move.
-	floor   int
+	floor int
+	// keys is the keys block the config carried, in file order, and keyName is
+	// which entry the session runs on. The turn goroutine answers a view's
+	// question about them while the key path can switch, so both sit under
+	// keysMu.
+	keys    []KeyEntry
+	keyName string
+	keysMu  sync.Mutex
 	git     Git
 	resumed bool
 	// q is what the key path adds to while the turn runs: steers read after a
@@ -211,6 +218,8 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		asker:   o.Asker,
 		limit:   cfg.TurnLimit,
 		rounds:  rounds,
+		keys:    cfg.Keys,
+		keyName: cfg.KeyName,
 		git:     o.Git,
 		trace:   o.Trace,
 	}
@@ -275,8 +284,53 @@ func (a *Agent) Model() string { return a.client.ModelOf() }
 // to a config: the next start reads the model the file names.
 func (a *Agent) SetModel(id string) { a.client.SetModelId(id) }
 
-// Key is the provider key, for the catalog request and nothing else.
-func (a *Agent) Key() string { return a.client.Key }
+// Key is the provider key the next call carries, for the catalog request and
+// nothing else.
+func (a *Agent) Key() string { return a.client.KeyOf() }
+
+// KeyName is which named key of the keys block this session runs on, empty when
+// the key came from the environment, sin-key or pi's auth store.
+func (a *Agent) KeyName() string {
+	a.keysMu.Lock()
+	defer a.keysMu.Unlock()
+	return a.keyName
+}
+
+// KeyNames are the block's names in file order, which is the order a refusal
+// lists them. A session with no block has none.
+func (a *Agent) KeyNames() []string {
+	a.keysMu.Lock()
+	defer a.keysMu.Unlock()
+	return keyNamesOf(a.keys)
+}
+
+// SetKey switches the session to one named key. The value resolves again, so a
+// !command runs now and a rotated secret is picked up without a restart. Nothing
+// is written to any file: the switch lasts the session, like SetModel.
+//
+// A name the block does not hold is refused with the names it does hold, so the
+// operator reads the list they meant to pick from.
+func (a *Agent) SetKey(name string) error {
+	a.keysMu.Lock()
+	defer a.keysMu.Unlock()
+	if len(a.keys) == 0 {
+		return errors.New("no keys block in sin.kdl")
+	}
+	entry, ok := keyNamed(a.keys, name)
+	if !ok {
+		return fmt.Errorf("no key named %q; keys: %s", name, strings.Join(keyNamesOf(a.keys), ", "))
+	}
+	key, err := resolveSecret(entry.Value)
+	if err != nil {
+		return fmt.Errorf("key %s: %w", name, err)
+	}
+	a.client.SetKeyId(key)
+	if r, ok := a.client.Router.(*Router); ok {
+		r.SetKey(key)
+	}
+	a.keyName = name
+	return nil
+}
 
 // RouteFloor is the context floor this session routs on. A session with no
 // router reports the configured floor, so a view can show it either way.

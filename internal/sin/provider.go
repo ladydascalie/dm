@@ -112,12 +112,16 @@ type HostOrder interface {
 
 // Client speaks one provider: OpenRouter chat completions over SSE.
 type Client struct {
+	// Key is the provider key. A session reads it through KeyOf and writes it
+	// through SetKeyId, because a turn goroutine reads it while the key path can
+	// switch it. The field stays exported so a literal client in a test needs no
+	// constructor.
 	Key string
 	// Model is read through ModelOf and written through SetModel, because a
 	// turn goroutine reads it while the key path can switch it.
 	Model string
-	// mu guards Model alone. It is a pointer so a client copied by value still
-	// shares the one lock its field is guarded by.
+	// mu guards Model and Key. It is a pointer so a client copied by value still
+	// shares the one lock its fields are guarded by.
 	mu *sync.RWMutex
 	// HTTP is the transport. Nil means http.DefaultClient.
 	HTTP *http.Client
@@ -134,13 +138,13 @@ func NewClient(cfg Config) *Client {
 	return &Client{Key: cfg.Key, Model: cfg.Model, mu: &sync.RWMutex{}, HTTP: &http.Client{}, URL: defaultEndpoint}
 }
 
-// literalModelMu guards the model of a client built as a literal: a test that
-// writes the field directly still meets the lock a turn takes. A client from
-// NewClient carries its own and never reaches this one, and nothing writes mu
-// after the client is published.
+// literalModelMu guards the model and the key of a client built as a literal: a
+// test that writes the fields directly still meets the lock a turn takes. A
+// client from NewClient carries its own and never reaches this one, and nothing
+// writes mu after the client is published.
 var literalModelMu sync.RWMutex
 
-// lock is the lock this client's model is guarded by.
+// lock is the lock this client's model and key are guarded by.
 func (c *Client) lock() *sync.RWMutex {
 	if c.mu != nil {
 		return c.mu
@@ -160,6 +164,23 @@ func (c *Client) ModelOf() string {
 func (c *Client) SetModelId(id string) {
 	c.lock().Lock()
 	c.Model = id
+	c.lock().Unlock()
+}
+
+// KeyOf is the provider key the next request carries. A named key switch moves
+// this field while a turn is running, so the read takes the same lock the write
+// does.
+func (c *Client) KeyOf() string {
+	c.lock().RLock()
+	defer c.lock().RUnlock()
+	return c.Key
+}
+
+// SetKeyId switches the provider key for the rest of the session. Nothing is
+// written to a config: the switch lasts as long as the session does.
+func (c *Client) SetKeyId(key string) {
+	c.lock().Lock()
+	c.Key = key
 	c.lock().Unlock()
 }
 
@@ -231,7 +252,7 @@ func (c *Client) once(ctx context.Context, msgs []Message, tools []ToolDecl, sin
 	if err != nil {
 		return nil, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Key)
+	req.Header.Set("Authorization", "Bearer "+c.KeyOf())
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("X-Title", "sin")

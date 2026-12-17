@@ -22,8 +22,18 @@ const DefaultModel = "deepseek/deepseek-v4.1-flash-1017"
 
 // Config is everything the core needs. Nothing here is a plugin point.
 type Config struct {
-	Model     string
-	Key       string
+	Model string
+	Key   string
+	// Keys is the keys block sin.kdl carries, in file order: the named keys a
+	// session may switch between. Each entry holds a secret, so KeyNames is the
+	// same list without the values and a view lists that one.
+	Keys []KeyEntry
+	// KeyName is which named key this session runs on. It is empty when the key
+	// came from the environment, sin-key or pi's auth store.
+	KeyName string
+	// KeyNames are the names the keys block holds, in file order.
+	KeyNames []string
+	// Workspace is the directory the tools are confined to.
 	Workspace string
 	// Dir is dm's config directory, the same one dm reads its own config from.
 	// sin keeps no directory of its own: its settings, its prompt override, its
@@ -163,6 +173,14 @@ func refuseLoad(c Config, err error) (Config, error) {
 	return c, err
 }
 
+// KeyEntry is one named key from sin.kdl's keys block: the name an operator
+// types and the value it stands for. The value is a literal key or a !command,
+// exactly as sin-key is, so the block carries no second secret grammar.
+type KeyEntry struct {
+	Name  string
+	Value string
+}
+
 // fileSettings is what sin.kdl in dm's config directory may set. Env wins over
 // it, so a one-off run never needs an edit.
 type fileSettings struct {
@@ -175,6 +193,11 @@ type fileSettings struct {
 	MCPConfig string
 	// SkillsHide are the skills sin keeps out of the advertisement.
 	SkillsHide []string
+	// Keys is the keys block, in file order. A block with no children is no
+	// block: nothing names a key, so nothing is reachable.
+	Keys []KeyEntry
+	// DefaultKey names the entry a session runs on. Empty is the first entry.
+	DefaultKey string
 }
 
 // LoadConfig resolves the config: the file, then the environment, then the
@@ -199,6 +222,11 @@ func LoadConfig() (Config, error) {
 		c.RouteFloor = *fs.RouteFloor
 	}
 	c.SkillsHide = fs.SkillsHide
+	// The block is carried whether or not the session runs on one of its keys:
+	// a session that took the environment's key may still switch to a named
+	// one, so the names and their values travel with the config always.
+	c.Keys = fs.Keys
+	c.KeyNames = keyNamesOf(fs.Keys)
 
 	if c.Model == "" {
 		c.Model = DefaultModel
@@ -249,12 +277,25 @@ func LoadConfig() (Config, error) {
 		fmt.Fprintf(os.Stderr, "sin: SIN_BUDGET is no longer read; sin warns on the model's window instead of folding\n")
 	}
 
-	key, from, err := apiKey(dir)
+	key, name, from, err := apiKey(dir, fs)
 	if err != nil {
 		return c, err
 	}
-	c.Key, c.KeyFrom = key, from
+	c.Key, c.KeyName, c.KeyFrom = key, name, from
 	return c, nil
+}
+
+// keyNamesOf is the block's names in file order, which is the order the
+// refusals and the view both list them.
+func keyNamesOf(keys []KeyEntry) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(keys))
+	for _, k := range keys {
+		names = append(names, k.Name)
+	}
+	return names
 }
 
 // TurnCaps are the two settings a running turn reads: the round cap that makes
@@ -376,9 +417,9 @@ func readSettings(path string) (fileSettings, error) {
 
 // parseSettings reads the KDL settings shape: one node per line, a kebab-case
 // name and its values. Every node takes one value but skills-hide, which takes
-// as many as it lists. Comments and blank lines are the scanner's business. An
-// unknown node, a repeated node and an ill-typed value are refused with the
-// line.
+// as many as it lists, and keys, which is the one node that takes a block.
+// Comments and blank lines are the scanner's business. An unknown node, a
+// repeated node and an ill-typed value are refused with the line.
 func parseSettings(src string) (fileSettings, error) {
 	var fs fileSettings
 	toks, err := kdl.Scan(src)
@@ -388,6 +429,9 @@ func parseSettings(src string) (fileSettings, error) {
 	// seen holds the nodes the file already set, so a repeat is named at the
 	// line the second one sits on.
 	seen := make(map[string]bool, 4)
+	// defaultLine is where default-key sat, so the cross-check names the line
+	// the operator wrote and not the line the file ends on.
+	defaultLine := 0
 	for i := 0; i < len(toks); {
 		t := toks[i]
 		if t.Kind == kdl.EOF {
@@ -402,7 +446,7 @@ func parseSettings(src string) (fileSettings, error) {
 			return fs, refusal(t.Line, "budget is gone: sin warns on the model's window and folds only when you ask")
 		}
 		switch t.Value {
-		case "model", "turn-limit", "rounds", "route-context", "runtime", "mcp-config", "skills-hide":
+		case "model", "turn-limit", "rounds", "route-context", "runtime", "mcp-config", "skills-hide", "keys", "default-key":
 		default:
 			return fs, refusal(t.Line, "unknown node %q", t.Value)
 		}
@@ -410,6 +454,22 @@ func parseSettings(src string) (fileSettings, error) {
 			return fs, refusal(t.Line, "%s is set twice", t.Value)
 		}
 		seen[t.Value] = true
+
+		// keys is the one node with a block. A node with no block is a
+		// mistake, not a block of no keys: a block is the only place a named
+		// key can live, so refusing it here names the shape the operator
+		// wanted rather than a stray brace further down.
+		if t.Value == "keys" {
+			if i+1 >= len(toks) || toks[i+1].Kind != kdl.LBrace {
+				return fs, refusal(t.Line, "keys wants a block of key names and values")
+			}
+			next, err := parseKeys(&fs, toks, i+2, t.Line)
+			if err != nil {
+				return fs, err
+			}
+			i = next
+			continue
+		}
 
 		var vals []kdl.Token
 		for i++; i < len(toks); i++ {
@@ -437,11 +497,90 @@ func parseSettings(src string) (fileSettings, error) {
 		if len(vals) != 1 {
 			return fs, refusal(t.Line, "%s takes one value", t.Value)
 		}
+		if t.Value == "default-key" && vals[0].Kind != kdl.String {
+			return fs, refusal(vals[0].Line, "%s wants a string, got %q", t.Value, vals[0].Value)
+		}
 		if err := setSetting(&fs, t.Value, vals[0]); err != nil {
 			return fs, err
 		}
+		if t.Value == "default-key" {
+			defaultLine = t.Line
+		}
+	}
+	// The cross-check runs once the whole file is read, so default-key names
+	// its entry whether it sits above the block or below it.
+	if fs.DefaultKey != "" {
+		if _, ok := keyNamed(fs.Keys, fs.DefaultKey); !ok {
+			return fs, refusal(defaultLine, "default-key %q names no key in the keys block", fs.DefaultKey)
+		}
 	}
 	return fs, nil
+}
+
+// parseKeys reads the children of a keys block. i is the token after the
+// opening brace and openLine is the line that brace sits on, which is where an
+// unclosed block is named: the end of the file is no place to send an operator. Each child is a key name and one string value, on the same
+// line or on the line below it: an operator writes a long key on its own line
+// and sin reads it either way. The return value is the index of the token
+// after the closing brace.
+func parseKeys(fs *fileSettings, toks []kdl.Token, i, openLine int) (int, error) {
+	names := make(map[string]bool, 4)
+	for i < len(toks) {
+		t := toks[i]
+		if t.Kind == kdl.EOF {
+			return i, refusal(openLine, "keys block is not closed")
+		}
+		if t.Kind == kdl.RBrace {
+			return i + 1, nil
+		}
+		if t.Kind != kdl.Ident {
+			return i, refusal(t.Line, "a key wants a name, got %s", tokenName(toks, i))
+		}
+		name, line := t.Value, t.Line
+		if names[name] {
+			return i, refusal(line, "key %s is set twice", name)
+		}
+		names[name] = true
+
+		// One value, on this line or the next: the value's own line is what a
+		// refusal names, because the value is what is wrong.
+		i++
+		if i >= len(toks) || toks[i].Kind == kdl.EOF {
+			return i - 1, refusal(openLine, "keys block is not closed")
+		}
+		if toks[i].Kind != kdl.String {
+			return i - 1, refusal(line, "a key wants one string, got %s", tokenName(toks, i))
+		}
+		v := toks[i]
+		i++
+		// A second value on the same line is a key with two values, not two
+		// keys: the shape says one value each. The end of the file is not a
+		// second value, so an unclosed block is refused as an unclosed block.
+		if i < len(toks) && !toks[i].Bol && toks[i].Kind != kdl.RBrace && toks[i].Kind != kdl.EOF {
+			return i - 1, refusal(line, "a key wants one string, got %s", tokenName(toks, i))
+		}
+		fs.Keys = append(fs.Keys, KeyEntry{Name: name, Value: v.Value})
+	}
+	return i, refusal(openLine, "keys block is not closed")
+}
+
+// tokenName is a token as a refusal prints it: the value, so the operator sees
+// what they wrote. Past the end of the file there is nothing to show.
+func tokenName(toks []kdl.Token, i int) string {
+	if i >= len(toks) || toks[i].Kind == kdl.EOF {
+		return "nothing"
+	}
+	return fmt.Sprintf("%q", toks[i].Value)
+}
+
+// keyNamed finds one entry of the keys block by name.
+func keyNamed(keys []KeyEntry, name string) (KeyEntry, bool) {
+	for _, k := range keys {
+		if k.Name == name {
+			return k, true
+		}
+	}
+	return KeyEntry{}, false
 }
 
 // setSetting assigns one node's value. A model and a runtime are strings; a
@@ -449,6 +588,12 @@ func parseSettings(src string) (fileSettings, error) {
 // integer of at least one.
 func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 	switch name {
+	case "default-key":
+		if v.Kind != kdl.String {
+			return refusal(v.Line, "%s wants a string, got %q", name, v.Value)
+		}
+		fs.DefaultKey = v.Value
+		return nil
 	case "mcp-config":
 		if v.Kind != kdl.String {
 			return refusal(v.Line, "%s wants a string, got %q", name, v.Value)
@@ -564,23 +709,38 @@ func RouteFloorLabel(floor int) string {
 	return ContextSize(floor)
 }
 
-// apiKey resolves the OpenRouter key: env first, then sin's key file in dm's
-// config directory, then pi's auth store so the two harnesses share one
-// credential.
-func apiKey(dir string) (key, from string, err error) {
+// apiKey resolves the OpenRouter key: env first, then the keys block in sin.kdl,
+// then sin's key file in dm's config directory, then pi's auth store so the two
+// harnesses share one credential. from answers where it came from and name is
+// which entry of the block it was, empty for every door but the block.
+//
+// A block in the file never refuses a session that has a key from elsewhere, so
+// the block is only read on its own when nothing above it answered. A broken
+// !command in one named key refuses only that key's resolution, which is why a
+// session can switch to the other entry and run.
+func apiKey(dir string, fs fileSettings) (key, name, from string, err error) {
 	if k := os.Getenv("OPENROUTER_API_KEY"); k != "" {
 		k, err = resolveSecret(k)
-		return k, "OPENROUTER_API_KEY", err
+		return k, "", "OPENROUTER_API_KEY", err
+	}
+
+	if len(fs.Keys) > 0 {
+		entry, ok := defaultKeyEntry(fs)
+		if !ok {
+			return "", "", "", refusal(0, "default-key %q names no key in the keys block", fs.DefaultKey)
+		}
+		k, err := resolveSecret(entry.Value)
+		return k, entry.Name, filepath.Join(dir, configName) + " (keys:" + entry.Name + ")", err
 	}
 
 	path := filepath.Join(dir, keyName)
 	if fileExists(path) {
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		k, err := resolveSecret(strings.TrimSpace(string(b)))
-		return k, path, err
+		return k, "", path, err
 	}
 
 	// Pi's auth store is a convenience, not a dependency: any sin config that
@@ -588,20 +748,33 @@ func apiKey(dir string) (key, from string, err error) {
 	authPath := filepath.Join(homeDir(), ".pi", "agent", "auth.json")
 	b, err := os.ReadFile(authPath)
 	if err != nil {
-		return "", "", errors.New("no OpenRouter key: set OPENROUTER_API_KEY or write " + path)
+		return "", "", "", errors.New("no OpenRouter key: set OPENROUTER_API_KEY or write " + path)
 	}
 	var store map[string]struct {
 		Key string `json:"key"`
 	}
 	if err := json.Unmarshal(b, &store); err != nil {
-		return "", "", fmt.Errorf("parse %s: %w", authPath, err)
+		return "", "", "", fmt.Errorf("parse %s: %w", authPath, err)
 	}
 	entry, ok := store["openrouter"]
 	if !ok || entry.Key == "" {
-		return "", "", errors.New("no openrouter entry in " + authPath)
+		return "", "", "", errors.New("no openrouter entry in " + authPath)
 	}
 	k, err := resolveSecret(entry.Key)
-	return k, authPath + " (openrouter)", err
+	return k, "", authPath + " (openrouter)", err
+}
+
+// defaultKeyEntry is the entry a session runs on: default-key's, else the first
+// one. The block is a list an operator reads top down, so the first entry is
+// what a block with no default means.
+func defaultKeyEntry(fs fileSettings) (KeyEntry, bool) {
+	if fs.DefaultKey != "" {
+		return keyNamed(fs.Keys, fs.DefaultKey)
+	}
+	if len(fs.Keys) == 0 {
+		return KeyEntry{}, false
+	}
+	return fs.Keys[0], true
 }
 
 // resolveSecret honours pi's leading "!" indirection, which runs the rest as a
