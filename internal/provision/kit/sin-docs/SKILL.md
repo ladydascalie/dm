@@ -211,7 +211,7 @@ The annotate mode owns the keys while it is open, at `/annotate`. It swallows ev
 
 `/key` with no name opens a picker over the names the `keys` block holds: the line is the filter, `up` / `down` move, `enter` switches, `esc` closes, and the current row is marked `current`. `/key work` switches straight, and the notice names the key it landed on.
 
-`/annotate` opens a mode over the last assistant answer that has content, with its first word selected. An answer still streaming is not a target. A word is a run of letters, digits or underscore. A click on a word selects it and enters the mode when the mode is closed. The selection is a byte range in the answer's own text, so it survives a rewrap. A second `/annotate` while the mode is open is refused, and an empty comment is refused and stays in the line.
+`/annotate` opens a mode over the last assistant answer that has content, with its first word selected. An answer still streaming is not a target. A word is a run of letters, digits or underscore. A click on a word of the last answer selects it and enters the mode when the mode is closed, and a click on an earlier answer changes nothing. The selection is a byte range in the answer's own text, so it survives a rewrap. A second `/annotate` while the mode is open is refused, and an empty comment is refused and stays in the line, and so is a comment on an empty selection.
 
 `ctrl+s` sends every comment as one plain user line and leaves the mode. An empty list says there is nothing to send and stays in the mode, and a turn in flight refuses with the busy notice. One blank line sits between two entries and each line of a comment is indented two spaces:
 
@@ -219,7 +219,7 @@ The annotate mode owns the keys while it is open, at `/annotate`. It swallows ev
 Annotating your last answer:
 
 1. "the quoted words"
-   the comment
+  the comment
 ```
 
 A quote folds a newline inside it to one space. A quote longer than 200 runes is cut and ends with `…`.

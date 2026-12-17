@@ -133,7 +133,7 @@ The log keeps paths and not bytes, so each request re-reads the files. An edit a
 
 A word is a run of letters, digits or underscore, so punctuation and spaces break one. The selection is a byte range in the answer's own text, so it survives a rewrap at another width. The mode only reads, so it opens while a turn runs.
 
-A click on a word selects that word, and opens the mode on it when the mode is closed.
+A click on a word of the last answer selects that word, and opens the mode on it when the mode is closed. A click on an earlier answer changes nothing.
 
 | key | what it does |
 | --- | --- |
@@ -148,7 +148,7 @@ A click on a word selects that word, and opens the mode on it when the mode is c
 
 The mode swallows every other key, so a stray rune never lands in the line.
 
-`enter` opens a comment on the selection, and the line edits as it always does. `enter` again keeps it. An empty comment is refused and stays in the line. `esc` drops the half-written comment and keeps the selection. A second `esc` leaves the mode and drops the comments with it. `ctrl+d` drops the comment whose range covers the selection, and drops the last one when none covers it. An empty list says nothing. A session switch leaves the mode too, because the answer it names belongs to the log you left.
+`enter` opens a comment on the selection, and the line edits as it always does. `enter` again keeps it. An empty comment is refused and stays in the line, and so is a comment on an empty selection. `esc` drops the half-written comment and keeps the selection. A second `esc` leaves the mode and drops the comments with it. `ctrl+d` drops the comment whose range covers the selection, and drops the last one when none covers it. An empty list says nothing. A session switch leaves the mode too, because the answer it names belongs to the log you left.
 
 The strip above the line shows the annotation count and the keys while you select. While you write, it quotes the selection and names the keys that keep or drop it. The selection paints with the rail's focus ground, and the answer text keeps its own colour.
 
@@ -158,7 +158,7 @@ The strip above the line shows the annotation count and the keys while you selec
 Annotating your last answer:
 
 1. "the quoted words"
-   the comment
+  the comment
 ```
 
 One blank line sits between two entries. A quote is the selected bytes, with a newline in it written as one space. A quote longer than 200 runes is cut and ends with `…`. The comment sits on the line below, indented two spaces, and every line of it carries the same indent.
