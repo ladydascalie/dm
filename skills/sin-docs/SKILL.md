@@ -117,7 +117,7 @@ keys {
 default-key "work"
 ```
 
-The lines inside the block are key names, not nodes. `default-key` names the entry a session starts on, and with no `default-key` the first entry is the one. A `default-key` that names no entry is refused at its own line. A `keys` node with no block, a child whose value is not one string, and a child name set twice are each refused at their line. A block in the file never refuses a session whose key came from the environment, `sin-key` or pi, and a broken `!command` in one entry refuses only that entry.
+The lines inside the block are key names, not nodes. `default-key` names the entry a session starts on, and with no `default-key` the first entry is the one. A `default-key` that names no entry is refused at its own line. A `keys` node with no block, a child whose value is not one string, and a child name set twice are each refused at their line, and those refusals land whichever door holds a key, because the file parses before any key is asked. A block that parses is not read at all when the environment answers, and a broken `!command` in one entry refuses only that entry, so a session on another entry runs and can switch to the broken one later.
 
 `sin-key` stays the single unnamed file; the named keys live in `sin.kdl`. `/key` lists the names the block holds and switches the session to one, and `/key work` switches straight. The switch lasts the session and writes no file. An unknown name is one notice: `no key named "home"; keys: work, personal`. With no keys block, both doors refuse with `no keys block in sin.kdl`.
 

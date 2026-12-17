@@ -209,7 +209,7 @@ default-key "work"
 
 `default-key` names the entry a session starts on. With no `default-key` the first entry in file order is the one, so a block is a list you read top down. A `default-key` that names no entry of the block is refused at its own line, whichever side of the block it sits on.
 
-The order is unchanged: `OPENROUTER_API_KEY` first, then the `keys` block, then `sin-key`, then pi's `~/.pi/agent/auth.json`. The environment still wins at startup. A block in the file never refuses a session that has a key from elsewhere, and a broken `!command` in one named key refuses only the entry that names it. `sin-key` stays the single unnamed file, and the named keys live in `sin.kdl`.
+The order is unchanged: `OPENROUTER_API_KEY` first, then the `keys` block, then `sin-key`, then pi's `~/.pi/agent/auth.json`. The environment still wins at startup. A block that parses is not read at all when the environment answers, and a broken `!command` in one entry refuses only that entry, so a session on another entry runs and can switch to the broken one later. A block that does not parse refuses the file whichever door holds a key. `sin-key` stays the single unnamed file, and the named keys live in `sin.kdl`.
 
 `/key` opens a picker over the names the block holds and switches the session to the row you pick. `/key work` switches straight. The switch lasts the session: nothing writes `sin.kdl`, so the file stays yours. An unknown name is one notice naming the keys the block does hold: `no key named "home"; keys: work, personal`.
 
