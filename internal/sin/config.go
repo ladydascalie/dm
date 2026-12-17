@@ -196,8 +196,12 @@ type fileSettings struct {
 	// Keys is the keys block, in file order. A block with no children is no
 	// block: nothing names a key, so nothing is reachable.
 	Keys []KeyEntry
-	// DefaultKey names the entry a session runs on. Empty is the first entry.
-	DefaultKey string
+	// DefaultKey names the entry a session runs on, and DefaultKeySet records
+	// that the node was written at all. An empty name is a value like any
+	// other, so the node's presence is its own fact: a file with no default-key
+	// node runs on the first entry, and default-key "" names nothing.
+	DefaultKey    string
+	DefaultKeySet bool
 }
 
 // LoadConfig resolves the config: the file, then the environment, then the
@@ -508,8 +512,9 @@ func parseSettings(src string) (fileSettings, error) {
 		}
 	}
 	// The cross-check runs once the whole file is read, so default-key names
-	// its entry whether it sits above the block or below it.
-	if fs.DefaultKey != "" {
+	// its entry whether it sits above the block or below it. A node that is
+	// present names an entry, and an empty name names none of them.
+	if fs.DefaultKeySet {
 		if _, ok := keyNamed(fs.Keys, fs.DefaultKey); !ok {
 			return fs, refusal(defaultLine, "default-key %q names no key in the keys block", fs.DefaultKey)
 		}
@@ -519,10 +524,11 @@ func parseSettings(src string) (fileSettings, error) {
 
 // parseKeys reads the children of a keys block. i is the token after the
 // opening brace and openLine is the line that brace sits on, which is where an
-// unclosed block is named: the end of the file is no place to send an operator. Each child is a key name and one string value, on the same
-// line or on the line below it: an operator writes a long key on its own line
-// and sin reads it either way. The return value is the index of the token
-// after the closing brace.
+// unclosed block is named: the end of the file is no place to send an operator.
+// Each child is a key name and one string value, on the same line or on the
+// line below it: an operator writes a long key on its own line and sin reads it
+// either way. The return value is the index of the token after the closing
+// brace.
 func parseKeys(fs *fileSettings, toks []kdl.Token, i, openLine int) (int, error) {
 	names := make(map[string]bool, 4)
 	for i < len(toks) {
@@ -542,8 +548,9 @@ func parseKeys(fs *fileSettings, toks []kdl.Token, i, openLine int) (int, error)
 		}
 		names[name] = true
 
-		// One value, on this line or the next: the value's own line is what a
-		// refusal names, because the value is what is wrong.
+		// One value, on this line or the next. A refusal names the child's own
+		// line, which is the line the operator named the key on, so the place
+		// to go and fix is the entry and not a stray token below it.
 		i++
 		if i >= len(toks) || toks[i].Kind == kdl.EOF {
 			return i - 1, refusal(openLine, "keys block is not closed")
@@ -593,6 +600,7 @@ func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 			return refusal(v.Line, "%s wants a string, got %q", name, v.Value)
 		}
 		fs.DefaultKey = v.Value
+		fs.DefaultKeySet = true
 		return nil
 	case "mcp-config":
 		if v.Kind != kdl.String {
@@ -714,10 +722,10 @@ func RouteFloorLabel(floor int) string {
 // harnesses share one credential. from answers where it came from and name is
 // which entry of the block it was, empty for every door but the block.
 //
-// A block in the file never refuses a session that has a key from elsewhere, so
-// the block is only read on its own when nothing above it answered. A broken
-// !command in one named key refuses only that key's resolution, which is why a
-// session can switch to the other entry and run.
+// The block is read only when nothing above it answered, so a session on the
+// environment's key never reaches it. A !command in one named key that fails
+// refuses only that entry's resolution, which is why a session can switch to
+// another entry and run.
 func apiKey(dir string, fs fileSettings) (key, name, from string, err error) {
 	if k := os.Getenv("OPENROUTER_API_KEY"); k != "" {
 		k, err = resolveSecret(k)
@@ -764,11 +772,11 @@ func apiKey(dir string, fs fileSettings) (key, name, from string, err error) {
 	return k, "", authPath + " (openrouter)", err
 }
 
-// defaultKeyEntry is the entry a session runs on: default-key's, else the first
-// one. The block is a list an operator reads top down, so the first entry is
-// what a block with no default means.
+// defaultKeyEntry is the entry a session runs on: default-key's, when the node
+// is written, else the first one. The block is a list an operator reads top
+// down, so the first entry is what a block with no default means.
 func defaultKeyEntry(fs fileSettings) (KeyEntry, bool) {
-	if fs.DefaultKey != "" {
+	if fs.DefaultKeySet {
 		return keyNamed(fs.Keys, fs.DefaultKey)
 	}
 	if len(fs.Keys) == 0 {

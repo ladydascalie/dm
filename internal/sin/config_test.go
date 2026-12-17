@@ -105,12 +105,17 @@ func TestParseSettingsRefuses(t *testing.T) {
 		{"keys twice", "keys {\n  work \"sk-a\"\n}\nkeys {\n  other \"sk-b\"\n}\n", "line 4: keys is set twice"},
 		{"key with no value", "keys {\n  work\n}\n", "line 2: a key wants one string, got \"}\""},
 		{"key with a bare value", "keys {\n  work 7\n}\n", "line 2: a key wants one string, got \"7\""},
+		// The wrong value is on line 3 and the refusal names the child's own
+		// line, because the child is what the operator named.
+		{"key with a bare value on the next line", "keys {\n  work\n  7\n}\n", "line 2: a key wants one string, got \"7\""},
 		{"key with two values", "keys {\n  work \"sk-a\" \"sk-b\"\n}\n", "line 2: a key wants one string, got \"sk-b\""},
 		{"key set twice", "keys {\n  work \"sk-a\"\n  work \"sk-b\"\n}\n", "line 3: key work is set twice"},
 		{"unclosed keys block", "keys {\n  work \"sk-a\"\n", "line 1: keys block is not closed"},
 		{"a key with no name", "keys {\n  \"sk-a\"\n}\n", "line 2: a key wants a name, got \"sk-a\""},
 		{"default-key names nothing", "default-key \"work\"\n", "line 1: default-key \"work\" names no key in the keys block"},
 		{"default-key names a stranger", "keys {\n  work \"sk-a\"\n}\ndefault-key \"home\"\n", "line 4: default-key \"home\" names no key in the keys block"},
+		{"empty default-key", "default-key \"\"\n", "line 1: default-key \"\" names no key in the keys block"},
+		{"empty default-key beside a healthy block", "keys {\n  work \"sk-a\"\n}\ndefault-key \"\"\n", "line 4: default-key \"\" names no key in the keys block"},
 		{"default-key set twice", "keys {\n  work \"sk-a\"\n}\ndefault-key \"work\"\ndefault-key \"work\"\n", "line 5: default-key is set twice"},
 		{"default-key not a string", "keys {\n  work \"sk-a\"\n}\ndefault-key work\n", "line 4: default-key wants a string, got \"work\""},
 		{"unterminated string", "model \"open\n", "line 1: unterminated string"},
@@ -707,6 +712,29 @@ func TestLoadConfigKeysBlock(t *testing.T) {
 		}
 		if strings.Join(cfg.KeyNames, ",") != "work,personal,spare" {
 			t.Fatalf("KeyNames = %v", cfg.KeyNames)
+		}
+	})
+
+	t.Run("an empty default-key refuses the load at its own line", func(t *testing.T) {
+		// The node is written, so it names an entry and names none. The
+		// environment key does not save it: the refusal is the file's shape.
+		keysHome(t, "keys {\n  work \"sk-or-work\"\n}\ndefault-key \"\"\n", true)
+		cfg, err := LoadConfig()
+		if err == nil {
+			t.Fatalf("an empty default-key was accepted: %+v", cfg)
+		}
+		var ce *ConfigError
+		if !errors.As(err, &ce) {
+			t.Fatalf("err = %v (%T), want a *ConfigError", err, err)
+		}
+		if ce.Line != 4 {
+			t.Fatalf("Line = %d, want 4: the default-key node's own line", ce.Line)
+		}
+		if want := `default-key "" names no key in the keys block`; !strings.Contains(ce.Error(), want) {
+			t.Fatalf("err = %v, want %q", ce, want)
+		}
+		if !reflect.DeepEqual(cfg, Config{}) {
+			t.Fatalf("cfg = %+v, want the zero value", cfg)
 		}
 	})
 
