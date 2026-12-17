@@ -255,7 +255,7 @@ var Files = []File{
 	},
 	{
 		Path:  "$XDG_CONFIG_HOME/dm/sin.kdl",
-		Desc:  "sin's settings: model, turn-limit, rounds, route-context, runtime, mcp-config and skills-hide. sin reads it and never writes it.",
+		Desc:  "sin's settings: model, turn-limit, rounds, route-context, runtime, mcp-config, skills-hide, keys and default-key. sin reads it and never writes it.",
 		Write: false,
 	},
 	{
