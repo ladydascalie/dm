@@ -74,7 +74,7 @@ func mentionToken(prompt []rune, caret int) (mention, bool) {
 // line or moves the caret, so the list comes back on the operator's next edit
 // and on nothing else.
 func (m *model) mentionOpen() bool {
-	if m.panel != nil || m.resumeOpen || m.modelOpen {
+	if m.panel != nil || m.resumeOpen || m.modelOpen || m.keyOpen {
 		return false
 	}
 	if m.mentionShut == string(m.prompt) && m.mentionShutAt == m.caret {

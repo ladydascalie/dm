@@ -124,6 +124,15 @@ type keyer interface {
 	Key() string
 }
 
+// keyring is a loop with a set of named keys. /key lists the names and switches
+// the session to one of them. A loop with no block names nothing, which is the
+// refusal the command reports.
+type keyring interface {
+	KeyName() string
+	KeyNames() []string
+	SetKey(name string) error
+}
+
 // reportToolNotes writes the tool surface's complaints once, where a startup
 // line belongs. A note nobody prints is a failure nobody sees.
 func reportToolNotes(w io.Writer, c chat) {
@@ -228,6 +237,15 @@ type model struct {
 	// when it closes. The line here is a search, so a message that was being
 	// composed keeps its meaning and comes back.
 	modelHeld string
+
+	// keyOpen is the key picker while it is open with keySel the row it has
+	// selected. The names are the loop's and are read from it on every open and
+	// every paint, so there is no copy here to keep in step.
+	keyOpen bool
+	keySel  int
+	// keyHeld is the line the field carried when the key list opened, put back
+	// when it closes, for the reason modelHeld holds one.
+	keyHeld string
 
 	// pick is the command picker's selected row, an index into the rows the
 	// filter keeps. pickQuery is the query it was chosen for, so a changed
@@ -625,6 +643,43 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		// line is the filter, ctrl+x drops the attachments, and every other key
 		// does nothing at all. alt+enter used to fall through this block and
 		// queue a line, which started a turn under an open list.
+		if k.Name == "ctrl+x" {
+			m.clearImages()
+			return nil
+		}
+		if !editsLine(k) {
+			return nil
+		}
+	}
+
+	// The key picker owns the keys a list needs, after the model list and the
+	// session picker: one list at a time, and the same four keys the other lists
+	// answer.
+	if m.keyOpen {
+		rows := m.keyMatches()
+		sel := selIn(rows, m.keySel)
+		switch k.Name {
+		case "up":
+			if sel > 0 {
+				m.keySel = sel - 1
+			}
+			return nil
+		case "down":
+			if sel < len(rows)-1 {
+				m.keySel = sel + 1
+			}
+			return nil
+		case "enter":
+			m.pickKey()
+			return nil
+		case "esc":
+			m.closeKey()
+			return nil
+		}
+		// The same rule as the model list: the list keys are the list's, the line
+		// is the filter, ctrl+x drops the attachments, and every other key does
+		// nothing at all, so a key that would start a turn cannot reach past an
+		// open list.
 		if k.Name == "ctrl+x" {
 			m.clearImages()
 			return nil
@@ -1466,6 +1521,7 @@ var commandTable = []commandEntry{
 	{Name: "/route", Hint: "show the hosts this model could route to", Reads: true},
 	{Name: "/reroute", Hint: "read the host list again and pin what it ranks"},
 	{Name: "/route-floor", Hint: "set the context floor: 500k, 1m, 250000 or off", Arg: true},
+	{Name: "/key", Hint: "switch the session's key", Arg: true},
 }
 
 // commandAliases are the names that dispatch a table entry without listing it.
@@ -1551,6 +1607,8 @@ func (m *model) command(text string) []tui.Cmd {
 		return m.fold()
 	case "/model":
 		return m.openModel()
+	case "/key":
+		return m.openKey(arg)
 	case "/route":
 		return m.showRoute()
 	case "/reroute":
@@ -1738,7 +1796,7 @@ func (m *model) pickerOpen() bool {
 // it to decide whether the slash wears the picker's accent, so the two cannot
 // drift.
 func (m *model) commandPickerOpen() bool {
-	return !m.resumeOpen && !m.modelOpen && m.pickerOpen()
+	return !m.resumeOpen && !m.modelOpen && !m.keyOpen && m.pickerOpen()
 }
 
 // blockOpen reports whether something other than the conversation owns the
@@ -1746,7 +1804,7 @@ func (m *model) commandPickerOpen() bool {
 // picker. The transcript's window is held only while none of them is open,
 // because each measures its own scroll against the block it paints.
 func (m *model) blockOpen() bool {
-	return m.panel != nil || m.resumeOpen || m.modelOpen || m.mentionOpen() || m.pickerOpen()
+	return m.panel != nil || m.resumeOpen || m.modelOpen || m.keyOpen || m.mentionOpen() || m.pickerOpen()
 }
 
 // pickerQuery is the line after the slash, which is what the filter ranks.
