@@ -258,6 +258,17 @@ func (c *Config) WebAuto() bool {
 	return c != nil && c.webAuto
 }
 
+// PlanHarness returns the harness dm plan up spawns a plan's lanes under when
+// the plan names none. An absent node, or a nil config, reports "", which
+// leaves the harness to detection. The parser accepts only the two harness
+// names, so the value needs no check here.
+func (c *Config) PlanHarness() string {
+	if c == nil {
+		return ""
+	}
+	return c.planHarness
+}
+
 // Commands returns every command the config defines, sorted by name.
 func (c *Config) Commands() []Command {
 	if c == nil {

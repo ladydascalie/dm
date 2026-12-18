@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"dm/internal/keymap"
 	"dm/internal/plan"
 )
 
@@ -69,7 +70,7 @@ func TestNoHarnessInTheTreePicksPi(t *testing.T) {
 	if detected != "" {
 		t.Fatalf("detected %q in a tree with no harness", detected)
 	}
-	if got := runHarness(plan.Plan{}, detected); got != plan.HarnessPi {
+	if got := runHarness(plan.Plan{}, "", detected); got != plan.HarnessPi {
 		t.Fatalf("no harness runs %q, want pi", got)
 	}
 }
@@ -105,7 +106,7 @@ func TestThePiMarkerBeatsASinWalk(t *testing.T) {
 	if detected != plan.HarnessPi {
 		t.Fatalf("detected %q, want the marker %q", detected, plan.HarnessPi)
 	}
-	if got := runHarness(plan.Plan{Harness: plan.HarnessSin}, detected); got != plan.HarnessSin {
+	if got := runHarness(plan.Plan{Harness: plan.HarnessSin}, "", detected); got != plan.HarnessSin {
 		t.Fatalf("the plan field lost to the marker: %q", got)
 	}
 }
@@ -142,7 +143,7 @@ func TestExplicitHarnessBeatsDetection(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := runHarness(plan.Plan{Harness: c.field}, c.detected)
+			got := runHarness(plan.Plan{Harness: c.field}, "", c.detected)
 			if got != c.want {
 				t.Fatalf("run harness = %q, want %q", got, c.want)
 			}
@@ -194,5 +195,95 @@ func TestHarnessOfIgnoresOtherPrograms(t *testing.T) {
 		if got := harnessOf(argv); got != "" {
 			t.Fatalf("harnessOf(%v) = %q, want nothing", argv, got)
 		}
+	}
+}
+
+// planConfig builds the config a test hands the seam, so the harness rule runs
+// against a real parsed node instead of a written file.
+func planConfig(t *testing.T, src string) *keymap.Config {
+	t.Helper()
+	cfg, err := keymap.ParseConfig(src)
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	return cfg
+}
+
+// withDefaultConfig points the config seam at cfg for one test and restores the
+// real loader when the test ends.
+func withDefaultConfig(t *testing.T, cfg *keymap.Config) {
+	t.Helper()
+	prev := loadDefaultConfig
+	loadDefaultConfig = func() *keymap.Config { return cfg }
+	t.Cleanup(func() { loadDefaultConfig = prev })
+}
+
+// TestPlanHarnessNodeBeatsDetection proves the plan-harness node the config
+// carries chooses the harness when the plan names none, and that detection is
+// not consulted at all: a detection that would have said something else says
+// nothing, and no note is printed.
+func TestPlanHarnessNodeBeatsDetection(t *testing.T) {
+	cases := []struct {
+		name     string
+		field    string
+		config   string
+		detected string
+		want     string
+	}{
+		{"config sin, silent plan, no harness in the tree", "", "sin", "", plan.HarnessSin},
+		{"config sin beats detected pi", "", "sin", plan.HarnessPi, plan.HarnessSin},
+		{"plan field pi beats config sin", plan.HarnessPi, "sin", "", plan.HarnessPi},
+		{"config pi with detected sin", "", "pi", plan.HarnessSin, plan.HarnessPi},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			withDefaultConfig(t, planConfig(t, `plan-harness "`+c.config+`"`))
+			p := plan.Plan{Encounter: "enc", Harness: c.field}
+			detect := func() string {
+				t.Errorf("detection ran with the config node %q set", c.config)
+				return c.detected
+			}
+			name, note := planHarnessForRun(p, planHarnessDefault(), detect)
+			if name != c.want {
+				t.Fatalf("harness = %q, want %q", name, c.want)
+			}
+			if note != "" {
+				t.Fatalf("note = %q, want none when the config node chose", note)
+			}
+		})
+	}
+}
+
+// TestNoPlanHarnessNodeKeepsDetection proves an absent node leaves the existing
+// rule: detection picks the harness, a sin result prints its note, and an empty
+// tree falls to pi.
+func TestNoPlanHarnessNodeKeepsDetection(t *testing.T) {
+	withDefaultConfig(t, planConfig(t, `prefix "ctrl+b"`))
+	if got := planHarnessDefault(); got != "" {
+		t.Fatalf("planHarnessDefault() = %q, want no node", got)
+	}
+	p := plan.Plan{Encounter: "enc"}
+	name, note := planHarnessForRun(p, planHarnessDefault(), func() string { return plan.HarnessSin })
+	if name != plan.HarnessSin {
+		t.Fatalf("harness = %q, want the detected %q", name, plan.HarnessSin)
+	}
+	if note != "enc: harness sin, detected from this process\n" {
+		t.Fatalf("note = %q, want the detection line", note)
+	}
+	name, note = planHarnessForRun(p, planHarnessDefault(), func() string { return "" })
+	if name != plan.HarnessPi {
+		t.Fatalf("harness = %q, want pi", name)
+	}
+	if note != "" {
+		t.Fatalf("note = %q, want none for the pi default", note)
+	}
+}
+
+// A config that cannot be read is the empty node, never a spawn failure. The
+// seam hands a nil config, which is what a failed load leaves behind.
+func TestAnUnreadableConfigIsTheEmptyNode(t *testing.T) {
+	withDefaultConfig(t, nil)
+	if got := planHarnessDefault(); got != "" {
+		t.Fatalf("planHarnessDefault() = %q, want no node", got)
 	}
 }

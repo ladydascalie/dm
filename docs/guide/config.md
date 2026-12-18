@@ -47,6 +47,7 @@ Every node is optional, and each one overrides its built-in value.
 | `web-addr` | a quoted host:port | `"127.0.0.1:8099"` | the address `dm web` listens on |
 | `web-token` | letters, digits, underscore or hyphen | none | the token `dm web` serves |
 | `web-auto` | `true` or `false` | `false` | start the web listener with the session |
+| `plan-harness` | `"pi"` or `"sin"` | none | the harness a plan lane runs under when the plan names none |
 | `theme` | a name matching `[A-Za-z0-9_-]+` | none | the theme file dm paints with |
 | `keymap` | a mode name and a block | the built-in table | patch one keymap mode |
 | `command` | a name and a `run` block | none | a named shell text a key can run |
