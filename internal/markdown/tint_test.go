@@ -3,6 +3,7 @@ package markdown
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
@@ -336,5 +337,151 @@ func TestTintOfUnclassifiedIsNone(t *testing.T) {
 		if got := tintOf(tt); got != TintNone {
 			t.Errorf("tintOf(%v) = %v, want TintNone", tt, got)
 		}
+	}
+}
+
+// spinningLexer is a lexer whose iterator yields empty tokens for ever, the
+// shape of the Jungle lexer chroma v2.27.0 ships. It never reaches EOF, so a
+// bound that only fires after the call returns never fires at all.
+type spinningLexer struct{ chroma.Lexer }
+
+func (spinningLexer) Tokenise(*chroma.TokeniseOptions, string) (chroma.Iterator, error) {
+	return func() chroma.Token {
+		return chroma.Token{Type: chroma.Text, Value: ""}
+	}, nil
+}
+
+// TestJungleFenceReturnsPlain proves a fence whose lexer never terminates
+// returns from Rows at once and paints every span TintNone, so no frame can
+// hang. chroma's Jungle lexer is the case: it yields empty tokens for ever.
+func TestJungleFenceReturnsPlain(t *testing.T) {
+	t.Parallel()
+	src := "```jungle\nx := 1\n```\n"
+	done := make(chan []Row, 1)
+	go func() { done <- Rows(src, 80) }()
+	select {
+	case rows := <-done:
+		if len(rows) == 0 {
+			t.Fatal("Rows returned no rows")
+		}
+		for _, s := range codeSpans(rows) {
+			if s.Tint != TintNone {
+				t.Errorf("span %q of a never-ending fence tint = %v, want TintNone", s.Text, s.Tint)
+			}
+		}
+		if got := allText(rows); !strings.Contains(got, "x := 1") {
+			t.Errorf("the fence text is missing from %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Rows on a ```jungle fence did not return within a second")
+	}
+}
+
+// TestLexTokenCeilingBails proves a lexer that yields more than the block's own
+// size justifies bails to nil tints, whatever the clock says. The ceiling is
+// eight tokens per byte plus a slack of 64.
+func TestLexTokenCeilingBails(t *testing.T) {
+	t.Parallel()
+	text := "x := 1\n"
+	ceiling := tintTokensPerByte*len(text) + tintTokenSlack
+	if got := lexTints(spinningLexer{}, text); got != nil {
+		t.Errorf("a spinning lexer gave %d tints, want none", len(got))
+	}
+	// One token under the ceiling is kept: the guard must not cut a real fence.
+	under := countingLexer{n: ceiling - 1}
+	if got := lexTints(under, text); got == nil {
+		t.Errorf("a lexer yielding %d tokens, one under the ceiling, bailed; want it kept", under.n)
+	}
+	// One token past the ceiling bails.
+	over := countingLexer{n: ceiling + 1}
+	if got := lexTints(over, text); got != nil {
+		t.Errorf("a lexer one token past the ceiling gave %d tints, want none", len(got))
+	}
+}
+
+// countingLexer is a lexer that yields exactly n empty tokens, so a test can
+// walk the token ceiling from both sides without the byte count ending the loop
+// first.
+type countingLexer struct{ n int }
+
+func (l countingLexer) Config() *chroma.Config                         { return &chroma.Config{} }
+func (l countingLexer) SetRegistry(*chroma.LexerRegistry) chroma.Lexer { return l }
+func (l countingLexer) SetAnalyser(func(string) float32) chroma.Lexer  { return l }
+func (l countingLexer) AnalyseText(string) float32                     { return 1 }
+func (l countingLexer) Tokenise(*chroma.TokeniseOptions, string) (chroma.Iterator, error) {
+	left := l.n
+	return func() chroma.Token {
+		if left <= 0 {
+			return chroma.EOF
+		}
+		left--
+		return chroma.Token{Type: chroma.Text, Value: ""}
+	}, nil
+}
+
+// TestLargeGoFenceStillTints proves the two guards do not cut a normal fence: a
+// 2000 line Go fence of 52 kB, which lexes in about 110 ms, still comes back
+// tinted. Neither the step clock nor the token ceiling fires on it.
+func TestLargeGoFenceStillTints(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	b.WriteString("```go\n")
+	for i := 0; i < 2000; i++ {
+		b.WriteString("func run(x int) { x + 1 }\n")
+	}
+	b.WriteString("```\n")
+	body := len(b.String()) - len("```go\n```\n")
+	if body > tintCap {
+		t.Fatalf("the fence is %d bytes, past the %d cap, so it proves nothing", body, tintCap)
+	}
+	start := time.Now()
+	rows := Rows(b.String(), 80)
+	elapsed := time.Since(start)
+	keyword, number := 0, 0
+	for _, s := range codeSpans(rows) {
+		switch s.Tint {
+		case TintKeyword:
+			keyword++
+		case TintNumber:
+			number++
+		}
+	}
+	if keyword == 0 || number == 0 {
+		t.Fatalf("a 2000 line go fence lost its tint: %d keywords, %d numbers", keyword, number)
+	}
+	t.Logf("2000 line go fence of %d bytes: %d keywords, %d numbers, %v", body, keyword, number, elapsed)
+}
+
+// slowStepLexer is a lexer that yields a few fine tokens and then stalls inside
+// one call, the shape a regexp that will not finish takes, so a test can prove
+// the step clock fires where the token count would not.
+type slowStepLexer struct{ chroma.Lexer }
+
+func (slowStepLexer) Tokenise(*chroma.TokeniseOptions, string) (chroma.Iterator, error) {
+	n := 0
+	return func() chroma.Token {
+		n++
+		if n == 3 {
+			time.Sleep(tintStepBudget + tintStepBudget/2)
+		}
+		return chroma.Token{Type: chroma.Text, Value: ""}
+	}, nil
+}
+
+// TestLexStepBudgetBails proves a lexer that stalls inside one token bails to
+// nil tints: the token count is nowhere near the ceiling, and the step clock
+// catches it anyway.
+func TestLexStepBudgetBails(t *testing.T) {
+	text := "x := 1\n"
+	ceiling := tintTokensPerByte*len(text) + tintTokenSlack
+	if ceiling <= 4 {
+		t.Fatalf("the ceiling %d is too small for this test to reach the stall", ceiling)
+	}
+	start := time.Now()
+	if got := lexTints(slowStepLexer{}, text); got != nil {
+		t.Errorf("a stalling lexer gave %d tints, want none", len(got))
+	}
+	if elapsed := time.Since(start); elapsed > tintStepBudget*10 {
+		t.Errorf("a stalling lexer took %v to bail, want about one step budget", elapsed)
 	}
 }

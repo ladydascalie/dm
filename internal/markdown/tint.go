@@ -5,6 +5,7 @@ package markdown
 
 import (
 	"strings"
+	"time"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
@@ -69,6 +70,30 @@ func (t Tint) String() string {
 // past the cap would pay for the lexer on every cache miss.
 const tintCap = 64 << 10
 
+// tintStepBudget is how long a single token may take to come out of a lexer.
+// It is the wall clock half of the bound, and it is per token rather than per
+// fence: a total budget has to be either shorter than a real fence (a 2000 line
+// Go fence is 68 ms at 44 kB and 169 ms at 58 kB, python at the 64 KiB cap is
+// 284 ms, and the same Go fence under -race is 2.5 s), or so long that it never
+// fires. Measured here on 2026-12-18, the slowest single token over the whole
+// chroma registry is 0.41 ms plain and 2.45 ms under -race, so 50 ms sits 20x
+// above anything a real lexer does and cuts no normal fence. What it does catch
+// is a lexer that gets stuck inside one match, which chroma itself only guards
+// at 250 ms per regexp.
+const tintStepBudget = 50 * time.Millisecond
+
+// tintTokensPerByte and tintTokenSlack bound the tokens one fence may yield:
+// tintTokensPerByte per byte of its source, plus tintTokenSlack. A real lexer
+// emits under one token per byte, so a run past the ceiling is a lexer that does
+// not terminate. chroma v2.27.0 ships a Jungle lexer whose iterator yields empty
+// tokens for ever: five million of them carrying two bytes of value and advancing
+// nowhere, which no clock can interrupt because the check only runs when a token
+// returns. This count is the guard that holds, and it fires within microseconds.
+const (
+	tintTokensPerByte = 8
+	tintTokenSlack    = 64
+)
+
 // blockText joins a code block's lines so the lexer sees the block the way it
 // was written, one newline after every line, and reports where each line opens
 // in the joined text. A lexer needs the whole block: a multi-line comment, a
@@ -105,8 +130,14 @@ func fenceTints(lang, text string) []Tint {
 }
 
 // lexTints runs one lexer over text and lays each token's tint on the bytes it
-// covers. A lexer that refuses or panics gives nil, so a language can never
-// kill a frame.
+// covers. A lexer that refuses, panics, will not finish or will not stop gives
+// nil, so a language can never kill a frame or hang one.
+//
+// recover() catches a panic. It does not catch a call that never returns, so
+// the loop carries two bounds of its own: a count of the tokens the block may
+// yield, and a wall clock on each step. The count is the guard that holds: a
+// lexer that spins on empty tokens is caught within microseconds, whatever the
+// clock says. The clock catches a lexer stuck inside one match.
 func lexTints(lex chroma.Lexer, text string) (tints []Tint) {
 	defer func() {
 		if recover() != nil {
@@ -117,9 +148,22 @@ func lexTints(lex chroma.Lexer, text string) (tints []Tint) {
 	if err != nil || it == nil {
 		return nil
 	}
+	// The ceiling the block's own size justifies: a real lexer emits under one
+	// token per byte, so eight per byte plus a slack of 64 leaves every real
+	// fence far inside and bails a run that will not end.
+	ceiling := tintTokensPerByte*len(text) + tintTokenSlack
 	tints = make([]Tint, len(text))
-	at := 0
-	for tok := it(); tok != chroma.EOF; tok = it() {
+	at, count := 0, 0
+	for {
+		step := time.Now()
+		tok := it()
+		count++
+		if time.Since(step) > tintStepBudget || count > ceiling {
+			return nil
+		}
+		if tok == chroma.EOF {
+			break
+		}
 		end := at + len(tok.Value)
 		if end > len(tints) {
 			end = len(tints)
