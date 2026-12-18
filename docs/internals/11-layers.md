@@ -11,7 +11,7 @@ The model is the layer data in `internal/arch/arch.go#Layers`. Top to bottom:
 that reads the model and the package graph, and no package imports it.
 
 A layer may import itself and the layers below it, never upward. The tree holds
-73 packages, 68 of them under `internal/`, and 246 import edges between them.
+73 packages, 68 of them under `internal/`, and 247 import edges between them.
 
 ```mermaid
 flowchart TD

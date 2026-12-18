@@ -529,13 +529,19 @@ a row with no argv builder, before `StartAgent` names or types into a pane
 harness name, the minion's role and tools, and its session directory into
 `fleet.Launch` (`internal/dispatch/spawn.go#spawnRun.one`).
 
-`runHarness` picks the harness a run uses, in three steps
-(`internal/dispatch/detect.go#runHarness`). An explicit `harness` node wins. If
-the plan names none, `detectHarness` reads the `DM_HARNESS` marker a harness
-exports on its commands, then walks the process tree for the nearest harness
-ancestor (`internal/dispatch/detect.go#detectHarness`). If neither names one, the
-run uses pi. A marker value that is not `pi` or `sin` falls through to the walk
-(`internal/dispatch/detect.go#markerHarness`).
+`runHarness` picks the harness a run uses, in four steps
+(`internal/dispatch/detect.go#runHarness`). An explicit `harness` node wins.
+Then the `plan-harness` node in `config.kdl`, the global default a plan lane
+runs under when its plan names none
+(`internal/keymap/config_nodes.go#parsePlanHarness`). If that node is absent,
+`detectHarness` reads the `DM_HARNESS` marker a harness exports on its commands,
+then walks the process tree for the nearest harness ancestor
+(`internal/dispatch/detect.go#detectHarness`). If neither names one, the run
+uses pi. A marker value that is not `pi` or `sin` falls through to the walk
+(`internal/dispatch/detect.go#markerHarness`). Detection runs only when the plan
+and the config both name nothing, and the "detected from this process" note
+prints only for what detection moved, so the config node is silent
+(`internal/dispatch/detect.go#planHarnessForRun`).
 
 pi keeps the bytes it always ran: `exec env <assignments> pi --no-skills
 --no-mcp --tools <list> --session-dir <dir>`. sin runs `dm sin -s

@@ -451,3 +451,25 @@ func parseThemeNode(toks []kdl.Token, i int, cfg *Config) (int, error) {
 	cfg.themeName = name
 	return i + 2, nil
 }
+
+// parsePlanHarness reads the harness dm plan up spawns a plan's lanes under
+// when the plan names none. Only the two harness names a plan may carry are
+// accepted: a value the spawn could not resolve would refuse every up.
+func parsePlanHarness(toks []kdl.Token, i int, cfg *Config) (int, error) {
+	t := toks[i]
+	if cfg.planHarnessSet {
+		return i, fmt.Errorf("line %d: duplicate plan-harness node", t.Line)
+	}
+	if i+1 >= len(toks) || toks[i+1].Kind != kdl.String {
+		return i, fmt.Errorf("line %d: expected a quoted harness after plan-harness", t.Line)
+	}
+	v := toks[i+1]
+	switch v.Value {
+	case "pi", "sin":
+		cfg.planHarness = v.Value
+	default:
+		return i, fmt.Errorf("line %d: plan-harness must be \"pi\" or \"sin\", got %q", v.Line, v.Value)
+	}
+	cfg.planHarnessSet = true
+	return i + 2, nil
+}

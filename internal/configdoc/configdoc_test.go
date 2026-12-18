@@ -160,6 +160,7 @@ func TestConfigNodesParse(t *testing.T) {
 		"shelf-layout":      `shelf-layout "pane"`,
 		"shelf-size":        `shelf-size 35`,
 		"float-shadow":      `float-shadow "on"`,
+		"plan-harness":      `plan-harness "sin"`,
 		"theme":             `theme "probe"`,
 		"keymap":            `keymap "main" { "detach" "D" }`,
 		"command":           `command "check" { run "go test ./..." }`,
@@ -233,6 +234,9 @@ func TestConfigNodesParse(t *testing.T) {
 	}
 	if !cfg.FloatShadow() {
 		t.Error("FloatShadow = false, want true")
+	}
+	if got := cfg.PlanHarness(); got != "sin" {
+		t.Errorf("PlanHarness = %q, want %q", got, "sin")
 	}
 	if cfg.DashboardFullScreen() {
 		t.Error("DashboardFullScreen = true, want the float layout")
@@ -319,6 +323,7 @@ func TestConfigNodeDefaults(t *testing.T) {
 		"shelf-layout":      either(cfg.ShelfCentered(), `"centered"`, `"pane"`),
 		"shelf-size":        strconv.Itoa(cfg.ShelfSize()),
 		"float-shadow":      either(cfg.FloatShadow(), `"on"`, `"off"`),
+		"plan-harness":      cfg.PlanHarness(),
 		"theme":             "",
 		"keymap":            "the built-in table",
 		"command":           declared(len(cfg.Commands())),

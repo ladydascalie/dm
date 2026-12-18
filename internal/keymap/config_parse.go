@@ -93,6 +93,8 @@ func parseNode(toks []kdl.Token, i int, cfg *Config) (int, error) {
 		return parseWebToken(toks, i, cfg)
 	case "web-auto":
 		return parseWebAuto(toks, i, cfg)
+	case "plan-harness":
+		return parsePlanHarness(toks, i, cfg)
 	case "theme":
 		return parseThemeNode(toks, i, cfg)
 	case "keymap":

@@ -87,14 +87,13 @@ type SpawnInput struct {
 func SpawnMinions(ctx context.Context, h fleet.Client, in SpawnInput) (SpawnResult, error) {
 	var res SpawnResult
 	planPath, p, st := in.PlanPath, in.Plan, in.State
-	// A plan that names no harness runs the one this command was started in,
-	// and pi when the process tree names neither. The plan field wins.
-	detected := ""
-	if p.Harness == "" {
-		detected = detectHarness(os.Getpid(), procAt, os.Getenv)
-	}
-	harnessName := runHarness(p, detected)
-	if note := detectedNote(p, harnessName); note != "" {
+	// A plan that names no harness runs the plan-harness node the config
+	// carries, then the harness this command was started in, and pi when
+	// neither names one. The plan field wins.
+	harnessName, note := planHarnessForRun(p, planHarnessDefault(), func() string {
+		return detectHarness(os.Getpid(), procAt, os.Getenv)
+	})
+	if note != "" {
 		fmt.Fprint(in.Out, note)
 	}
 	// The harness is resolved before any pane exists, so a plan that names one
