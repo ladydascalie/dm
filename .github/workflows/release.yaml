@@ -187,10 +187,11 @@ jobs:
           grep -qx "release_tag=${release_tag}" install.sh
           grep -qx "checksums_sha256=${checksums_sha256}" install.sh
           sh -n install.sh
-          # The licence rides beside the tarballs, never inside them: an
-          # installed dm refuses an archive with a second entry, so a licence
-          # in the tarball would break every older client's upgrade.
+          # The licence and the third-party notices ride beside the tarballs,
+          # never inside them: an installed dm refuses an archive with a second
+          # entry, so either file in a tarball would break every older client's
+          # upgrade.
           gh release create "$GITHUB_REF_NAME" \
             --title "$GITHUB_REF_NAME" \
             --notes-file "${RUNNER_TEMP}/notes.md" \
-            dm_*.tar.gz checksums.txt install.sh ../LICENSE
+            dm_*.tar.gz checksums.txt install.sh ../LICENSE ../THIRD_PARTY_NOTICES
