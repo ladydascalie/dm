@@ -449,6 +449,13 @@ type model struct {
 	anEnd     int
 	anEditing bool
 	anList    []annotation
+	// anPressAt and the anPressSeq/Start/End triple remember the last left
+	// press while the mode is closed, so entering takes a double press on one
+	// word.
+	anPressAt    time.Time
+	anPressSeq   int
+	anPressStart int
+	anPressEnd   int
 }
 
 // opened is one session the opener built: the log, the loop reading it, and the
@@ -995,7 +1002,8 @@ const wheelRows = 3
 
 // mouse applies one report. A wheel notch scrolls, because a long panel is a
 // document the operator reads with the same wheel. A left press selects the word
-// under the pointer, in the annotate mode or on the way into it.
+// under the pointer while the annotate mode is open; with the mode closed, a
+// double press on one word opens it there.
 func (m *model) mouse(ev tui.Mouse) {
 	if m.panel != nil {
 		m.panelScrollBy(wheelRows * ev.Wheel)
@@ -1018,7 +1026,8 @@ func (m *model) click(ev tui.Mouse) {
 	}
 	// The report carries a 1-based cell, because that is what the terminal
 	// sends; the frame counts its cells from zero.
-	seq, at, ok := m.clickOrigin(ev.Col-1, ev.Row-1)
+	col, row := ev.Col-1, ev.Row-1
+	seq, at, ok := m.clickOrigin(col, row)
 	if !ok {
 		return
 	}
@@ -1028,6 +1037,13 @@ func (m *model) click(ev tui.Mouse) {
 	if !m.annotate {
 		last, text, ok := m.lastAnswer()
 		if !ok || last != seq {
+			return
+		}
+		// A single press is what focusing this pane sends, so only a double
+		// press on one word opens the mode. A press that does not pair still
+		// arms the next one.
+		start, end := wordAt(text, at)
+		if !m.isAnnotateDoubleClick(last, start, end) {
 			return
 		}
 		m.beginAnnotate(last, text)

@@ -133,7 +133,7 @@ The log keeps paths and not bytes, so each request re-reads the files. An edit a
 
 A word is a run of letters, digits or underscore, so punctuation and spaces break one. The selection is a byte range in the answer's own text, so it survives a rewrap at another width. The mode only reads, so it opens while a turn runs.
 
-A click on a word of the last answer selects that word, and opens the mode on it when the mode is closed. A click on an earlier answer changes nothing.
+A double click on a word of the last answer selects that word, and opens the mode on it when the mode is closed. One click does nothing, because focusing the pane sends one click too. A double click on an earlier answer changes nothing. While the mode is open, one click on a word of the answer selects it.
 
 | key | what it does |
 | --- | --- |

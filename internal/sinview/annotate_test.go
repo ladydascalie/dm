@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"dm/internal/cells"
@@ -620,6 +621,22 @@ func clickAt(col, row int) tui.Mouse {
 	return tui.Mouse{Col: col + 1, Row: row + 1, Button: 0}
 }
 
+// pressAt is one left press at a painted cell, at a pinned instant so the
+// double-press window cannot race the wall clock. The clock is left as it was.
+func pressAt(m *model, at time.Time, col, row int) {
+	m.now = at
+	m.mouse(clickAt(col, row))
+	m.now = time.Time{}
+}
+
+// doubleClick is the pair of left presses that enters the mode from closed, at
+// one pinned instant.
+func doubleClick(m *model, col, row int) {
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	pressAt(m, at, col, row)
+	pressAt(m, at.Add(50*time.Millisecond), col, row)
+}
+
 // paintFrame paints the model and returns the layout it painted at.
 func paintFrame(m *model) layout {
 	m.view()
@@ -675,6 +692,86 @@ func TestClickSelectsTheWordUnderThePointer(t *testing.T) {
 	}
 	if !m.annotate {
 		t.Error("the second click closed the mode")
+	}
+}
+
+// TestDoublePressOpensTheModeAndASinglePressDoesNot proves the way into the mode
+// from closed is a double press: one press is what focusing this pane sends, so
+// it leaves the mode closed, and a second press on the same word inside the
+// window opens it on the word under the pointer.
+func TestDoublePressOpensTheModeAndASinglePressDoesNot(t *testing.T) {
+	const answer = "The quick brown fox jumps over the lazy dog.\n"
+	log := fakeLog(t, "main", assistantRecord(answer))
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+
+	// One press on the answer's word: the mode stays closed and nothing moves.
+	m := modelFor(t, log, 60, 20)
+	col, row := cellOf(t, m, "brown")
+	pressAt(m, at, col, row)
+	if m.annotate {
+		t.Fatalf("one press opened the mode on %q", selected(m))
+	}
+	if m.anSeq != noOrigin {
+		t.Errorf("one press kept target seq %d", m.anSeq)
+	}
+
+	// The second press on the same cell, inside the window, opens it there.
+	pressAt(m, at.Add(50*time.Millisecond), col, row)
+	if !m.annotate {
+		t.Fatal("the second press inside the window did not open the mode")
+	}
+	if got := selected(m); got != "brown" {
+		t.Errorf("the double press opened on %q, want %q", got, "brown")
+	}
+
+	// A second press outside the window is a fresh first press: closed again.
+	far := modelFor(t, log, 60, 20)
+	col, row = cellOf(t, far, "brown")
+	pressAt(far, at, col, row)
+	pressAt(far, at.Add(401*time.Millisecond), col, row)
+	if far.annotate {
+		t.Errorf("two presses apart by more than the window opened the mode on %q", selected(far))
+	}
+
+	// A second press on a different cell is not a pair either.
+	other := modelFor(t, log, 60, 20)
+	col, row = cellOf(t, other, "brown")
+	col2, row2 := cellOf(t, other, "lazy")
+	pressAt(other, at, col, row)
+	pressAt(other, at.Add(50*time.Millisecond), col2, row2)
+	if other.annotate {
+		t.Errorf("presses on two cells opened the mode on %q", selected(other))
+	}
+
+	// A double click on one long word may land on two of its cells: that is
+	// still one word, so it opens the mode there.
+	long := modelFor(t, fakeLog(t, "main", assistantRecord("An extraordinary word.\n")), 60, 20)
+	col, row = cellOf(t, long, "extraordinary")
+	pressAt(long, at, col+2, row)
+	pressAt(long, at.Add(50*time.Millisecond), col+7, row)
+	if !long.annotate {
+		t.Fatal("a double click across two cells of one word did not open the mode")
+	}
+	if got := selected(long); got != "extraordinary" {
+		t.Errorf("the double press opened on %q, want %q", got, "extraordinary")
+	}
+
+	// A pair spends both presses, so a third press starts a new one and stays
+	// closed.
+	third := modelFor(t, log, 60, 20)
+	col, row = cellOf(t, third, "brown")
+	pressAt(third, at, col, row)
+	pressAt(third, at.Add(50*time.Millisecond), col, row)
+	if !third.annotate {
+		t.Fatal("the pair did not open the mode")
+	}
+	third.key(tui.Key{Name: "esc"})
+	if third.annotate {
+		t.Fatal("esc left the mode open")
+	}
+	pressAt(third, at.Add(100*time.Millisecond), col, row)
+	if third.annotate {
+		t.Errorf("a press right after leaving the mode reopened it on %q", selected(third))
 	}
 }
 
@@ -780,7 +877,7 @@ func TestClickInAScrolledViewNamesTheRowUnderThePointer(t *testing.T) {
 	}
 }
 
-// TestClickWithTheModeClosedOpensItOnThatWord proves a left press on the last
+// TestClickWithTheModeClosedOpensItOnThatWord proves a double press on the last
 // answer's word opens the mode on that word, and a press on an older answer
 // leaves the mode closed and changes nothing: the mode covers the last settled
 // answer alone.
@@ -791,13 +888,13 @@ func TestClickWithTheModeClosedOpensItOnThatWord(t *testing.T) {
 		assistantRecord("The newest answer with words.\n"),
 	)
 
-	// An older answer is out of reach: the click changes nothing at all.
+	// An older answer is out of reach: the double press changes nothing at all.
 	m := modelFor(t, log, 60, 20)
 	if m.annotate {
 		t.Fatal("the mode is open before the click")
 	}
 	col, row := cellOf(t, m, "older")
-	m.mouse(clickAt(col, row))
+	doubleClick(m, col, row)
 	if m.annotate {
 		t.Errorf("a click on an earlier answer opened the mode on seq %d", m.anSeq)
 	}
@@ -811,7 +908,7 @@ func TestClickWithTheModeClosedOpensItOnThatWord(t *testing.T) {
 	// The last answer's own word opens the mode there.
 	m2 := modelFor(t, log, 60, 20)
 	col, row = cellOf(t, m2, "newest")
-	m2.mouse(clickAt(col, row))
+	doubleClick(m2, col, row)
 	if !m2.annotate {
 		t.Fatalf("a click on the last answer did not open the mode: %q", m2.notice)
 	}
@@ -1113,7 +1210,7 @@ func TestFixF5ClickOnAnEarlierAnswerChangesNothing(t *testing.T) {
 
 	// The last answer's word still opens it, on that word.
 	col, row = cellOf(t, m, "latest")
-	m.mouse(clickAt(col, row))
+	doubleClick(m, col, row)
 	if !m.annotate {
 		t.Fatalf("a click on the last answer did not open the mode: %q", m.notice)
 	}

@@ -10,6 +10,7 @@ package sinview
 import (
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -218,6 +219,39 @@ func (m *model) openAnnotate() {
 	m.beginAnnotate(seq, text)
 }
 
+// anDoublePress is how soon a second left press on the same word counts as the
+// double press that opens the mode. It is the window the rail's rename uses, so
+// one gesture means the same thing in both places.
+const anDoublePress = 400 * time.Millisecond
+
+// isAnnotateDoubleClick records a left press on one word of the last answer and
+// reports whether it lands within anDoublePress of the previous press on that
+// same word. One word and not one cell, because a double click on a long word
+// can land on two of its cells. A press that pairs spends both, so a third
+// press arms a fresh pair.
+//
+// The window is read off m.clock(), so a test pins the instant and steps it
+// rather than racing the wall clock.
+func (m *model) isAnnotateDoubleClick(seq, start, end int) bool {
+	now := m.clock()
+	double := !m.anPressAt.IsZero() && m.anPressSeq == seq &&
+		m.anPressStart == start && m.anPressEnd == end &&
+		now.Sub(m.anPressAt) <= anDoublePress
+	if double {
+		m.clearAnPress()
+	} else {
+		m.anPressAt, m.anPressSeq = now, seq
+		m.anPressStart, m.anPressEnd = start, end
+	}
+	return double
+}
+
+// clearAnPress forgets the last press, so the next one arms a fresh pair.
+func (m *model) clearAnPress() {
+	m.anPressAt = time.Time{}
+	m.anPressSeq, m.anPressStart, m.anPressEnd = noOrigin, 0, 0
+}
+
 // beginAnnotate opens the mode on one record's answer with its first word
 // selected, and clears whatever the last mode left behind.
 func (m *model) beginAnnotate(seq int, text string) {
@@ -228,6 +262,7 @@ func (m *model) beginAnnotate(seq int, text string) {
 	m.anList = nil
 	m.prompt, m.caret = nil, 0
 	m.notice, m.noticeErr = "", false
+	m.clearAnPress()
 }
 
 // closeAnnotate leaves the mode and drops the comments with it.
@@ -237,6 +272,7 @@ func (m *model) closeAnnotate() {
 	m.anStart, m.anEnd = 0, 0
 	m.anList = nil
 	m.prompt, m.caret = nil, 0
+	m.clearAnPress()
 }
 
 // lastAnswer is the record the annotate mode targets: the last assistant answer
