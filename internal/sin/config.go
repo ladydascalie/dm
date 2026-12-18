@@ -819,12 +819,20 @@ func resolveSecret(v string) (string, error) {
 const stderrLineMax = 200
 
 // stderrLine is a command's own words in one capped line: the first line that
-// holds anything, trimmed, cut at stderrLineMax runes with a trailing "..." when
-// it was longer. A stderr of only whitespace has no line.
+// holds anything, trimmed, with every control dropped, cut at stderrLineMax
+// runes with a trailing "..." when it was longer. A stderr of only whitespace
+// has no line.
+//
+// The line is printed raw by both doors, so a control byte would reach the
+// operator's terminal: a carriage return hides the exit status on the row, and
+// a CSI or OSC sequence erases the prefix or writes the clipboard. Dropping
+// them here is the same rule the view paints by. The split on "\n" comes first,
+// so a dropped byte never joins two lines. A line holding only controls leaves
+// nothing and is skipped like a blank one.
 func stderrLine(s string) string {
 	for _, l := range strings.Split(s, "\n") {
-		l = strings.TrimSpace(l)
-		if l == "" {
+		l = strings.TrimSpace(bareText(l))
+		if l == "" || saverNote(l) {
 			continue
 		}
 		if r := []rune(l); len(r) > stderrLineMax {
@@ -833,6 +841,40 @@ func stderrLine(s string) string {
 		return l
 	}
 	return ""
+}
+
+// bareText drops what a terminal would act on: every rune below 0x20, the DEL
+// at 0x7f and every C1 control up to 0x9f. Each run of dropped runes becomes
+// one space, because the child put something between two words there and
+// running them together would misread it. The control goes before the cap is
+// counted, so the cap measures runes that will actually print.
+func bareText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	gap := false
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r >= 0x80 && r <= 0x9f {
+			gap = true
+			continue
+		}
+		if gap {
+			b.WriteByte(' ')
+			gap = false
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// saverNote reports whether a line is os/exec's own words rather than the
+// child's. The stderr saver keeps 32 KiB at each end and writes this one line
+// between them when it dropped bytes, so a command that fills the prefix with
+// spaces would have its real reason reported as a note about the capture. A
+// prefix and a suffix compare is the smallest rule that tells the fixed text
+// apart; a command that prints it verbatim loses that one line and keeps the
+// next.
+func saverNote(l string) bool {
+	return strings.HasPrefix(l, "... omitting ") && strings.HasSuffix(l, " bytes ...")
 }
 
 // ScratchRoot is where every session keeps the probe files that must not land
