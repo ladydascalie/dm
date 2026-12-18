@@ -1211,6 +1211,55 @@ func TestConfigDashboardPeek(t *testing.T) {
 	}
 }
 
+// TestConfigPlanHarness reads the default harness dm plan up runs a plan's
+// lanes under: both accepted values, the absent node, the values it refuses
+// and the duplicate rule.
+func TestConfigPlanHarness(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{"absent", `prefix "ctrl+b"`, ""},
+		{"pi", `plan-harness "pi"`, "pi"},
+		{"sin", `plan-harness "sin"`, "sin"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg, err := parseConfig(c.src)
+			if err != nil {
+				t.Fatalf("parseConfig: %v", err)
+			}
+			if got := cfg.PlanHarness(); got != c.want {
+				t.Fatalf("PlanHarness() = %q, want %q", got, c.want)
+			}
+		})
+	}
+	if got := LoadDefault().PlanHarness(); got != "" {
+		t.Fatalf("LoadDefault().PlanHarness() = %q, want no node", got)
+	}
+	var nilCfg *Config
+	if got := nilCfg.PlanHarness(); got != "" {
+		t.Fatalf("a nil config reported %q, want no node", got)
+	}
+	for _, bad := range []string{`plan-harness "codex"`, `plan-harness "PI"`, `plan-harness 1`} {
+		_, err := parseConfig(bad)
+		if err == nil {
+			t.Fatalf("parseConfig accepted %q", bad)
+		}
+		if bad == `plan-harness "codex"` {
+			if want := `plan-harness must be "pi" or "sin", got "codex"`; !strings.Contains(err.Error(), want) {
+				t.Fatalf("error = %q, want it to carry %q", err.Error(), want)
+			}
+		}
+	}
+	if _, err := parseConfig("plan-harness \"pi\"\nplan-harness \"sin\""); err == nil {
+		t.Fatal("parseConfig accepted two plan-harness nodes")
+	} else if want := "duplicate plan-harness node"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to carry %q", err.Error(), want)
+	}
+}
+
 // TestConfigShelfPlacement reads the shelf float's placement and share: the
 // defaults, both layouts, the size bounds it rejects, and the duplicate rule.
 func TestConfigShelfPlacement(t *testing.T) {

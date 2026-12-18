@@ -143,6 +143,12 @@ var ConfigNodes = []ConfigNode{
 		Desc:    "Set the drop shadow the floats paint beside and under their box: the prefix help box, the rename prompt and every floating pane.",
 	},
 	{
+		Name:    "plan-harness",
+		Value:   `"pi" or "sin"`,
+		Default: "",
+		Desc:    "Set the harness dm plan up spawns a plan's lanes under when the plan names none. An absent node keeps the harness dm plan runs under: the harness this command was started in, then pi. A plan's own harness node still wins.",
+	},
+	{
 		Name:    "theme",
 		Value:   `a quoted theme name matching [A-Za-z0-9_-]+`,
 		Default: "",
@@ -245,7 +251,7 @@ var Files = []File{
 	},
 	{
 		Path:  "$XDG_CONFIG_HOME/dm/config.kdl",
-		Desc:  "Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-width, padding, history-lines, glyphs, window-label, dashboard-preview, palette-rows, ask-rows, ask-cols, ask-split, diff-command, web-addr, web-token, web-auto, dashboard-layout, dashboard-peek, shelf-layout, shelf-size, float-shadow and theme name; written on first run.",
+		Desc:  "Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-width, padding, history-lines, glyphs, window-label, dashboard-preview, palette-rows, ask-rows, ask-cols, ask-split, diff-command, web-addr, web-token, web-auto, plan-harness, dashboard-layout, dashboard-peek, shelf-layout, shelf-size, float-shadow and theme name; written on first run.",
 		Write: true,
 	},
 	{

@@ -7,17 +7,51 @@ import (
 	"strconv"
 	"strings"
 
+	"dm/internal/keymap"
 	"dm/internal/plan"
 )
 
-// The harness a plan defaults to comes from the process that runs it, not from
-// an environment variable: a sin pane carries DM_PANE and DM_SESSION but no
-// harness marker, while pi's own shell env carries variables sin never sets.
+// The harness a plan defaults to comes from the config.kdl plan-harness node,
+// then from the process that runs it, not from an environment variable: a sin
+// pane carries DM_PANE and DM_SESSION but no harness marker, while pi's own
+// shell env carries variables sin never sets.
 
 // harnessEnv is the marker a harness puts on every command it runs. sin writes
 // it into its shelf-pane line; the walk reads it before anything else, because
 // sin is a sibling of the command, not an ancestor.
 const harnessEnv = "DM_HARNESS"
+
+// loadDefaultConfig reads the config a plan-harness default comes from. It is a
+// seam so a test hands SpawnMinions a config instead of writing one to disk.
+// The read-only loader keeps a broken config on its good copy, as the server and
+// client read it, and writes no config state file as a spawn side effect.
+var loadDefaultConfig = func() *keymap.Config {
+	cfg, _ := keymap.LoadDefaultPathReadOnly()
+	return cfg
+}
+
+// planHarnessDefault is the plan-harness node the config carries, or "" when
+// the file is missing, unreadable or names no node. A config that cannot be
+// read is the empty node: it must never stop a spawn.
+func planHarnessDefault() string {
+	return loadDefaultConfig().PlanHarness()
+}
+
+// planHarnessForRun resolves the harness one up spawns, and the note that says
+// detection moved it. Detection runs only when the plan names no harness and
+// the config names no node, so the note stays silent when the config node
+// chose: the operator set that node, so nothing surprised them.
+func planHarnessForRun(p plan.Plan, configDefault string, detect func() string) (string, string) {
+	detected := ""
+	if p.Harness == "" && configDefault == "" {
+		detected = detect()
+	}
+	name := runHarness(p, configDefault, detected)
+	if configDefault != "" {
+		return name, ""
+	}
+	return name, detectedNote(p, name)
+}
 
 // harnessWalkLimit bounds the walk. A process tree is shallow, and a broken
 // trace that names itself as its own parent must not spin.
@@ -89,10 +123,14 @@ func harnessOf(argv []string) string {
 }
 
 // runHarness is the harness a run uses: the field the plan names wins, then the
-// harness this process was started in, then pi.
-func runHarness(p plan.Plan, detected string) string {
+// plan-harness node the config carries, then the harness this process was
+// started in, then pi. configDefault is "" when the config named no node.
+func runHarness(p plan.Plan, configDefault, detected string) string {
 	if p.Harness != "" {
 		return p.Harness
+	}
+	if configDefault != "" {
+		return configDefault
 	}
 	if detected != "" {
 		return detected

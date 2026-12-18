@@ -80,6 +80,8 @@ the values, says why on the status row and offers no save. The rows still move.
   started, so a save would change nothing you can see. Set them in the file.
 - `diff-command` is a shell command. A row could hold it, but nothing would
   check it.
+- `plan-harness` is a plan setting. A save would change nothing until the next
+  plan spawns.
 
 ## Where the rest is
 

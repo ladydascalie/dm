@@ -88,7 +88,7 @@ repo "/abs/path/to/repo"
 base "main"
 project "auth"                    // dm rail group. Defaults to the repo folder name
 concurrency 3
-harness "pi"                      // pi (default) or sin: every lane in the encounter
+harness "pi"                      // pi or sin: every lane in the encounter. Absent: the config default
 
 minion "scout" {
     role "scout"
@@ -213,8 +213,10 @@ for staff and `read,bash,edit,write` for writers. Leave the field out to keep
 the default. List lowercase tool names, comma separated, with no empty items
 and no duplicates.
 
-One encounter is one harness: every lane runs the plan's `harness`, and a plan
-started in sin keeps sin.
+One encounter is one harness: every lane runs the plan's `harness`. A plan that
+names none runs the `plan-harness` node in `config.kdl`, then the harness dm
+plan was started in, then pi. A plan started in sin keeps sin unless the config
+says otherwise.
 
 A reviewer with `of: w1` reads `w1`'s worktree, and its pane starts there, so
 it reviews the branch that was written from the checkout that holds it. A staff

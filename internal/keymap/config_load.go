@@ -85,6 +85,29 @@ func LoadDefaultPath(write bool) (*Config, error) {
 	return cfg, err
 }
 
+// LoadDefaultPathReadOnly loads the default path and writes nothing. It runs
+// the same parse, action check, theme and last good fallback LoadDefaultPath
+// runs, so a reader sees the config the server and client see, but it skips
+// saveGoodConfig and recordLoadError. A lane spawn must not rewrite the state
+// files beside the operator's config.
+func LoadDefaultPathReadOnly() (*Config, error) {
+	path, err := defaultConfigPath()
+	if err != nil {
+		return builtinOrErr(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		// A missing file is the built-in defaults and no error: the same answer
+		// a first run reads, and nothing on disk to write.
+		if os.IsNotExist(err) {
+			return builtinOrErr(nil)
+		}
+		return builtinOrErr(err)
+	}
+	cfg, _, err := loadConfigText(path, data)
+	return cfg, err
+}
+
 // goodSuffix marks the copy of the config file that last parsed: dm keeps it
 // beside the file and falls back to it when a later edit breaks the parse.
 const goodSuffix = ".good"
@@ -184,21 +207,33 @@ func LoadDefaultFrom(path string, write bool) (*Config, error) {
 		}
 		return cfg, nil
 	}
-	cfg, err := loadKeymap(string(data))
-	if err == nil {
+	cfg, good, err := loadConfigText(path, data)
+	if good {
 		saveGoodConfig(path, data)
-		return cfg, applyTheme(cfg, filepath.Dir(path))
+	}
+	return cfg, err
+}
+
+// loadConfigText loads config text already read from path: the clean parse with
+// its action check and theme, or the last good copy when the text is broken.
+// good reports whether the text itself parsed, so a caller that keeps a good
+// copy knows to save this one.
+func loadConfigText(path string, data []byte) (cfg *Config, good bool, err error) {
+	cfg, err = loadKeymap(string(data))
+	if err == nil {
+		return cfg, true, applyTheme(cfg, filepath.Dir(path))
 	}
 	// The file is broken. The last copy that parsed is still on disk; run it
 	// rather than the built-in defaults, so a broken edit costs the operator
 	// at most the edits since the last good parse.
 	if gcfg, gerr := lastGoodConfig(path); gerr == nil {
 		if terr := applyTheme(gcfg, filepath.Dir(path)); terr != nil {
-			return gcfg, fmt.Errorf("%v; running the last good config from %s; theme: %v", err, path+goodSuffix, terr)
+			return gcfg, false, fmt.Errorf("%v; running the last good config from %s; theme: %v", err, path+goodSuffix, terr)
 		}
-		return gcfg, fmt.Errorf("%v; running the last good config from %s", err, path+goodSuffix)
+		return gcfg, false, fmt.Errorf("%v; running the last good config from %s", err, path+goodSuffix)
 	}
-	return builtinOrErr(err)
+	cfg, gerr := builtinOrErr(err)
+	return cfg, false, gerr
 }
 
 // LoadPath loads an explicit path. It never writes. A missing file returns the

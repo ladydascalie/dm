@@ -138,6 +138,12 @@ type Config struct {
 	// means off: a listener nobody asked for is a listener nobody watches.
 	webAuto    bool
 	webAutoSet bool
+	// planHarness is the harness `dm plan up` spawns a plan's lanes under when
+	// the plan names none. An empty value means the config never named the node.
+	// planHarnessSet separates a named value from a config with no node, and
+	// carries the duplicate refusal.
+	planHarness    string
+	planHarnessSet bool
 	// commands maps a command name to its run text. A config without a
 	// command block carries an empty map.
 	commands map[string]string
