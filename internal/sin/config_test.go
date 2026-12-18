@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -891,6 +892,101 @@ func TestAgentSetKeySwitchesTheSession(t *testing.T) {
 	if a.KeyName() != "personal" || a.Key() != "sk-or-personal" {
 		t.Fatalf("a refused switch moved the session: %q, %q", a.KeyName(), a.Key())
 	}
+}
+
+// TestLoadConfigKeysBlockCommandError proves a failed !command in the keys
+// block says why: the exit status and the first stderr line, never stdout.
+// Each case runs through apiKey from a seamHome file, so the whole door is
+// exercised and nothing reaches the network.
+func TestLoadConfigKeysBlockCommandError(t *testing.T) {
+	// resolve writes a one-entry block naming command and returns what apiKey
+	// answered for it.
+	resolve := func(t *testing.T, command string) (string, error) {
+		t.Helper()
+		seamHome(t, "keys {\n  work \""+command+"\"\n}\n")
+		t.Setenv("OPENROUTER_API_KEY", "")
+		dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dm")
+		fs, err := readSettings(filepath.Join(dir, configName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		k, _, _, err := apiKey(dir, fs)
+		return k, err
+	}
+
+	t.Run("a one-line stderr names the reason", func(t *testing.T) {
+		_, err := resolve(t, "!echo boom >&2; exit 1")
+		if err == nil || err.Error() != "key command: exit status 1: boom" {
+			t.Fatalf("err = %v, want the exit status and the line", err)
+		}
+		// The exit status still reads as itself through the wrap.
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			t.Fatalf("err = %v, want the wrapped exit status", err)
+		}
+	})
+
+	t.Run("a two-line stderr gives only the first line", func(t *testing.T) {
+		_, err := resolve(t, "!echo first >&2; echo second >&2; exit 1")
+		if err == nil || err.Error() != "key command: exit status 1: first" {
+			t.Fatalf("err = %v, want the first line alone", err)
+		}
+	})
+
+	t.Run("an empty stderr gives the plain exit status", func(t *testing.T) {
+		_, err := resolve(t, "!exit 1")
+		if err == nil || err.Error() != "key command: exit status 1" {
+			t.Fatalf("err = %v, want no trailing colon", err)
+		}
+		// Whitespace is no output either, so it leaves the same plain message.
+		_, err = resolve(t, "!printf '   \\n' >&2; exit 1")
+		if err == nil || err.Error() != "key command: exit status 1" {
+			t.Fatalf("err = %v, want whitespace treated as no output", err)
+		}
+	})
+
+	t.Run("a long stderr line is cut and marked", func(t *testing.T) {
+		long := strings.Repeat("a", stderrLineMax+50)
+		_, err := resolve(t, "!echo "+long+" >&2; exit 1")
+		want := "key command: exit status 1: " + strings.Repeat("a", stderrLineMax) + "..."
+		if err == nil || err.Error() != want {
+			t.Fatalf("err = %v, want the line cut at %d runes", err, stderrLineMax)
+		}
+	})
+
+	t.Run("a zero exit with stderr is a success that prints nothing", func(t *testing.T) {
+		var k string
+		var err error
+		out := captureStderr(t, func() {
+			k, err = resolve(t, "!echo sk-or-quiet; echo warning >&2")
+		})
+		if err != nil {
+			t.Fatalf("err = %v, want a working command", err)
+		}
+		if k != "sk-or-quiet" {
+			t.Fatalf("key = %q, want the command's stdout", k)
+		}
+		// The child's stderr is captured, not passed on, so a warning from a
+		// command that worked reaches no one.
+		if out != "" {
+			t.Fatalf("stderr = %q, want nothing printed", out)
+		}
+	})
+
+	t.Run("the error holds no stdout bytes", func(t *testing.T) {
+		_, err := resolve(t, "!echo sk-or-leak; echo boom >&2; exit 1")
+		if err == nil {
+			t.Fatal("a failing command resolved")
+		}
+		if !strings.Contains(err.Error(), "boom") {
+			t.Fatalf("err = %v, want the stderr reason", err)
+		}
+		// stdout may be the secret, so not one byte of it may travel in the
+		// message the views print.
+		if strings.Contains(err.Error(), "sk-or-leak") {
+			t.Fatalf("err = %v, want no stdout in the error", err)
+		}
+	})
 }
 
 // TestAgentSetKeyWithoutABlock proves a session whose key came from the

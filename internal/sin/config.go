@@ -787,6 +787,12 @@ func defaultKeyEntry(fs fileSettings) (KeyEntry, bool) {
 
 // resolveSecret honours pi's leading "!" indirection, which runs the rest as a
 // shell command and uses its output as the secret.
+//
+// A failure names the first stderr line, because that is where a command says
+// why it gave up. stdout never reaches the error: it may be the secret itself.
+// A zero exit is a success whatever stderr says, and the child's stderr is
+// captured rather than passed on, so a warning from a working command prints
+// nothing.
 func resolveSecret(v string) (string, error) {
 	v = strings.TrimSpace(v)
 	if !strings.HasPrefix(v, "!") {
@@ -794,9 +800,39 @@ func resolveSecret(v string) (string, error) {
 	}
 	out, err := exec.Command("/bin/sh", "-c", strings.TrimPrefix(v, "!")).Output()
 	if err != nil {
+		// Output fills ExitError.Stderr only while Cmd.Stderr stays nil, so the
+		// capture costs no buffer of our own.
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			if line := stderrLine(string(ee.Stderr)); line != "" {
+				return "", fmt.Errorf("key command: %w: %s", err, line)
+			}
+		}
 		return "", fmt.Errorf("key command: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// stderrLineMax is how much of a command's stderr line the error carries. A
+// wall of text is the child's to keep; the operator needs the reason, not the
+// dump.
+const stderrLineMax = 200
+
+// stderrLine is a command's own words in one capped line: the first line that
+// holds anything, trimmed, cut at stderrLineMax runes with a trailing "..." when
+// it was longer. A stderr of only whitespace has no line.
+func stderrLine(s string) string {
+	for _, l := range strings.Split(s, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		if r := []rune(l); len(r) > stderrLineMax {
+			return string(r[:stderrLineMax]) + "..."
+		}
+		return l
+	}
+	return ""
 }
 
 // ScratchRoot is where every session keeps the probe files that must not land
