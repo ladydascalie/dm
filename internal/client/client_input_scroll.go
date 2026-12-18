@@ -2,6 +2,7 @@ package client
 
 import (
 	"dm/internal/keymap"
+	"dm/internal/layout"
 	"dm/internal/vt"
 	"dm/internal/wire"
 	"strings"
@@ -268,6 +269,7 @@ func (t *tui) exitScroll() {
 	}
 	t.scroll = ""
 	t.scrollVT = nil
+	t.scrollAt = layout.Rect{}
 	// Leaving scrollback drops the query, its matches and its highlights.
 	t.search = nil
 	t.offset = 0
@@ -300,6 +302,7 @@ func (t *tui) startScroll(p *wire.PaneInfo) {
 	t.mode = "scroll"
 	t.scroll = p.ID
 	t.scrollVT = nil
+	t.scrollAt = layout.Rect{}
 	t.offset = 0
 	t.maxOff = 0
 	t.armed = false
@@ -334,6 +337,7 @@ func (t *tui) requestHistory(p *wire.PaneInfo) {
 func (t *tui) buildScroll(p *wire.PaneInfo) {
 	rows := vt.ReplayRows(t.hist[p.ID], p.Rect.W, p.Rect.H, t.histWindow()+p.Rect.H)
 	t.scrollVT = vt.BuildTall(rows, p.Rect.W)
+	t.scrollAt = p.Rect
 	_, t.maxOff = scrollStart(t.scrollVT, p.Rect.H, 0)
 	// A selection held on the live screen moves to the tall terminal now that
 	// the pane shows scrollback.

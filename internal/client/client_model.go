@@ -195,6 +195,12 @@ type tui struct {
 	offset   int
 	maxOff   int
 	scrollVT *vt.Term
+	// scrollAt is the rect the tall terminal was built for. The rows were
+	// wrapped for its width and the band is its height, so a snapshot that
+	// keeps the pane's size keeps the frozen view and one that changes it ends
+	// the view. The grid size is not the test: the tall terminal is only
+	// histWindow plus the pane's height once the ring has that many rows.
+	scrollAt layout.Rect
 
 	quit bool
 	// restart is set when the server left on purpose and asked the client to

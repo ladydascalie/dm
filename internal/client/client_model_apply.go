@@ -110,8 +110,7 @@ func (t *tui) scrollStillFits() {
 	if t.scrollVT == nil {
 		return
 	}
-	c, r := t.scrollVT.Grid().Size()
-	if c != p.Rect.W || r != p.Rect.H+t.histWindow() {
+	if t.scrollAt.W != p.Rect.W || t.scrollAt.H != p.Rect.H {
 		t.exitScroll()
 	}
 }

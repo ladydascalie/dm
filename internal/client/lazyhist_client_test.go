@@ -143,3 +143,50 @@ func TestScrollDropsHistoryOnGeometry(t *testing.T) {
 		t.Fatalf("re-entry after the resize sent %+v", m)
 	}
 }
+
+// TestScrollSurvivesSnapshotOfTheSameRect pins the click-to-focus fix. A focus
+// change sends a snapshot whose layout is unchanged: the frozen scrollback must
+// stay open at its offset, not jump back to the live screen.
+func TestScrollSurvivesSnapshotOfTheSameRect(t *testing.T) {
+	t.Parallel()
+	tui, p := scrollbackTUI(t, 100)
+	tui.startScrollOnFocus()
+	tui.scrollBy(10)
+	if tui.scroll != "a" || tui.offset != 11 {
+		t.Fatalf("scrollback did not open: scroll=%q offset=%d", tui.scroll, tui.offset)
+	}
+
+	// The same panes, the same rects, the same size: a focus move and nothing
+	// else.
+	same := testutil.TestSnapshot(&layout.Node{Pane: "a"}, tui.snap.Cols, tui.snap.Rows, nil)
+	same.Focus = "a"
+	tui.apply(wire.Msg{Type: "snapshot", Snap: same})
+	if got := tui.paneByID("a"); got == nil || got.Rect != p.Rect {
+		t.Fatalf("the test snapshot moved the pane: %+v", got)
+	}
+	if tui.scroll != "a" || tui.scrollVT == nil {
+		t.Fatalf("a snapshot of the same rect closed scrollback: scroll=%q vt=%v", tui.scroll, tui.scrollVT != nil)
+	}
+	if tui.offset != 11 {
+		t.Fatalf("a snapshot of the same rect moved the offset to %d, want 11", tui.offset)
+	}
+}
+
+// TestScrollExitsWhenTheRectMoves keeps the other half: a snapshot that does
+// change the pane's rect ends the scrollback, because the tall terminal's rows
+// were wrapped for the old width.
+func TestScrollExitsWhenTheRectMoves(t *testing.T) {
+	t.Parallel()
+	tui, _ := scrollbackTUI(t, 100)
+	tui.startScrollOnFocus()
+	if tui.scroll != "a" || tui.scrollVT == nil {
+		t.Fatalf("scrollback did not open: scroll=%q vt=%v", tui.scroll, tui.scrollVT != nil)
+	}
+
+	small := testutil.TestSnapshot(&layout.Node{Pane: "a"}, 80, 24, nil)
+	small.Focus = "a"
+	tui.apply(wire.Msg{Type: "snapshot", Snap: small})
+	if tui.scroll != "" || tui.scrollVT != nil {
+		t.Fatalf("a resized pane kept its scrollback: scroll=%q vt=%v", tui.scroll, tui.scrollVT != nil)
+	}
+}
