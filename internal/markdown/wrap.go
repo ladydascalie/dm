@@ -174,18 +174,23 @@ type codeChunk struct {
 }
 
 // codeMap is the source byte each painted byte of a code line came from, in
-// order, or -1 where the painter invented the byte. raw is the line's source
-// bytes and col is the column the line starts at, which is what a tab expands
+// order, or -1 where the painter invented the byte, beside the raw byte index
+// of the line that produced each painted byte. raw is the line's source bytes
+// and col is the column the line starts at, which is what a tab expands
 // against. A tab becomes up to tabStop spaces and a control byte is dropped, so
 // those bytes name no rune and they break the one-to-one map: a run of painted
-// bytes is only one run of the source while the numbers step by one.
-func codeMap(raw string, col int) []int {
-	out := make([]int, 0, len(raw)+tabStop)
+// bytes is only one run of the source while the numbers step by one. Every one
+// of a tab's spaces still came from the tab's own byte, so the tint it carries
+// is the tab's, and a dropped control byte paints nothing at all.
+func codeMap(raw string, col int) (mp, from []int) {
+	mp = make([]int, 0, len(raw)+tabStop)
+	from = make([]int, 0, len(raw)+tabStop)
 	for i := 0; i < len(raw); {
 		r, n := utf8.DecodeRuneInString(raw[i:])
 		if !isControl(r) {
 			for k := 0; k < n; k++ {
-				out = append(out, i+k)
+				mp = append(mp, i+k)
+				from = append(from, i+k)
 			}
 			col += cells.Cells(string(r))
 			i += n
@@ -194,44 +199,51 @@ func codeMap(raw string, col int) []int {
 		if r == '\t' {
 			pad := tabStop - col%tabStop
 			for k := 0; k < pad; k++ {
-				out = append(out, noSrc)
+				mp = append(mp, noSrc)
+				from = append(from, i)
 			}
 			col += pad
 		}
 		i += n
 	}
-	return out
+	return mp, from
 }
 
-// codeRuns cuts one painted slice of a code line into spans by origin. A run of
-// painted bytes the source holds next to each other becomes one span naming the
-// byte it opens on; a run the painter invented, an expanded tab or a dropped
-// control byte, becomes one span naming nothing. base is the source offset of
-// the line's first byte, or -1 when the line has none.
-func codeRuns(mp []int, text string, from, to, base int, role Role) []Span {
+// codeRuns cuts one painted slice of a code line into spans by origin and by
+// tint. A run of painted bytes the source holds next to each other and that
+// carry one tint becomes one span naming the byte it opens on; a run the
+// painter invented, an expanded tab or a dropped control byte, becomes one span
+// naming nothing. base is the source offset of the line's first byte, or -1
+// when the line has none, and tints is the tint of every painted byte of the
+// line, or nil when the line has no tint.
+func codeRuns(mp []int, text string, from, to, base int, role Role, tints []Tint) []Span {
 	if from >= to {
 		return nil
 	}
-	if base == noSrc || len(mp) < to {
-		return []Span{{Text: text[from:to], Role: role, Src: noSrc}}
-	}
+	nomap := base == noSrc || len(mp) < to
 	same := func(a, b int) bool {
 		if a == noSrc || b == noSrc {
 			return a == b
 		}
 		return b == a+1
 	}
+	tintAt := func(i int) Tint {
+		if tints == nil || i >= len(tints) {
+			return TintNone
+		}
+		return tints[i]
+	}
 	var out []Span
 	start := from
 	for i := from + 1; i <= to; i++ {
-		if i < to && same(mp[i-1], mp[i]) {
+		if i < to && tintAt(i) == tintAt(i-1) && (nomap || same(mp[i-1], mp[i])) {
 			continue
 		}
 		src := noSrc
-		if mp[start] != noSrc {
+		if !nomap && mp[start] != noSrc {
 			src = base + mp[start]
 		}
-		paint(&out, Span{Text: text[start:i], Role: role, Src: src})
+		paint(&out, Span{Text: text[start:i], Role: role, Src: src, Tint: tintAt(start)})
 		start = i
 	}
 	return out
@@ -272,15 +284,17 @@ func codeRows(line string, width int) []codeChunk {
 }
 
 // spanRange is where one span's text sits in a flattened line, the source byte
-// its first rune came from, and whether that text is the source's own bytes
-// from there on. A span that is not its own source bytes, such as a table cell
-// padded or elided, names its first rune and nothing after it.
+// its first rune came from, whether that text is the source's own bytes from
+// there on, and the tint the span carries. A span that is not its own source
+// bytes, such as a table cell padded or elided, names its first rune and
+// nothing after it.
 type spanRange struct {
 	start int
 	end   int
 	role  Role
 	src   int
 	exact bool
+	tint  Tint
 }
 
 // flatten joins spans into one string, sanitizes it, and remembers where each
@@ -303,7 +317,7 @@ func (r *render) flatten(spans []Span, col int) (string, []spanRange) {
 		b.WriteString(text)
 		exact := src != noSrc && src+len(text) <= len(r.src) &&
 			bytes.Equal(r.src[src:src+len(text)], []byte(text))
-		out = append(out, spanRange{start: start, end: b.Len(), role: s.Role, src: src, exact: exact})
+		out = append(out, spanRange{start: start, end: b.Len(), role: s.Role, src: src, exact: exact, tint: s.Tint})
 		col += cells.Cells(text)
 	}
 	return b.String(), out
@@ -326,23 +340,23 @@ func sliceSpans(text string, ranges []spanRange, start, end int) []Span {
 		if rg.src != noSrc && (from == rg.start || rg.exact) {
 			src = rg.src + (from - rg.start)
 		}
-		paint(&out, Span{Text: text[from:to], Role: rg.role, Src: src})
+		paint(&out, Span{Text: text[from:to], Role: rg.role, Src: src, Tint: rg.tint})
 	}
 	return out
 }
 
-// paint appends s and merges it into a neighbour of the same role, so a caller
-// paints one run. It merges only when the two runs sit next to each other in
-// the source too: a merged run keeps the offset of the span that opens it, and
-// a reader counts the merged cells as source bytes from there on. The two-space
-// gap between table cells, a cell's pad and the space a line break becomes are
-// all painted text the source does not hold at that spot, so a run across one
-// of them is not one run of the source and must not be merged.
+// paint appends s and merges it into a neighbour of the same role and tint, so
+// a caller paints one run. It merges only when the two runs sit next to each
+// other in the source too: a merged run keeps the offset of the span that opens
+// it, and a reader counts the merged cells as source bytes from there on. The
+// two-space gap between table cells, a cell's pad and the space a line break
+// becomes are all painted text the source does not hold at that spot, so a run
+// across one of them is not one run of the source and must not be merged.
 func paint(out *[]Span, s Span) {
 	if s.Text == "" {
 		return
 	}
-	if n := len(*out); n > 0 && (*out)[n-1].Role == s.Role && adjacent((*out)[n-1], s) {
+	if n := len(*out); n > 0 && (*out)[n-1].Role == s.Role && (*out)[n-1].Tint == s.Tint && adjacent((*out)[n-1], s) {
 		(*out)[n-1].Text += s.Text
 		return
 	}
@@ -394,7 +408,7 @@ func fitSpans(spans []Span, budget int) []Span {
 			continue
 		}
 		budget -= cells.Cells(text)
-		out = append(out, Span{Text: text, Role: s.Role, Src: s.Src})
+		out = append(out, Span{Text: text, Role: s.Role, Src: s.Src, Tint: s.Tint})
 	}
 	return out
 }
