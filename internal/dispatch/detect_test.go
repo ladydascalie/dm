@@ -318,7 +318,8 @@ func TestTheSpawnPathConfigReadTouchesNoConfigStateFile(t *testing.T) {
 	}
 }
 
-// A config that does not parse is the empty node and still touches nothing.
+// A config that does not parse, with no good copy beside it, is the empty node
+// and still touches nothing.
 func TestABrokenConfigFileIsTheEmptyNode(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
@@ -346,5 +347,37 @@ func TestAMissingConfigFileIsTheEmptyNode(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if got := planHarnessDefault(); got != "" {
 		t.Fatalf("planHarnessDefault() = %q, want the empty node", got)
+	}
+}
+
+// A broken config with a good copy beside it gives the node the good copy
+// holds, the same answer the server and the client read, and the read writes
+// neither state file.
+func TestABrokenConfigWithAGoodCopyGivesTheGoodNodesHarness(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	cfgDir := filepath.Join(dir, "dm")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	path := filepath.Join(cfgDir, "config.kdl")
+	if err := os.WriteFile(path, []byte("this is not a node\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if err := os.WriteFile(path+".good", []byte("plan-harness \"sin\"\n"), 0o600); err != nil {
+		t.Fatalf("write good copy: %v", err)
+	}
+	if got := planHarnessDefault(); got != "sin" {
+		t.Fatalf("planHarnessDefault() = %q, want the good copy's sin", got)
+	}
+	if _, err := os.Stat(path + ".error"); !os.IsNotExist(err) {
+		t.Fatalf("the read wrote config.kdl.error (stat err %v)", err)
+	}
+	data, err := os.ReadFile(path + ".good")
+	if err != nil {
+		t.Fatalf("the read removed config.kdl.good: %v", err)
+	}
+	if string(data) != "plan-harness \"sin\"\n" {
+		t.Fatalf("the good copy = %q, want it untouched", data)
 	}
 }
