@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -890,6 +891,175 @@ func TestAgentSetKeySwitchesTheSession(t *testing.T) {
 	}
 	if a.KeyName() != "personal" || a.Key() != "sk-or-personal" {
 		t.Fatalf("a refused switch moved the session: %q, %q", a.KeyName(), a.Key())
+	}
+}
+
+// commandKey writes a one-entry keys block naming command through seamHome and
+// returns what apiKey answered for it. Every case of a !command failure is
+// driven through the real door this way, and nothing reaches the network.
+func commandKey(t *testing.T, command string) (string, error) {
+	t.Helper()
+	seamHome(t, "keys {\n  work \""+command+"\"\n}\n")
+	t.Setenv("OPENROUTER_API_KEY", "")
+	dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dm")
+	fs, err := readSettings(filepath.Join(dir, configName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _, _, err := apiKey(dir, fs)
+	return k, err
+}
+
+// TestLoadConfigKeysBlockCommandError proves a failed !command in the keys
+// block says why: the exit status and the first stderr line, never stdout.
+// Each case runs through apiKey from a seamHome file, so the whole door is
+// exercised and nothing reaches the network.
+func TestLoadConfigKeysBlockCommandError(t *testing.T) {
+	t.Run("a one-line stderr names the reason", func(t *testing.T) {
+		_, err := commandKey(t, "!echo boom >&2; exit 1")
+		if err == nil || err.Error() != "key command: exit status 1: boom" {
+			t.Fatalf("err = %v, want the exit status and the line", err)
+		}
+		// The exit status still reads as itself through the wrap.
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			t.Fatalf("err = %v, want the wrapped exit status", err)
+		}
+	})
+
+	t.Run("a two-line stderr gives only the first line", func(t *testing.T) {
+		_, err := commandKey(t, "!echo first >&2; echo second >&2; exit 1")
+		if err == nil || err.Error() != "key command: exit status 1: first" {
+			t.Fatalf("err = %v, want the first line alone", err)
+		}
+	})
+
+	t.Run("an empty stderr gives the plain exit status", func(t *testing.T) {
+		_, err := commandKey(t, "!exit 1")
+		if err == nil || err.Error() != "key command: exit status 1" {
+			t.Fatalf("err = %v, want no trailing colon", err)
+		}
+		// Whitespace is no output either, so it leaves the same plain message.
+		_, err = commandKey(t, "!printf '   \\n' >&2; exit 1")
+		if err == nil || err.Error() != "key command: exit status 1" {
+			t.Fatalf("err = %v, want whitespace treated as no output", err)
+		}
+	})
+
+	t.Run("a long stderr line is cut and marked", func(t *testing.T) {
+		long := strings.Repeat("a", stderrLineMax+50)
+		_, err := commandKey(t, "!echo "+long+" >&2; exit 1")
+		want := "key command: exit status 1: " + strings.Repeat("a", stderrLineMax) + "..."
+		if err == nil || err.Error() != want {
+			t.Fatalf("err = %v, want the line cut at %d runes", err, stderrLineMax)
+		}
+	})
+
+	t.Run("a zero exit with stderr is a success that prints nothing", func(t *testing.T) {
+		var k string
+		var err error
+		out := captureStderr(t, func() {
+			k, err = commandKey(t, "!echo sk-or-quiet; echo warning >&2")
+		})
+		if err != nil {
+			t.Fatalf("err = %v, want a working command", err)
+		}
+		if k != "sk-or-quiet" {
+			t.Fatalf("key = %q, want the command's stdout", k)
+		}
+		// The child's stderr is captured, not passed on, so a warning from a
+		// command that worked reaches no one.
+		if out != "" {
+			t.Fatalf("stderr = %q, want nothing printed", out)
+		}
+	})
+
+	t.Run("the error holds no stdout bytes", func(t *testing.T) {
+		_, err := commandKey(t, "!echo sk-or-leak; echo boom >&2; exit 1")
+		if err == nil {
+			t.Fatal("a failing command resolved")
+		}
+		if !strings.Contains(err.Error(), "boom") {
+			t.Fatalf("err = %v, want the stderr reason", err)
+		}
+		// stdout may be the secret, so not one byte of it may travel in the
+		// message the views print.
+		if strings.Contains(err.Error(), "sk-or-leak") {
+			t.Fatalf("err = %v, want no stdout in the error", err)
+		}
+	})
+}
+
+// TestLoadConfigKeysBlockCommandErrorControlBytes proves a control byte in a
+// command's stderr never reaches the error text. Both doors print the error raw,
+// so a carriage return would hide the exit status on the row and a CSI or OSC
+// sequence would erase the prefix or write the clipboard.
+func TestLoadConfigKeysBlockCommandErrorControlBytes(t *testing.T) {
+	// The commands are written for /bin/sh, so an escape the KDL scanner has no
+	// spelling for travels as printf's own octal: \\ is one backslash here.
+	tests := []struct {
+		name    string
+		command string
+		want    string
+	}{
+		{
+			"a carriage return leaves a space between the words",
+			"!printf 'x\\\\rKey is fine, nothing wrong' >&2; exit 1",
+			"key command: exit status 1: x Key is fine, nothing wrong",
+		},
+		{
+			"a CSI erase is dropped",
+			"!printf 'x\\\\033[2K\\\\rall good, no problem' >&2; exit 1",
+			"key command: exit status 1: x [2K all good, no problem",
+		},
+		{
+			"an OSC 52 sequence is dropped",
+			"!printf '\\\\033]52;c;c2VjcmV0\\\\007' >&2; exit 1",
+			"key command: exit status 1: ]52;c;c2VjcmV0",
+		},
+		{
+			"a stderr of nothing but controls leaves the plain exit status",
+			"!printf '\\\\r\\\\r' >&2; exit 1",
+			"key command: exit status 1",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := commandKey(t, tc.command)
+			if err == nil {
+				t.Fatal("a failing command resolved")
+			}
+			got := err.Error()
+			if got != tc.want {
+				t.Fatalf("err = %q, want %q", got, tc.want)
+			}
+			// Nothing the terminal would act on survives, and the exit status
+			// is still the first thing the operator reads.
+			for _, r := range got {
+				if r < 0x20 || r == 0x7f || r >= 0x80 && r <= 0x9f {
+					t.Fatalf("err = %q, want no control rune %U", got, r)
+				}
+			}
+			if !strings.HasPrefix(got, "key command: exit status 1") {
+				t.Fatalf("err = %q, want the exit status first", got)
+			}
+		})
+	}
+}
+
+// TestLoadConfigKeysBlockCommandErrorSkipsSaverNote proves os/exec's own
+// omission line is never reported as the command's reason: a command that fills
+// the 32 KiB prefix with spaces has its real reason at the end of the capture.
+func TestLoadConfigKeysBlockCommandErrorSkipsSaverNote(t *testing.T) {
+	_, err := commandKey(t, "!printf '%70000s' '' >&2; echo real reason >&2; exit 1")
+	if err == nil {
+		t.Fatal("a failing command resolved")
+	}
+	if err.Error() != "key command: exit status 1: real reason" {
+		t.Fatalf("err = %q, want the command's own reason", err.Error())
+	}
+	if strings.Contains(err.Error(), "omitting") {
+		t.Fatalf("err = %q, want no saver placeholder", err.Error())
 	}
 }
 
