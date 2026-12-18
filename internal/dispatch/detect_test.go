@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -285,5 +286,65 @@ func TestAnUnreadableConfigIsTheEmptyNode(t *testing.T) {
 	withDefaultConfig(t, nil)
 	if got := planHarnessDefault(); got != "" {
 		t.Fatalf("planHarnessDefault() = %q, want no node", got)
+	}
+}
+
+// A spawn reads the plan-harness node without touching any config state file.
+// The config dir holds a valid config.kdl and a config.kdl.error left by a
+// failed load, and one spawn-path read must leave both, and a config.kdl.good
+// absent: the loaders write those files, so this read does not use them.
+func TestTheSpawnPathConfigReadTouchesNoConfigStateFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	cfgDir := filepath.Join(dir, "dm")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	path := filepath.Join(cfgDir, "config.kdl")
+	if err := os.WriteFile(path, []byte("plan-harness \"sin\"\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if err := os.WriteFile(path+".error", []byte("line 9: unknown node \"x\"\n"), 0o600); err != nil {
+		t.Fatalf("write config error: %v", err)
+	}
+	if got := planHarnessDefault(); got != "sin" {
+		t.Fatalf("planHarnessDefault() = %q, want sin", got)
+	}
+	if _, err := os.Stat(path + ".error"); err != nil {
+		t.Fatalf("the read removed config.kdl.error: %v", err)
+	}
+	if _, err := os.Stat(path + ".good"); !os.IsNotExist(err) {
+		t.Fatalf("the read wrote config.kdl.good (stat err %v)", err)
+	}
+}
+
+// A config that does not parse is the empty node and still touches nothing.
+func TestABrokenConfigFileIsTheEmptyNode(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	cfgDir := filepath.Join(dir, "dm")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	path := filepath.Join(cfgDir, "config.kdl")
+	if err := os.WriteFile(path, []byte("plan-harness \"sin\"\nthis is not a node\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if got := planHarnessDefault(); got != "" {
+		t.Fatalf("planHarnessDefault() = %q, want the empty node", got)
+	}
+	if _, err := os.Stat(path + ".good"); !os.IsNotExist(err) {
+		t.Fatalf("the read wrote config.kdl.good (stat err %v)", err)
+	}
+	if _, err := os.Stat(path + ".error"); !os.IsNotExist(err) {
+		t.Fatalf("the read wrote config.kdl.error (stat err %v)", err)
+	}
+}
+
+// A missing config file is the empty node.
+func TestAMissingConfigFileIsTheEmptyNode(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if got := planHarnessDefault(); got != "" {
+		t.Fatalf("planHarnessDefault() = %q, want the empty node", got)
 	}
 }

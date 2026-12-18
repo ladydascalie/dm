@@ -23,8 +23,26 @@ const harnessEnv = "DM_HARNESS"
 
 // loadDefaultConfig reads the config a plan-harness default comes from. It is a
 // seam so a test hands SpawnMinions a config instead of writing one to disk.
-var loadDefaultConfig = func() *keymap.Config {
-	cfg, _ := keymap.LoadDefaultPath(false)
+var loadDefaultConfig = readDefaultConfig
+
+// readDefaultConfig reads the config file's text and parses it. It writes
+// nothing: keymap.LoadPath saves config.kdl.good on a clean parse, so a lane
+// spawn would rewrite the config state files as a side effect. A missing or
+// unreadable file, and any parse error, give the empty node, because a config
+// must never stop a spawn.
+func readDefaultConfig() *keymap.Config {
+	path, err := keymap.DefaultPath()
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	cfg, err := keymap.ParseConfig(string(data))
+	if err != nil {
+		return nil
+	}
 	return cfg
 }
 
