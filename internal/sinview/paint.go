@@ -1217,34 +1217,36 @@ type segPart struct {
 }
 
 // coverSpan paints one markdown span, cut where the annotate selection covers
-// part of it. The selection is a ground, so the run keeps its foreground,
-// weight and slant and only the covered bytes move to the focus ground. A span
-// with no source rune, or one from another record, is painted whole.
+// part of it. The selection is a solid band: the covered bytes take the accent
+// as their ground and the rail ground as their ink, so no span role colour sits
+// on the band at 2:1 or under, and weight and slant stay. A span with no source
+// rune, or one from another record, is painted whole.
 func (m *model) coverSpan(seq int, span markdown.Span) []segPart {
 	seg := answerSeg(span)
 	from, to, ok := m.selectionCover(seq, span.Src, span.Text)
 	if !ok {
 		return []segPart{{seg: seg, src: span.Src}}
 	}
-	bg := selGround()
 	out := make([]segPart, 0, 3)
 	// The text before the selection, the selection, the text after it. Each
 	// piece carries the offset of its own first rune, so the map stays true
 	// inside a selected span.
 	for _, cut := range []struct {
 		at, end int
-		ground  theme.RGB
+		covered bool
 	}{
-		{0, from, seg.BG},
-		{from, to, bg},
-		{to, len(span.Text), seg.BG},
+		{0, from, false},
+		{from, to, true},
+		{to, len(span.Text), false},
 	} {
 		if cut.at >= cut.end {
 			continue
 		}
 		part := seg
 		part.Text = span.Text[cut.at:cut.end]
-		part.BG = cut.ground
+		if cut.covered {
+			part.FG, part.BG = selInk(), selGround()
+		}
 		src := noOrigin
 		if span.Src != noOrigin {
 			src = span.Src + cut.at

@@ -12,6 +12,7 @@ import (
 
 	"dm/internal/cells"
 	"dm/internal/sin"
+	"dm/internal/theme"
 	"dm/internal/tui"
 )
 
@@ -368,9 +369,15 @@ func TestAnnotateOpensWhileATurnRuns(t *testing.T) {
 	}
 }
 
-// TestAnnotateSelectionPaintsTheFocusGround proves the selected runes of the
-// target answer carry the focus ground and no other answer text changes colour.
-func TestAnnotateSelectionPaintsTheFocusGround(t *testing.T) {
+// TestAnnotateSelectionPaintsTheAccentBand proves the selected runes of the
+// target answer carry the accent band with the rail ink on it, that the band
+// reads far above the rail ground, and that no other answer text takes the
+// band.
+func TestAnnotateSelectionPaintsTheAccentBand(t *testing.T) {
+	rail := th.Palette.RailBG
+	if r := theme.Contrast(rail, th.Palette.BarAccent); r < 4.5 {
+		t.Fatalf("the band on the rail ground = %.2f:1, want >= 4.5:1", r)
+	}
 	for _, cols := range []int{80, 30} {
 		m := annotateModel(t, cols, 24, "The quick brown fox.\n")
 		m.key(tui.Key{Name: "w"}) // The quick
@@ -380,24 +387,31 @@ func TestAnnotateSelectionPaintsTheFocusGround(t *testing.T) {
 		var covered string
 		for _, row := range rows {
 			for _, s := range row {
-				if s.BG == th.Palette.RailFocusBG {
-					grounded++
-					covered += s.Text
+				if s.BG != th.Palette.BarAccent {
+					continue
+				}
+				grounded++
+				covered += s.Text
+				if s.FG != rail {
+					t.Errorf("%d cols: %q on the band has ink %+v, want the rail ground %+v", cols, s.Text, s.FG, rail)
+				}
+				if r := theme.Contrast(s.FG, s.BG); r < 4.5 {
+					t.Errorf("%d cols: %q on the band = %.2f:1, want >= 4.5:1", cols, s.Text, r)
 				}
 			}
 		}
 		if grounded == 0 {
-			t.Fatalf("%d cols: no span carries the selection ground", cols)
+			t.Fatalf("%d cols: no span carries the selection band", cols)
 		}
 		if strings.TrimRight(covered, " ") != "The quick" {
 			t.Errorf("%d cols: the selected runes are %q, want %q", cols, covered, "The quick")
 		}
-		// A closed mode paints no selection ground at all.
+		// A closed mode paints no selection band at all.
 		m.key(tui.Key{Name: "esc"})
 		for _, row := range m.transcript(m.layoutOf().width) {
 			for _, s := range row {
-				if s.BG == th.Palette.RailFocusBG {
-					t.Errorf("%d cols: a closed mode still paints the selection ground on %q", cols, s.Text)
+				if s.BG == th.Palette.BarAccent {
+					t.Errorf("%d cols: a closed mode still paints the selection band on %q", cols, s.Text)
 				}
 			}
 		}

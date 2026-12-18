@@ -150,7 +150,7 @@ The mode swallows every other key, so a stray rune never lands in the line.
 
 `enter` opens a comment on the selection, and the line edits as it always does. `enter` again keeps it. An empty comment is refused and stays in the line, and so is a comment on an empty selection. `esc` drops the half-written comment and keeps the selection. A second `esc` leaves the mode and drops the comments with it. `ctrl+d` drops the comment whose range covers the selection, and drops the last one when none covers it. An empty list says nothing. A session switch leaves the mode too, because the answer it names belongs to the log you left.
 
-The strip above the line shows the annotation count and the keys while you select. While you write, it quotes the selection and names the keys that keep or drop it. The selection paints with the rail's focus ground, and the answer text keeps its own colour.
+The strip above the line shows the annotation count and the keys while you select. While you write, it quotes the selection and names the keys that keep or drop it. The selection paints as a full accent band with the rail ground as its ink, so it reads at every width and no role colour sits on the band.
 
 `ctrl+s` sends every comment as one user turn and leaves the mode. An empty list says there is nothing to send and stays in the mode. A turn in flight refuses with the busy notice and sends nothing.
 

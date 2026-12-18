@@ -453,13 +453,18 @@ func (m *model) selectionCover(seq int, src int, text string) (from, to int, ok 
 	return start - src, end - src, true
 }
 
-// selGround is the theme slot the annotate selection paints with: the rail's one
-// focus ground, the same one a user turn's band wears and the same one the
-// terminal config maps its own selection to. The span keeps its foreground, so a
-// bold run stays bold and a code span keeps its accent, and the ground is what
-// moves: no other answer text changes colour.
+// selGround is the ground the annotate selection paints with: the bar accent,
+// so the band reads at 9.29:1 against the rail ground. The rail's focus ground
+// was the first choice and measured 1.12:1, which the operator could not see.
 func selGround() theme.RGB {
-	return th.Palette.RailFocusBG
+	return th.Palette.BarAccent
+}
+
+// selInk is the text colour on the selection band: the rail ground, which is
+// the only role that holds 4.5:1 on the accent. A selected span keeps its weight
+// and slant, and trades its role colour for the band's one ink.
+func selInk() theme.RGB {
+	return th.Palette.RailBG
 }
 
 // annotateStripTexts are the two lines the annotate strip paints over the
