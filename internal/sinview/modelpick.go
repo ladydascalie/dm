@@ -8,6 +8,8 @@ package sinview
 
 import (
 	"context"
+	"errors"
+	"os"
 	"time"
 
 	"dm/internal/palette"
@@ -70,11 +72,26 @@ func (m *model) openModel() []tui.Cmd {
 			return sin.FetchModels(ctx, key)
 		}
 	}
+	m.catalogReads++
 	m.notice, m.noticeErr = "model: reading the catalog", false
 	return []tui.Cmd{{Read: func() any {
 		models, err := sin.LoadModels(context.Background(), path, time.Now(), fetch)
 		return modelCatalog{models: models, err: err}
 	}}}
+}
+
+// clearCatalog drops the rows this session held and removes the cache without
+// fetching. An absent cache is already clear. A read whose answer has not been
+// applied blocks the whole clear, so it cannot restore stale state afterwards.
+func (m *model) clearCatalog() (string, bool) {
+	if m.catalogReads > 0 {
+		return "catalog read in flight: retry /reload", true
+	}
+	m.models = nil
+	if err := os.Remove(m.catalogPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "catalog removal failed: " + err.Error(), true
+	}
+	return "catalog cleared: the next /model fetches it", false
 }
 
 // canPickModel is the one gate both doors into the list ask: the typed /model

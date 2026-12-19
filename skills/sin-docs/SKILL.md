@@ -199,7 +199,7 @@ The annotate mode owns the keys while it is open, at `/annotate`. It swallows ev
 | `/timeline` | show the session's timetable |
 | `/keybindings` | show the keys the frame answers |
 | `/fold` | fold the conversation into a summary |
-| `/reload` | walk the skill directories again: a skill added mid session is advertised on the next call |
+| `/reload` | reload skills and clear the model catalog cache: the next `/model` fetches it again |
 | `/model` | switch the session's model |
 | `/route` | show the hosts this model could route to |
 | `/reroute` | read the host list again and pin what it ranks |
@@ -210,6 +210,8 @@ The annotate mode owns the keys while it is open, at `/annotate`. It swallows ev
 | `/sessions` | the plural alias that dispatches `/session` |
 
 `/key` with no name opens a picker over the names the `keys` block holds: the line is the filter, `up` / `down` move, `enter` switches, `esc` closes, and the current row is marked `current`. `/key work` switches straight, and the notice names the key it landed on.
+
+`/reload` walks the skill directories again, clears the session's held catalog rows, and removes `<cache>/sin/models.json` without calling the network. The next `/model` fetches and caches the catalog again. An absent cache counts as cleared. If a catalog read is in flight, `/reload` keeps the rows and cache and tells the operator to retry `/reload`, so an old answer cannot restore stale state. The notice keeps the skill report and adds the catalog result or removal error.
 
 `/annotate` opens a mode over the last assistant answer that has content, with its first word selected. An answer still streaming is not a target. A word is a run of letters, digits or underscore. A double click on a word of the last answer selects it and enters the mode when the mode is closed: one click does not, because focusing the pane sends one click too. While the mode is open, one click selects the word under the pointer. A click on an earlier answer changes nothing. The selection is a byte range in the answer's own text, so it survives a rewrap. A second `/annotate` while the mode is open is refused, and an empty comment is refused and stays in the line, and so is a comment on an empty selection.
 
