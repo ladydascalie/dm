@@ -63,11 +63,14 @@ before anything is uploaded. The reader accepts that format, and it refuses a
 missing line, a duplicate and a digest of the wrong shape
 (`internal/release/download.go#Checksum`).
 
-`LICENSE` is published as its own asset beside the four tarballs.
-`checksums.txt` covers the tarballs only, because the licence is not what runs.
-The licence stays out of the archive on purpose. `Extract` refuses a tarball that
-holds a second entry (`internal/release/extract.go#Extract`). A licence inside
-would break the upgrade of every installed binary.
+`LICENSE` and `THIRD_PARTY_NOTICES` are published as their own assets beside the
+four tarballs. `THIRD_PARTY_NOTICES` names every module `go.mod` requires and
+carries its licence text, so a binary dm ships attributes the code it links
+(`internal/release/notices_test.go#TestNoticesNameEveryRequiredModule` keeps it
+honest). `checksums.txt` covers the tarballs only, because neither file is what
+runs. Both files stay out of the archive on purpose. `Extract` refuses a tarball
+that holds a second entry (`internal/release/extract.go#Extract`). A licence or a
+notices file inside would break the upgrade of every installed binary.
 
 The release notes come from the commits between the previous tag and this one.
 `scripts/release-notes.sh` prints `## New in <tag>` and then the groups that hold

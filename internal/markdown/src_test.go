@@ -220,12 +220,17 @@ func TestCodeFenceLineOffsets(t *testing.T) {
 	}
 	last := -1
 	for i, row := range rows[1:] {
-		if len(row) != 1 || row[0].Role != FenceBody {
-			t.Fatalf("row %d = %+v, want one FenceBody span", i+1, row)
+		if len(row) == 0 {
+			t.Fatalf("row %d is empty, want its code spans", i+1)
+		}
+		for _, s := range row {
+			if s.Role != FenceBody {
+				t.Fatalf("row %d span %q has role %v, want FenceBody", i+1, s.Text, s.Role)
+			}
 		}
 		s := row[0]
 		if s.Src == noSrc {
-			t.Errorf("row %d %q names no rune", i+1, s.Text)
+			t.Errorf("row %d %q names no rune", i+1, rowText(row))
 			continue
 		}
 		if !strings.HasPrefix(src[s.Src:], s.Text) {

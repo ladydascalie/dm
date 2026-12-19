@@ -1259,8 +1259,9 @@ func (m *model) coverSpan(seq int, span markdown.Span) []segPart {
 // answerSeg paints one span in sin's own palette: prose in the rail text, the
 // weight and slant the terminal already understands, code, links and the top two
 // heading levels in the accent, the third level and the quiet parts, strike
-// included, dim. No role takes a background: the answer sits on the rail
-// ground.
+// included, dim. A fence body span takes the tint its token came from on top of
+// its role, and a span of TintNone keeps the rail text. No role or tint takes a
+// background: the answer sits on the rail ground.
 func answerSeg(span markdown.Span) segment.Seg {
 	seg := segment.Seg{Text: span.Text, FG: th.Palette.RailText, BG: th.Palette.RailBG}
 	switch span.Role {
@@ -1286,7 +1287,7 @@ func answerSeg(span markdown.Span) segment.Seg {
 	case markdown.FenceLabel:
 		seg.FG = fenceLabelColour()
 	case markdown.FenceBody:
-		seg.FG = th.Palette.RailText
+		seg.FG, seg.Bold = tintPaint(span.Tint)
 	case markdown.Strike:
 		// A struck word is quiet: the text is still read, the mark is not.
 		seg.FG = th.Palette.RailDim
@@ -1295,6 +1296,69 @@ func answerSeg(span markdown.Span) segment.Seg {
 		seg.FG = th.Palette.BarAccent
 	}
 	return seg
+}
+
+// tintPaint is the ink a fence body span takes from the tint its token came
+// from, and whether it takes weight. A tint no ink is named for keeps the rail
+// text, so an unknown language and an unclassified token paint exactly as
+// before. Only a keyword and a diff heading take weight; nothing takes slant,
+// and no tint takes a background.
+func tintPaint(t markdown.Tint) (theme.RGB, bool) {
+	ink, ok := tintInk[t]
+	if !ok {
+		return th.Palette.RailText, false
+	}
+	return ink, t == markdown.TintKeyword || t == markdown.TintHeading
+}
+
+// tintInk is the colour each tint a fence body span can carry is painted in.
+// Every one is a value the theme already holds, so dm keeps its one palette,
+// and every one is measured against the rail ground #14131a on 2026-12-18 to
+// clear WCAG AA 4.5:1:
+//
+//	keyword     BarAccent   9.29:1
+//	type        Accents[1] 11.51:1 (cyan)
+//	string      Accents[5] 10.82:1 (green)
+//	number      Accents[4]  8.68:1 (orange)
+//	comment     Accents[0]  7.98:1 (violet)
+//	function    Accents[3]  7.92:1 (blue)
+//	operator    RailDim     6.07:1
+//	punctuation RailDim     6.07:1
+//	constant    Accents[2]  8.29:1 (magenta)
+//	variable    RailText   15.38:1
+//	deleted     RailDiffDel 7.45:1
+//	inserted    RailDiffAdd 10.86:1
+//	heading     RailHeader  7.94:1
+//	none        RailText   15.38:1
+//
+// The inks separate by hue where the eye must tell two roles apart inside one
+// expression. Measured in CIEDE2000 on 2026-12-18: a number from a constant is
+// 42.2 (orange against magenta, 13.1 before), a comment from the punctuation is
+// 16.4, from the operator 16.4 and from a function name 16.7, against the 0.0 a
+// comment and the punctuation shared before. The theme holds seven hues plus the
+// rails, so 16 is what a muted comment reaches and the smallest gap over two
+// distinct inks is 5.6, string against inserted, which never share a fence: no
+// lexer emits both a Go string and a diff insert.
+//
+// Two roles share one colour where the sharing costs the reader nothing: an
+// operator and punctuation are both the code's quiet scaffolding and share the
+// rail dim, and a heading is the grey the diff lexer alone emits, where an
+// operator never appears.
+var tintInk = map[markdown.Tint]theme.RGB{
+	markdown.TintNone:        th.Palette.RailText,
+	markdown.TintKeyword:     th.Palette.BarAccent,
+	markdown.TintType:        th.Accents[1],
+	markdown.TintString:      th.Accents[5],
+	markdown.TintNumber:      th.Accents[4],
+	markdown.TintComment:     th.Accents[0],
+	markdown.TintFunction:    th.Accents[3],
+	markdown.TintOperator:    th.Palette.RailDim,
+	markdown.TintPunctuation: th.Palette.RailDim,
+	markdown.TintConstant:    th.Accents[2],
+	markdown.TintVariable:    th.Palette.RailText,
+	markdown.TintDeleted:     th.Palette.RailDiffDel,
+	markdown.TintInserted:    th.Palette.RailDiffAdd,
+	markdown.TintHeading:     th.Palette.RailHeader,
 }
 
 // fenceLabelColour is the accent laid low: a fence's language names the block
