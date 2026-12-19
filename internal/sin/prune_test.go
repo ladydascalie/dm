@@ -96,8 +96,10 @@ func TestPruneStateRemovesWhatIsOld(t *testing.T) {
 			t.Errorf("%s is gone, want it kept: it is inside the window", kept)
 		}
 	}
-	if got.Kept != 2 {
-		t.Errorf("Kept = %d, want 2: the young log and the young scratch directory", got.Kept)
+	// Three things stayed: the young log, the workspace directory holding it,
+	// and the young scratch directory.
+	if got.Kept != 3 {
+		t.Errorf("Kept = %d, want 3: the young log, its workspace directory and the young scratch directory", got.Kept)
 	}
 	wantRemoved := map[string]bool{
 		filepath.Join("sessions", "--old--", "20260101-000000.jsonl"):         true,
@@ -885,9 +887,10 @@ func TestPruneStateNeverRemovesANamedRootFile(t *testing.T) {
 }
 
 // TestPruneStateCountsANamedPageOnce proves the report is honest about a named
-// page: one page survives its old log, so Kept reads 1 and not 2. The page was
+// page: one page survives its old log, counted once and not twice. The page was
 // counted once when removePage spared it and again when the entry loop reached
-// it through the orphan branch, which is one survivor counted twice.
+// it through the orphan branch, which is one survivor counted twice. The
+// directory it sits in stays too, so Kept reads 2: the page and the directory.
 func TestPruneStateCountsANamedPageOnce(t *testing.T) {
 	root := t.TempDir()
 	ws := filepath.Join(root, "sessions", "--ws--")
@@ -904,8 +907,8 @@ func TestPruneStateCountsANamedPageOnce(t *testing.T) {
 	if !treeExists(page) {
 		t.Fatalf("the named page is gone, want it kept: %v", got.Removed)
 	}
-	if got.Kept != 1 {
-		t.Errorf("Kept = %d, want 1: one page survived, counted once", got.Kept)
+	if got.Kept != 2 {
+		t.Errorf("Kept = %d, want 2: the page once, and the directory it holds", got.Kept)
 	}
 }
 
@@ -931,5 +934,116 @@ func TestPruneStateCountsANamedPageThatNeverExisted(t *testing.T) {
 	}
 	if got.Kept != 0 {
 		t.Errorf("Kept = %d, want 0: nothing stayed", got.Kept)
+	}
+}
+
+// TestPruneStateCountsADirectoryKeptWhole proves the count for the first of the
+// four workspace returns: a directory the caller named stayed, and Kept counts
+// directories as well as logs and pages.
+func TestPruneStateCountsADirectoryKeptWhole(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	aged(t, filepath.Join(ws, "root"), 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, KeepWhole: []string{ws}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if !treeExists(ws) {
+		t.Fatalf("the kept directory is gone: %v", got.Removed)
+	}
+	if got.Kept != 1 {
+		t.Errorf("Kept = %d, want 1: the directory that stayed", got.Kept)
+	}
+}
+
+// TestPruneStateCountsADirectoryHoldingAKeptLog proves the second: a directory
+// whose log was inside the window stays with it, and Kept counts both.
+func TestPruneStateCountsADirectoryHoldingAKeptLog(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	aged(t, filepath.Join(ws, "20260319-000000.jsonl"), 2*24*time.Hour)
+	aged(t, filepath.Join(ws, "root"), 2*24*time.Hour)
+	stamp(t, ws, 2*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if !treeExists(ws) {
+		t.Fatalf("the directory holding a young log is gone: %v", got.Removed)
+	}
+	if got.Kept != 2 {
+		t.Errorf("Kept = %d, want 2: the young log and the directory holding it", got.Kept)
+	}
+}
+
+// TestPruneStateCountsADirectorySparedByALink proves the third: a directory
+// holding a symlink is left alone, and Kept counts the directory.
+func TestPruneStateCountsADirectorySparedByALink(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	aged(t, filepath.Join(ws, "20250101-000000.jsonl"), 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(ws, "data")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if !treeExists(ws) {
+		t.Fatalf("the directory holding a symlink is gone: %v", got.Removed)
+	}
+	if got.Kept != 1 {
+		t.Errorf("Kept = %d, want 1: the directory spared by its link", got.Kept)
+	}
+}
+
+// TestPruneStateCountsAPageBesideALiveLog proves the fourth: a page whose log is
+// still there is skipped by the page branch, and Kept counts the page, the log
+// and the directory.
+func TestPruneStateCountsAPageBesideALiveLog(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	aged(t, filepath.Join(ws, "20260319-000000.jsonl"), 2*24*time.Hour)
+	aged(t, filepath.Join(ws, "20260319-000000.timeline.html"), 2*24*time.Hour)
+	aged(t, filepath.Join(ws, "root"), 2*24*time.Hour)
+	stamp(t, ws, 2*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if !treeExists(ws) {
+		t.Fatalf("the directory is gone: %v", got.Removed)
+	}
+	if got.Kept != 3 {
+		t.Errorf("Kept = %d, want 3: the young log, the page beside it and the directory", got.Kept)
+	}
+}
+
+// TestPruneStateCountsTheDoorsOwnDirectory pins the shape the door actually
+// sends: the workspace sessions directory goes in Keep, its old log goes, the
+// directory stays, and Kept counts that directory. Before this unit the count
+// read 0 here, which is the review's last repro.
+func TestPruneStateCountsTheDoorsOwnDirectory(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	aged(t, filepath.Join(ws, "20250101-000000.jsonl"), 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, Keep: []string{ws}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if !treeExists(ws) {
+		t.Fatalf("the kept directory is gone: %v", got.Removed)
+	}
+	if got.Kept != 1 {
+		t.Errorf("Kept = %d, want 1: the directory that stayed", got.Kept)
 	}
 }

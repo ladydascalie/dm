@@ -55,8 +55,11 @@ type PruneReport struct {
 	// the order the walk found it. A directory's row stands for the whole
 	// subtree it took, the workspace directory's root file included.
 	Removed []string
-	// Kept is how many logs and directories stayed: they were inside the
-	// window, or they are ones this run named.
+	// Kept is how many things stayed: every log, timeline page and directory
+	// that was inside the window, was one this run named, or held something that
+	// was, counted once each. A directory that stayed is one of them, so a
+	// directory the caller named reads as kept even when every log in it went.
+	// What the pass removed is Removed, not a subtraction from this.
 	Kept int
 	// Skipped reports that the stamp is younger than a day, so the pass walked
 	// nothing and the other two fields are empty.
@@ -264,6 +267,8 @@ func (p *pruner) pruneWorkspace(dir string) {
 				p.report.Kept++
 			}
 		}
+		// The directory stayed as well, and Kept counts directories.
+		p.report.Kept++
 		return
 	}
 	removed := 0
@@ -300,6 +305,9 @@ func (p *pruner) pruneWorkspace(dir string) {
 			// it, so its own ModTime does, the way it does for a directory. A
 			// page whose log is still there is left to the log's own rule.
 			if _, err := os.Lstat(strings.TrimSuffix(path, ".timeline.html") + ".jsonl"); err == nil {
+				// Its log is still there, so the log's own rule decided and the
+				// log branch counted that log. The page stayed with it.
+				p.report.Kept++
 				continue
 			}
 			info, err := os.Lstat(path)
@@ -320,6 +328,7 @@ func (p *pruner) pruneWorkspace(dir string) {
 	// directory this run named is spared, because the run is about to write a
 	// log into it.
 	if p.named(dir) {
+		p.report.Kept++
 		return
 	}
 	left, err := os.ReadDir(dir)
@@ -329,6 +338,7 @@ func (p *pruner) pruneWorkspace(dir string) {
 	}
 	for _, e := range left {
 		if !e.IsDir() && strings.HasSuffix(e.Name(), ".jsonl") {
+			p.report.Kept++
 			return
 		}
 	}
@@ -347,6 +357,7 @@ func (p *pruner) pruneWorkspace(dir string) {
 		return
 	}
 	if linked || p.holdsNamed(dir) {
+		p.report.Kept++
 		return
 	}
 	if youngest.IsZero() && removed == 0 {
