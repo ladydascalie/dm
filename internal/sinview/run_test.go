@@ -407,3 +407,60 @@ func TestPruneOptionsOnAResumeDoorWithANamedSession(t *testing.T) {
 		}
 	}
 }
+
+// TestPruneStateJoinWaitsForTheWalk proves the join pruneState returns really
+// waits: the walk has finished removing an old log by the time the join
+// returns. Without the join the walk is still running when the caller gets
+// control back, which is what let a test's TempDir cleanup race the stamp write
+// and fail with "directory not empty".
+func TestPruneStateJoinWaitsForTheWalk(t *testing.T) {
+	state := t.TempDir()
+	cfg := sin.Config{Workspace: t.TempDir(), State: state, StateDaysKept: 30}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One old log in another workspace, which the walk removes.
+	oldLog := filepath.Join(state, "sessions", "--elsewhere--", "20250101-000000.jsonl")
+	if err := os.MkdirAll(filepath.Dir(oldLog), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldLog, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-90 * 24 * time.Hour)
+	if err := os.Chtimes(oldLog, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	join := pruneState(cfg, sessions, "", false)
+	join()
+
+	if _, err := os.Stat(oldLog); err == nil {
+		t.Fatal("the old log is still there after the join returned: the join does not wait for the walk")
+	}
+}
+
+// TestRunLeavesTheStateRootQuiescent proves the door's own join: after Run
+// returns, removing the state root always succeeds, because nothing is still
+// writing under it. Without the join the walk writes prune.stamp while the
+// caller is already deleting, and this fails with "directory not empty" the way
+// t.TempDir did.
+func TestRunLeavesTheStateRootQuiescent(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		state := t.TempDir()
+		config := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", state)
+		t.Setenv("XDG_CONFIG_HOME", config)
+		t.Setenv("OPENROUTER_API_KEY", "test")
+		var buf bytes.Buffer
+		if code := Run(t.Context(), Options{Once: true, Width: 40, Height: 8, Session: "work", Out: &buf}); code != 0 {
+			t.Fatalf("run %d: Run returned %d", i, code)
+		}
+		// The walk must be done: every file under the state root is now quiet,
+		// so a strict removal of the root cannot meet a late write.
+		if err := os.RemoveAll(filepath.Join(state, "sin")); err != nil {
+			t.Fatalf("run %d: state root is not quiescent after Run returned: %v", i, err)
+		}
+	}
+}

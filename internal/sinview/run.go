@@ -215,11 +215,14 @@ func Run(ctx context.Context, o Options) int {
 		m.session = id
 	}
 
-	// The janitor trims the state tree in the background, so the operator is
+	// The janitor trims the state tree behind the frame, so the operator is
 	// typing before it finishes. It is best effort and it is silent: a prune
 	// that fails must not take the frame down and must not write to the
-	// terminal, so there is no error path out of here at all.
-	pruneState(cfg, sessions, id, interactive && o.Resume)
+	// terminal, so there is no error path out of here at all. The join below
+	// runs on the way out of Run, not on the way in, so nothing waits for the
+	// walk while the session is live.
+	joinPrune := pruneState(cfg, sessions, id, interactive && o.Resume)
+	defer joinPrune()
 
 	if !interactive {
 		log, err := sin.OpenSession(sessions, id)
@@ -328,17 +331,33 @@ func pruneOptions(cfg sin.Config, sessions, id string, picker bool) sin.PruneOpt
 	return o
 }
 
-// pruneState trims the state tree in one goroutine, so the operator is typing
-// before the walk ends. It writes nothing anywhere: a janitor that fails is not
-// a failed sin start, and a line on the terminal would land on the frame the
-// loop is painting. The walk keeps this run's own workspace directory, its log,
-// the page beside the log and its scratch directory, so a resumed conversation
+// pruneState starts the walk in one goroutine and returns the function that
+// joins it. It writes nothing anywhere: a janitor that fails is not a failed
+// sin start, and a line on the terminal would land on the frame the loop is
+// painting. The walk keeps this run's own workspace directory, its log, the
+// page beside the log and its scratch directory, so a resumed conversation
 // cannot be deleted under the session that resumed it.
-func pruneState(cfg sin.Config, sessions, id string, picker bool) {
+//
+// The walk is off the frame path but not off the door's: Run defers the join,
+// so the state root is quiescent by the time Run returns. Both halves matter.
+// Off the frame path is what lets the operator type while a big tree is walked.
+// The join is what stops a caller that removes the state root right after Run
+// returns, a test's TempDir cleanup or a script, from racing the walk: without
+// it the stamp lands mid-delete and t.TempDir fails with "directory not empty",
+// and the walk can remove files the caller has just made.
+//
+// The join is safe for the live view because the live view never calls it. The
+// frame and the turn run inside tui.Run, which returns only when the operator
+// quits or the context ends; the join is a deferred call in Run, so it runs
+// after the screen is gone and nothing is painting.
+func pruneState(cfg sin.Config, sessions, id string, picker bool) func() {
 	o := pruneOptions(cfg, sessions, id, picker)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		_, _ = sin.PruneState(cfg.State, time.Now(), o)
 	}()
+	return func() { <-done }
 }
 
 // agentWiring groups what the live view adds to a command's options: the stream
