@@ -546,14 +546,14 @@ The marks are defined by the semantic prompts proposal: https://gitlab.freedeskt
 | `$DM_STATE/sessions/<name>/panes/<id>.log` | Pane output log. |
 | `$XDG_CONFIG_HOME/dm/config.kdl` | Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-width, padding, history-lines, glyphs, window-label, dashboard-preview, palette-rows, ask-rows, ask-cols, ask-split, diff-command, web-addr, web-token, web-auto, plan-harness, dashboard-layout, dashboard-peek, shelf-layout, shelf-size, float-shadow and theme name; written on first run. |
 | `$XDG_CONFIG_HOME/dm/themes/<name>.kdl` | Theme palette, accents, glyphs and state styles. |
-| `$XDG_CONFIG_HOME/dm/sin.kdl` | sin's settings: model, turn-limit, rounds, route-context, runtime, mcp-config, skills-hide, keys and default-key. sin reads it and never writes it. |
+| `$XDG_CONFIG_HOME/dm/sin.kdl` | sin's settings: model, turn-limit, rounds, state-days-kept, route-context, runtime, mcp-config, skills-hide, keys and default-key. sin reads it and never writes it. |
 | `$XDG_CONFIG_HOME/dm/sin-system.md` | sin's system prompt, in place of the embedded one. |
 | `$XDG_CONFIG_HOME/dm/sin-key` | sin's OpenRouter key, or a !command whose output is the key. |
 | `$XDG_CONFIG_HOME/dm/sin-mcp.json` | sin's MCP server list, in the shape every MCP client uses. |
 | `$XDG_CONFIG_HOME/dm/sin-tools/` | sin's own sin-tool-* wrappers; sin reads this directory and never writes it. |
 | `$XDG_STATE_HOME/sin/tools/` | The sin-tool-* wrappers sin ships, materialized on first use. |
 | `$XDG_STATE_HOME/sin/sessions/<workspace>/<session>.jsonl` | One sin conversation: a workspace's session log, one JSON record per line. |
-| `$XDG_STATE_HOME/sin/scratch/<session>/` | The files sin's tools write for one session, such as a code tool's script and its output. |
+| `$XDG_STATE_HOME/sin/scratch/<workspace>/<session>/` | The files sin's tools write for one session, such as a code tool's script and its output, keyed by workspace then session so two checkouts cannot share one. |
 | `$XDG_STATE_HOME/sin/mcp.log` | One line per MCP handshake and failure, rolled to mcp.log.1 at 5 MiB. |
 | `$XDG_CACHE_HOME/sin/models.json` | The OpenRouter model catalog: what sin measures a prompt against and names in its header. |
 | `$DM_STATE/sessions/<name>/mcp.sock` | Unix socket the MCP pool sin's host serves for the dm session listens on. |

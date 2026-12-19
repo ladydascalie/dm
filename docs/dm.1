@@ -1890,7 +1890,7 @@ Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-w
 Theme palette, accents, glyphs and state styles.
 .TP
 \fB$XDG_CONFIG_HOME/dm/sin.kdl\fP
-sin's settings: model, turn-limit, rounds, route-context, runtime, mcp-config, skills-hide, keys and default-key. sin reads it and never writes it.
+sin's settings: model, turn-limit, rounds, state-days-kept, route-context, runtime, mcp-config, skills-hide, keys and default-key. sin reads it and never writes it.
 .TP
 \fB$XDG_CONFIG_HOME/dm/sin-system.md\fP
 sin's system prompt, in place of the embedded one.
@@ -1910,8 +1910,8 @@ The sin-tool-* wrappers sin ships, materialized on first use.
 \fB$XDG_STATE_HOME/sin/sessions/<workspace>/<session>.jsonl\fP
 One sin conversation: a workspace's session log, one JSON record per line.
 .TP
-\fB$XDG_STATE_HOME/sin/scratch/<session>/\fP
-The files sin's tools write for one session, such as a code tool's script and its output.
+\fB$XDG_STATE_HOME/sin/scratch/<workspace>/<session>/\fP
+The files sin's tools write for one session, such as a code tool's script and its output, keyed by workspace then session so two checkouts cannot share one.
 .TP
 \fB$XDG_STATE_HOME/sin/mcp.log\fP
 One line per MCP handshake and failure, rolled to mcp.log.1 at 5 MiB.
