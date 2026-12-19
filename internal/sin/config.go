@@ -73,6 +73,11 @@ type Config struct {
 	// file it lives in is untouched, so pi keeps advertising the skills this
 	// runtime does not pay for on every call.
 	SkillsHide []string
+	// StateDaysKept is how old a log or a scratch directory must be before the
+	// janitor removes it. It is a count, never a switch: a value below one is
+	// refused where it is written, and the file's absence runs at
+	// StateDaysKeptDefault.
+	StateDaysKept int
 	// OtelEndpoint is SIN_OTEL_ENDPOINT: the collector sin sends its spans to.
 	// Empty is off, which is the default, and it is never a config error: the
 	// exporter reports a bad endpoint itself, and a broken trace must not stop
@@ -191,6 +196,9 @@ type fileSettings struct {
 	Runtime    string
 	// MCPConfig moves the MCP file a run reads.
 	MCPConfig string
+	// StateDaysKept is the pruner's window, in days. Nil is a file that names
+	// none, which runs at StateDaysKeptDefault.
+	StateDaysKept *int
 	// SkillsHide are the skills sin keeps out of the advertisement.
 	SkillsHide []string
 	// Keys is the keys block, in file order. A block with no children is no
@@ -209,11 +217,12 @@ type fileSettings struct {
 func LoadConfig() (Config, error) {
 	dir := dmConfigDir()
 	c := Config{
-		Model:      os.Getenv("SIN_MODEL"),
-		Dir:        dir,
-		State:      filepath.Join(stateHome(), "sin"),
-		Runtime:    RuntimeAuto,
-		RouteFloor: RouteFloorDefault,
+		Model:         os.Getenv("SIN_MODEL"),
+		Dir:           dir,
+		State:         filepath.Join(stateHome(), "sin"),
+		Runtime:       RuntimeAuto,
+		RouteFloor:    RouteFloorDefault,
+		StateDaysKept: StateDaysKeptDefault,
 	}
 	fs, err := readSettings(filepath.Join(dir, configName))
 	if err != nil {
@@ -224,6 +233,9 @@ func LoadConfig() (Config, error) {
 	}
 	if fs.RouteFloor != nil {
 		c.RouteFloor = *fs.RouteFloor
+	}
+	if fs.StateDaysKept != nil {
+		c.StateDaysKept = *fs.StateDaysKept
 	}
 	c.SkillsHide = fs.SkillsHide
 	// The block is carried whether or not the session runs on one of its keys:
@@ -450,7 +462,7 @@ func parseSettings(src string) (fileSettings, error) {
 			return fs, refusal(t.Line, "budget is gone: sin warns on the model's window and folds only when you ask")
 		}
 		switch t.Value {
-		case "model", "turn-limit", "rounds", "route-context", "runtime", "mcp-config", "skills-hide", "keys", "default-key":
+		case "model", "turn-limit", "rounds", "state-days-kept", "route-context", "runtime", "mcp-config", "skills-hide", "keys", "default-key":
 		default:
 			return fs, refusal(t.Line, "unknown node %q", t.Value)
 		}
@@ -592,7 +604,7 @@ func keyNamed(keys []KeyEntry, name string) (KeyEntry, bool) {
 
 // setSetting assigns one node's value. A model and a runtime are strings; a
 // turn limit is a non-negative integer, quoted or bare; a round count is an
-// integer of at least one.
+// integer of at least one; so is the pruner's window in days.
 func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 	switch name {
 	case "default-key":
@@ -654,6 +666,16 @@ func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 			return refusal(v.Line, "rounds wants a whole number of rounds, at least 1, got %q", v.Value)
 		}
 		fs.Rounds = &n
+		return nil
+	}
+	if name == "state-days-kept" {
+		// The window is a count of days with the same floor as the round cap
+		// and no off switch: zero would make every log old, so it is refused
+		// where it is written rather than read as "keep nothing".
+		if err != nil || n < 1 {
+			return refusal(v.Line, "state-days-kept wants a whole number of days, at least 1, got %q", v.Value)
+		}
+		fs.StateDaysKept = &n
 		return nil
 	}
 	if err != nil || n < 0 {

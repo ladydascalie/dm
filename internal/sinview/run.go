@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -214,6 +215,12 @@ func Run(ctx context.Context, o Options) int {
 		m.session = id
 	}
 
+	// The janitor trims the state tree in the background, so the operator is
+	// typing before it finishes. It is best effort and it is silent: a prune
+	// that fails must not take the frame down and must not write to the
+	// terminal, so there is no error path out of here at all.
+	pruneState(cfg, sessions, id)
+
 	if !interactive {
 		log, err := sin.OpenSession(sessions, id)
 		if err != nil {
@@ -278,6 +285,30 @@ func refuseConfig(errOut io.Writer, err error) bool {
 	}
 	fmt.Fprintf(errOut, "sin: %v\n", err)
 	return true
+}
+
+// pruneState trims the state tree in one goroutine, so the operator is typing
+// before the walk ends. It writes nothing anywhere: a janitor that fails is not
+// a failed sin start, and a line on the terminal would land on the frame the
+// loop is painting. The walk keeps this run's own workspace directory, its log,
+// the page beside the log and its scratch directory, so a resumed conversation
+// cannot be deleted under the session that resumed it.
+func pruneState(cfg sin.Config, sessions, id string) {
+	// The workspace directory holds the log this run is about to write, so it
+	// stays whatever its age, and so does the run's scratch directory.
+	keep := []string{sessions}
+	if id != "" {
+		keep = append(keep,
+			filepath.Join(sessions, id+".jsonl"),
+			filepath.Join(sessions, id+".timeline.html"),
+		)
+		if dir := sin.ScratchDir(cfg.State, id); dir != "" {
+			keep = append(keep, dir)
+		}
+	}
+	go func() {
+		_, _ = sin.PruneState(cfg.State, time.Now(), sin.PruneOptions{Days: cfg.StateDaysKept, Keep: keep})
+	}()
 }
 
 // agentWiring groups what the live view adds to a command's options: the stream
