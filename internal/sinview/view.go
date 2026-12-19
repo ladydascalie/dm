@@ -240,6 +240,9 @@ type model struct {
 	modelSel    int
 	catalogPath string
 	catalog     sin.ModelFetcher
+	// catalogReads counts reads whose answers have not reached apply. /reload
+	// refuses while it is nonzero, so an old answer cannot restore rows or cache.
+	catalogReads int
 	// modelHeld is the line the field carried when the list opened, put back
 	// when it closes. The line here is a search, so a message that was being
 	// composed keeps its meaning and comes back.
@@ -1406,6 +1409,9 @@ func (m *model) apply(msg any) {
 			m.applyRoute(v)
 		}
 	case modelCatalog:
+		if m.catalogReads > 0 {
+			m.catalogReads--
+		}
 		m.applyCatalog(v)
 	case filesListed:
 		m.applyFiles(v)
@@ -1645,7 +1651,7 @@ var commandTable = []commandEntry{
 	{Name: "/timeline", Hint: "show the session's timetable", Reads: true},
 	{Name: "/keybindings", Hint: "show the keys the frame answers", Reads: true},
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
-	{Name: "/reload", Hint: "reload the skill list: pick up skills added mid session"},
+	{Name: "/reload", Hint: "reload skills and clear the model catalog cache"},
 	{Name: "/model", Hint: "switch the session's model"},
 	{Name: "/route", Hint: "show the hosts this model could route to", Reads: true},
 	{Name: "/reroute", Hint: "read the host list again and pin what it ranks"},
@@ -2027,9 +2033,9 @@ func (m *model) showSystemPrompt() {
 }
 
 // reloadSkills walks the skill directories again mid session, so a skill
-// installed while the frame was open is advertised on the next call. It answers
-// with one notice line naming what arrived, what left and the total, because a
-// reload that said nothing would read the same as one that found nothing.
+// installed while the frame was open is advertised on the next call. It also
+// drops the catalog rows and cache, so the next /model reads the provider again.
+// A catalog read still out keeps both: its old answer must not undo the clear.
 func (m *model) reloadSkills() {
 	if m.agent == nil {
 		m.notice, m.noticeErr = "no session open", true
@@ -2051,7 +2057,8 @@ func (m *model) reloadSkills() {
 	if len(changed.Added) == 0 && len(changed.Removed) == 0 {
 		msg += "  unchanged"
 	}
-	m.notice, m.noticeErr = msg, false
+	catalogMsg, catalogErr := m.clearCatalog()
+	m.notice, m.noticeErr = msg+"; "+catalogMsg, catalogErr
 }
 
 // keyEntry is one key the frame answers and what it does, as the panel prints

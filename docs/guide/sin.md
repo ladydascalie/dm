@@ -89,7 +89,7 @@ The annotate mode owns the keys while it is open, and swallows every other key. 
 | `/timeline` | show the session's timetable |
 | `/keybindings` | show the keys the frame answers |
 | `/fold` | fold the conversation into a summary |
-| `/reload` | walk the skill directories again: a skill added mid session is advertised on the next call |
+| `/reload` | reload skills and clear the model catalog cache: the next `/model` fetches it again |
 | `/model` | switch the session's model |
 | `/route` | show the hosts this model could route to |
 | `/reroute` | read the host list again and pin what it ranks |
@@ -98,6 +98,8 @@ The annotate mode owns the keys while it is open, and swallows every other key. 
 | `/annotate` | annotate the last answer; `/comment` is the alias |
 
 `/sessions` is the plural that dispatches `/session`. `/comment` dispatches `/annotate`.
+
+`/reload` walks the skill directories again and clears the catalog rows this session holds. It removes `<cache>/sin/models.json` without calling the network, so the next `/model` fetches the provider catalog and writes the cache again. An absent cache counts as cleared. If a catalog read is still in flight, `/reload` keeps the rows and cache and asks you to retry `/reload`, so an old answer cannot restore stale state. The notice reports the skill reload and either the catalog clear or the removal error.
 
 `/timeline` builds the timetable from the log and puts it over the transcript. Inside that panel `b` writes the same table to a page beside the log and opens it in the browser. The page opens held still, so you can read an expanded row. Press `b` again to follow the running turn, then reload the tab once. Press `s` to stop the page from either live state. `pgup` and `pgdown` scroll, and any other key closes the panel.
 
