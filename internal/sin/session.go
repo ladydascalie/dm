@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -172,6 +173,17 @@ func sessionKey(abs string) string {
 
 // OpenSession opens the log for id under dir, creating it, and replays it. dir
 // is a workspace's session root, never the whole state root.
+//
+// Opening touches the log, so its ModTime is the moment its run opened it. That
+// is what makes state-days-kept mean "nobody opened this in that many days",
+// which is the claim the docs make, instead of "nobody wrote to it": an
+// O_APPEND open refreshes nothing, so a log a pane held open for a month was as
+// old as its last record and the pruner took it from under a live pane.
+//
+// What it does not cover: the touch is at open and not a heartbeat, so a pane
+// that has been idle longer than the window after it opened still ages out.
+// That is the accepted cost of a rule that reads ModTime and nothing else, and
+// the docs say so.
 func OpenSession(dir, id string) (*Session, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -181,6 +193,15 @@ func OpenSession(dir, id string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The open is the touch. ModTime is the pruner's only judge, and Futimes
+	// takes both times, so both are set to now: reading the old access time back
+	// would need a Stat_t field that linux and darwin spell differently, and no
+	// reader of a log looks at it. A failure here is not a failure to open: the
+	// log is ours and the session runs, and the worst case is the older
+	// behaviour. The time is set on the descriptor we hold, so no name can steer
+	// it.
+	now := syscall.NsecToTimeval(time.Now().UnixNano())
+	_ = syscall.Futimes(int(f.Fd()), []syscall.Timeval{now, now})
 	s := &Session{id: id, file: f, notes: map[string]string{}, files: map[string]string{}, loaded: map[string]bool{}, waiting: map[string]time.Time{}}
 	if err := s.load(); err != nil {
 		_ = f.Close()

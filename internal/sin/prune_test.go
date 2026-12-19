@@ -691,3 +691,113 @@ func TestPruneStateRemovesAnOrphan(t *testing.T) {
 		t.Error("a young orphan page is gone, want it kept: it is inside the window")
 	}
 }
+
+// TestPruneStateSparesALogAnotherRunOpened proves the window means what the
+// docs say: nobody opened this log inside state-days-kept. Opening a log
+// touches it, so a log another pane holds open is never older than that pane's
+// open time, and a pass with a keep list that names only its own session leaves
+// it alone.
+func TestPruneStateSparesALogAnotherRunOpened(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--shared--")
+	held := filepath.Join(ws, "20260101-000000.jsonl")
+	aged(t, held, 40*24*time.Hour)
+
+	// Pane 1 opens the old log. That open is the touch.
+	s, err := OpenSession(ws, "20260101-000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	// Pane 2 is a different run in a different workspace: its keep list names
+	// its own session root only, so nothing about pane 1's log is spared by name.
+	other := filepath.Join(root, "sessions", "--other--")
+	if _, err := PruneState(root, time.Now(), PruneOptions{
+		Days: 30,
+		Keep: []string{other},
+	}); err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if !treeExists(held) {
+		t.Error("the walk removed a log another run holds open, want it spared: its open touched it")
+	}
+}
+
+// TestPruneStateRemovesADirectoryThisPassEmptied proves the other half of the
+// directory rule: a workspace directory whose last log this pass removed goes,
+// because nothing is left inside it to be younger than the window. Removing the
+// log resets the directory's own stamp to now, so the directory cannot be
+// judged on that stamp; the emptiness is what decides it.
+func TestPruneStateRemovesADirectoryThisPassEmptied(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	aged(t, filepath.Join(ws, "20250101-000000.jsonl"), 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if treeExists(ws) {
+		t.Errorf("an old directory this pass emptied of its last log survived: %v", got.Removed)
+	}
+}
+
+// TestPruneStateJudgesAnEmptyDirectoryOnItsOwnStamp proves the caller's side of
+// the zero youngest: a directory that was already empty when the pass arrived
+// has nothing inside to judge, so its own stamp decides, and a freshly made one
+// is spared while an old one goes.
+func TestPruneStateJudgesAnEmptyDirectoryOnItsOwnStamp(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := PruneState(root, pruneNow, PruneOptions{Days: 30}); err != nil {
+		t.Fatalf("PruneState: %v", err)
+	} else if !treeExists(ws) {
+		t.Errorf("a freshly made empty directory was taken: %v", got.Removed)
+	}
+
+	stamp(t, ws, 90*24*time.Hour)
+	if got, err := PruneState(root, pruneNow.Add(48*time.Hour), PruneOptions{Days: 30}); err != nil {
+		t.Fatalf("PruneState: %v", err)
+	} else if treeExists(ws) {
+		t.Errorf("an old empty directory survived: %v", got.Removed)
+	}
+}
+
+// TestPruneStateKeepsAYoungPageAndItsDirectory proves the count the report
+// keeps is true: a page inside the window is counted kept, so it must not then
+// be removed in the same pass with the directory around it.
+func TestPruneStateKeepsAYoungPageAndItsDirectory(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	oldLog := filepath.Join(ws, "20250101-000000.jsonl")
+	aged(t, oldLog, 90*24*time.Hour)
+	// A page with no log beside it, inside the window.
+	youngPage := filepath.Join(ws, "20250102-000000.timeline.html")
+	aged(t, youngPage, 2*24*time.Hour)
+	stamp(t, ws, 2*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if treeExists(oldLog) {
+		t.Error("the old log is still there, want it removed")
+	}
+	if !treeExists(youngPage) {
+		t.Errorf("a page inside the window is gone, want it kept: %v", got.Removed)
+	}
+	if !treeExists(ws) {
+		t.Error("the workspace directory is gone, want it kept: it holds a young page")
+	}
+	// Two things stayed: the page, counted when the entry loop judged it inside
+	// the window, and the directory the pass then refused to remove.
+	if got.Kept != 2 {
+		t.Errorf("Kept = %d, want 2: the young page and the directory it holds", got.Kept)
+	}
+}

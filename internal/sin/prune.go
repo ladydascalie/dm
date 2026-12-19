@@ -232,16 +232,18 @@ func (p *pruner) linkedRoot(dir string) bool {
 }
 
 // pruneWorkspace prunes one workspace directory: its old logs, the page beside
-// each, an old page whose log has already gone, and then the directory itself
-// once no log is left in it.
+// each, an old page whose log has already gone, and the directory itself once
+// no log is left in it and everything still inside it is older than the window.
 //
-// Two ways a directory goes. One whose last log went in this pass goes as it
-// always has: it is a name with nothing behind it. One that held no log when
-// the pass arrived is an orphan, whose log went in an earlier pass or was
-// deleted by the picker, and it is judged on the newest thing inside it the way
-// a scratch directory is. Without the second rule an orphan stays for ever,
-// because the walk only ever removed a directory whose last log it removed
-// itself.
+// One rule decides the directory and it covers both shapes: a directory whose
+// last log this pass removed goes once its remaining entries are old, and a
+// directory that already held no log when the pass arrived, an orphan whose log
+// went in an earlier pass or was deleted by the picker, is judged the same way.
+// Without the second shape an orphan stayed for ever, because the walk only
+// ever removed a directory whose last log it removed itself. And judging on the
+// entries rather than on the directory's own stamp is what keeps a young page
+// safe: removing its log moves the directory's stamp to now, so its own stamp
+// says nothing about the page still inside it.
 func (p *pruner) pruneWorkspace(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -325,18 +327,16 @@ func (p *pruner) pruneWorkspace(dir string) {
 			return
 		}
 	}
-	// No log is left. A directory whose last log went in this pass still goes,
-	// as it always has: it is a name with nothing behind it. A directory that
-	// held no log when the pass arrived is an orphan, whose log went in an
-	// earlier pass or was deleted by the picker, so it is judged on the newest
-	// thing inside it the way a scratch directory is. Removing a log moves the
-	// directory's own stamp, so the newest check alone would keep the first of
-	// those for ever.
+	// No log is left, so the directory is judged the way a scratch directory is:
+	// it goes only once everything inside it is older than the window. A page
+	// the loop above counted kept is one of those things, so a page inside the
+	// window holds its directory: removing the directory would take the page
+	// with it and make PruneReport.Kept a lie.
 	//
-	// The newest check does double duty: a directory holding a symlink reports
-	// linked and is left alone, because removing it would take the link with it
-	// and a link is not sin's to remove.
-	newest, linked, err := p.newest(dir)
+	// The check does double duty as before: a directory holding a symlink comes
+	// back linked and is left alone, because removing it would take the link
+	// with it and a link is not sin's to remove.
+	youngest, linked, err := p.youngestEntry(dir)
 	if err != nil {
 		p.fail(dir, err)
 		return
@@ -344,7 +344,20 @@ func (p *pruner) pruneWorkspace(dir string) {
 	if linked {
 		return
 	}
-	if removed == 0 && !newest.Before(p.cutoff) {
+	if youngest.IsZero() && removed == 0 {
+		// Empty when the pass arrived, so there is nothing inside to judge: its
+		// own stamp decides, which is young for a directory something just made.
+		info, err := os.Lstat(dir)
+		if err != nil {
+			p.fail(dir, err)
+			return
+		}
+		youngest = info.ModTime()
+	}
+	// A zero youngest means this pass emptied the directory: nothing inside it
+	// is younger than the window, and the removal reset the directory's own
+	// stamp to now, so that stamp is no evidence either. It goes.
+	if !youngest.Before(p.cutoff) {
 		p.report.Kept++
 		return
 	}
@@ -353,6 +366,48 @@ func (p *pruner) pruneWorkspace(dir string) {
 		return
 	}
 	p.record(dir)
+}
+
+// youngestEntry is the youngest ModTime among the entries directly inside dir,
+// and whether any of them is a symlink. Both are reported from the entries, and
+// dir's own stamp is deliberately not one of them: removing an entry moves its
+// parent directory's ModTime to now, so counting the directory itself would
+// make a directory this pass just shrank read as young and stay for ever.
+//
+// The zero time means the directory holds no entries at all: the caller decides
+// what an empty directory means, because this pass emptying one and finding one
+// already empty are different facts.
+func (p *pruner) youngestEntry(dir string) (youngest time.Time, linked bool, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		if e.Type()&os.ModeSymlink != 0 {
+			linked = true
+			continue
+		}
+		if e.IsDir() {
+			sub, subLink, err := p.newest(path)
+			if err != nil {
+				return youngest, linked, err
+			}
+			linked = linked || subLink
+			if sub.After(youngest) {
+				youngest = sub
+			}
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			return youngest, linked, err
+		}
+		if fi.ModTime().After(youngest) {
+			youngest = fi.ModTime()
+		}
+	}
+	return youngest, linked, nil
 }
 
 // removePage removes the timeline page beside a log this pass just removed. The
