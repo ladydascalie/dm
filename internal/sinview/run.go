@@ -302,8 +302,12 @@ func pruneState(cfg sin.Config, sessions, id string) {
 			filepath.Join(sessions, id+".jsonl"),
 			filepath.Join(sessions, id+".timeline.html"),
 		)
-		if dir := sin.ScratchDir(cfg.State, id); dir != "" {
-			keep = append(keep, dir)
+		if dir := sin.ScratchDir(cfg.State, cfg.Workspace, id); dir != "" {
+			// The workspace's own scratch directory goes in beside the session's:
+			// the pruner judges a directory by the newest thing in it, so a kept
+			// child with an old stamp would not hold its parent, and removing the
+			// parent would take the kept child with it.
+			keep = append(keep, filepath.Dir(dir), dir)
 		}
 	}
 	go func() {

@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // captureStderr runs fn with os.Stderr on a pipe and returns what it wrote.
@@ -1091,5 +1092,104 @@ func TestClientKeyLiteralStaysUsable(t *testing.T) {
 	c.SetKeyId("sk-moved")
 	if c.Key != "sk-moved" {
 		t.Fatalf("Key = %q, want the switch written to the field", c.Key)
+	}
+}
+
+// TestScratchPruneSeesTheWorkspaceKeyedShape proves the two halves agree: the
+// path ScratchDir makes is one the pruner walks, an old workspace scratch
+// directory goes with both of its levels, and a kept session directory holds its
+// workspace directory while an old sibling session directory still goes.
+func TestScratchPruneSeesTheWorkspaceKeyedShape(t *testing.T) {
+	state, one, two := t.TempDir(), t.TempDir(), t.TempDir()
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-90 * 24 * time.Hour)
+
+	// Two workspaces, one session id, all three directories old.
+	mine := ScratchDir(state, one, "s1")
+	sibling := ScratchDir(state, one, "s2")
+	other := ScratchDir(state, two, "s1")
+	if mine == other {
+		t.Fatal("two workspaces with one session id share a scratch directory")
+	}
+	for _, dir := range []string{mine, sibling, other} {
+		probe := filepath.Join(dir, "probe.py")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(probe, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(probe, old, old); err != nil {
+			t.Fatal(err)
+		}
+		// The directory's own stamp is old too, which is the case the newest
+		// ModTime rule exists for.
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The keep list the view builds for this run: the workspace's directory and
+	// the session's own inside it.
+	_, err := PruneState(state, now, PruneOptions{
+		Days: 30,
+		Keep: []string{filepath.Dir(mine), mine},
+	})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(mine, "probe.py")); err != nil {
+		t.Errorf("this run's scratch file is gone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sibling, "probe.py")); err == nil {
+		t.Error("an old sibling session directory is still there, want it pruned")
+	}
+	if _, err := os.Stat(other); err == nil {
+		t.Error("another workspace's old scratch directory is still there, want it pruned")
+	}
+
+	// Keeping the session's directory alone is not enough: an old workspace
+	// directory would go and take the kept child with it, which is why the view
+	// names both. This is the hazard the pair of entries answers.
+	stateBare, wsBare := t.TempDir(), t.TempDir()
+	bare := ScratchDir(stateBare, wsBare, "s1")
+	if err := os.MkdirAll(bare, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(bare, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Dir(bare), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PruneState(stateBare, now, PruneOptions{Days: 30, Keep: []string{bare}}); err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if _, err := os.Stat(bare); err == nil {
+		t.Error("keeping the session directory alone spared it, want the parent entry needed too")
+	}
+
+	// With nothing kept, one pass takes the whole workspace-keyed tree: the
+	// pruner walks two levels of it, not the old flat one.
+	state2, ws := t.TempDir(), t.TempDir()
+	deep := ScratchDir(state2, ws, "s1")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(deep, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Dir(deep), old, old); err != nil {
+		t.Fatal(err)
+	}
+	got, err := PruneState(state2, now, PruneOptions{Days: 30})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if _, err := os.Stat(deep); err == nil {
+		t.Error("an old workspace-keyed scratch directory survived a prune")
+	}
+	if len(got.Removed) == 0 {
+		t.Error("the report named nothing, want the scratch directory")
 	}
 }

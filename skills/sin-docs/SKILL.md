@@ -142,11 +142,13 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm`. The state 
 | `<config>/themes/` | dm's themes, beside `config.kdl` | no |
 | `<state>/tools/` | the `sin-tool-*` wrappers dm ships | yes, on a registry build |
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and its `*.timeline.html` page | yes |
-| `<state>/scratch/<session>/` | the probe files the tools write | yes |
+| `<state>/scratch/<workspace>/<session>/` | the probe files the tools write | yes |
 | `<state>/mcp.log` | one line per MCP handshake and failure | yes |
 | `<cache>/sin/models.json` | the model catalog the picker and the window read | yes |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. `dm sin --config` prints the config, prompt, catalog, key, agents, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. The scratch tree spells a workspace the same way, and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints the config, prompt, catalog, key, agents, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`.
+
+A scratch directory written under the old flat name, `<state>/scratch/<session>/`, is orphaned: the pruner walks the workspace-keyed shape and never sees it. Delete `<state>/scratch/*` by hand once.
 
 sin reads the wrappers in this order, and the first `sin-tool-*` that names a tool wins: `SIN_TOOLS`, then `<config>/sin-tools/`, then `<state>/tools/`, then `PATH`. Your own wrapper therefore beats the shipped copy.
 

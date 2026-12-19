@@ -140,7 +140,92 @@ func scratchRegistry(t *testing.T) (*registry, string) {
 	r := newRegistry(toolsConfig{
 		root: root, sh: LocalRunner{Root: root}, session: "s1", stateDir: state,
 	})
-	return r, ScratchDir(state, "s1")
+	return r, ScratchDir(state, root, "s1")
+}
+
+// TestScratchDirIsKeyedByWorkspace proves the scratch tree spells a workspace
+// the way the sessions tree does, so two checkouts can never share one scratch
+// directory. Session ids are minted per workspace and collide in one second, so
+// without the workspace key a prune of one checkout could remove files another
+// was still writing.
+func TestScratchDirIsKeyedByWorkspace(t *testing.T) {
+	state, one, two := t.TempDir(), t.TempDir(), t.TempDir()
+
+	// The sessions tree's own rule, read from the function that keeps it, so the
+	// two trees are compared against one spelling and not against a retyped one.
+	sessionsOne, err := SessionRoot(state, one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionsTwo, err := SessionRoot(state, two)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ScratchDir(state, one, "s1"), filepath.Join(ScratchRoot(state), sessionKey(one), "s1"); got != want {
+		t.Fatalf("ScratchDir = %q, want %q", got, want)
+	}
+	if got := filepath.Base(filepath.Dir(ScratchDir(state, one, "s1"))); got != filepath.Base(sessionsOne) {
+		t.Errorf("scratch workspace key = %q, want the sessions key %q", got, filepath.Base(sessionsOne))
+	}
+	if got := filepath.Base(filepath.Dir(ScratchDir(state, two, "s1"))); got != filepath.Base(sessionsTwo) {
+		t.Errorf("scratch workspace key = %q, want the sessions key %q", got, filepath.Base(sessionsTwo))
+	}
+	// One session id in two workspaces is two directories, which is the point.
+	if ScratchDir(state, one, "s1") == ScratchDir(state, two, "s1") {
+		t.Fatal("two workspaces with one session id share a scratch directory")
+	}
+	// A relative workspace still keys: the key is the absolute path's, as
+	// SessionRoot's is.
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(wd, one)
+	if err != nil {
+		t.Skipf("cannot make %s relative to %s: %v", one, wd, err)
+	}
+	if ScratchDir(state, rel, "s1") != ScratchDir(state, one, "s1") {
+		t.Errorf("a relative workspace keys differently from an absolute one")
+	}
+	// No state root, no workspace or no session is no directory.
+	if got := ScratchDir("", one, "s1"); got != "" {
+		t.Errorf("ScratchDir with no state root = %q, want empty", got)
+	}
+	if got := ScratchDir(state, "", "s1"); got != "" {
+		t.Errorf("ScratchDir with no workspace = %q, want empty", got)
+	}
+	if got := ScratchDir(state, one, ""); got != "" {
+		t.Errorf("ScratchDir with no session = %q, want empty", got)
+	}
+}
+
+// TestRegistryScratchIsKeyedByItsWorkspace proves the registry threads its own
+// workspace into the scratch path, so the listing a report prints and the turn
+// a model runs name one directory, and two registries on two workspaces never
+// share one.
+func TestRegistryScratchIsKeyedByItsWorkspace(t *testing.T) {
+	state, one, two := t.TempDir(), t.TempDir(), t.TempDir()
+	build := func(workspace string) *registry {
+		return newRegistry(toolsConfig{
+			root: workspace, sh: LocalRunner{Root: workspace}, session: "s1", stateDir: state,
+		})
+	}
+	first, second := build(one), build(two)
+	if first.scratch != ScratchDir(state, one, "s1") {
+		t.Errorf("scratch = %q, want the workspace-keyed path %q", first.scratch, ScratchDir(state, one, "s1"))
+	}
+	if first.scratch == second.scratch {
+		t.Fatalf("two workspaces share scratch %q", first.scratch)
+	}
+	// The path is under the workspace key, not the bare scratch root.
+	if got, want := filepath.Dir(first.scratch), filepath.Join(ScratchRoot(state), sessionKey(one)); got != want {
+		t.Errorf("scratch parent = %q, want %q", got, want)
+	}
+	for _, r := range []*registry{first, second} {
+		if _, err := os.Stat(r.scratch); err != nil {
+			t.Errorf("scratch directory %q was not made at open: %v", r.scratch, err)
+		}
+	}
 }
 
 // TestScratchIsCreatedAtOpen proves the directory exists before the model asks

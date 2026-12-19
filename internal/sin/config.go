@@ -908,14 +908,26 @@ func ScratchRoot(state string) string {
 	return filepath.Join(state, "scratch")
 }
 
-// ScratchDir is one session's scratch directory. The session name is already a
-// file name under the state root, so the directory needs no second rule.
-func ScratchDir(state, session string) string {
+// ScratchDir is one session's scratch directory: the workspace's directory
+// under the scratch root, then the session's own directory inside it. The
+// workspace key is sessionKey's, the same one the sessions tree spells, so a
+// workspace is one directory in both trees and two checkouts can never share a
+// scratch directory. Without the workspace key a prune of one checkout could
+// remove files another was still writing, because two workspaces mint the same
+// session id in one second.
+//
+// A session name is already a file name under the state root and the workspace
+// key is sessionKey's, so neither needs a second rule here.
+func ScratchDir(state, workspace, session string) string {
 	root := ScratchRoot(state)
-	if root == "" || session == "" {
+	if root == "" || workspace == "" || session == "" {
 		return ""
 	}
-	return filepath.Join(root, session)
+	abs, err := filepath.Abs(workspace)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(root, sessionKey(abs), session)
 }
 
 func stateHome() string {

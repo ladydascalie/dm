@@ -54,7 +54,8 @@ type registry struct {
 	toolsDir  string
 	// scratch is the session's directory outside the workspace, where a probe
 	// file belongs. Empty means the session has no state root and no absolute
-	// path is allowed.
+	// path is allowed. It is keyed by the workspace the registry already holds
+	// in root, so the scratch tree spells a workspace as the sessions tree does.
 	scratch string
 	// runtime is the interpreter the run tool names. Empty means auto.
 	runtime string
@@ -143,7 +144,7 @@ func newRegistry(c toolsConfig) *registry {
 		session:    c.session,
 		configDir:  c.configDir,
 		toolsDir:   c.toolsDir,
-		scratch:    ScratchDir(c.stateDir, c.session),
+		scratch:    ScratchDir(c.stateDir, c.root, c.session),
 		runtime:    c.runtime,
 		mcpClients: map[string]MCPClient{},
 		loaded:     map[string]bool{},
