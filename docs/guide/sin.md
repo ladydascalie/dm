@@ -209,7 +209,7 @@ The `sin-docs` skill carries the same settings in the form an agent reads. dm co
 | `model` | a model id | the model every call sends; the default is `deepseek/deepseek-v4.1-flash-1017` |
 | `turn-limit` | an integer of at least 0 | the tokens one turn may spend; unset is no cap |
 | `rounds` | an integer of at least 1 | the rounds before sin asks whether to carry on; unset is no cap |
-| `state-days-kept` | an integer of at least 1 | how many days a session log or a scratch directory may sit before sin removes it; unset is 30 |
+| `state-days-kept` | an integer of 1 to 36500 | how many days a session log or a scratch directory may sit before sin removes it; unset is 30 |
 | `route-context` | `500k`, `1m`, `250000` or `off` | the context window a routed host must hold |
 | `runtime` | `python3`, `python`, `lua`, `node`, `deno` or `auto` | the interpreter the run tool drives |
 | `mcp-config` | a path | the MCP file this run reads |
@@ -219,7 +219,7 @@ The `sin-docs` skill carries the same settings in the form an agent reads. dm co
 
 `budget` is refused with a line of its own. sin warns on the model's window instead of summarising on a budget.
 
-`state-days-kept` is the one setting that deletes anything. A prune starts in the background at every sin start, at most once a day, and removes by modification time alone: a session log older than the window goes whole, the timeline page beside it goes with it, the workspace directory goes when its last log has, and a scratch directory old enough goes with everything under it. The log this run opened is never touched, a symlink is never followed, and there is no trash. Zero is refused at its line: sin keeps state for at least one day or not at all.
+`state-days-kept` is the one setting that deletes anything. A prune starts in the background at every sin start, at most once a day, and removes by modification time alone: a session log older than the window goes whole, the timeline page beside it goes with it, the workspace directory goes when its last log has, and a scratch directory old enough goes with everything under it. The log this run opened is never touched, and neither is its scratch directory or, on `--resume`, any log in the workspace the picker is offering. A symlink is never followed and the target it names is never touched; a directory holding one is left alone. There is no trash. Zero is refused at its line, and so is a window past 36500 days: sin keeps state for at least one day, and a window that wide would wrap the arithmetic and delete everything.
 
 Every setting that can move for one run has an environment override. The environment wins over the file.
 

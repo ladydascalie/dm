@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"dm/internal/osc"
 	"dm/internal/sin"
@@ -249,5 +250,160 @@ esac
 	}
 	if got := strings.Count(string(b), "hit"); got != 1 {
 		t.Fatalf("the shelf was listed %d times for two opens, want once per process", got)
+	}
+}
+
+// TestPruneOptionsSpareTheLogsTheDoorsOffer proves the two exemptions the two
+// doors need, driving pruneOptions itself rather than a copy of the keep list it
+// builds. The bare `--resume` door has opened no log, and its picker fills from
+// the workspace directory, so every log in that directory has to survive; a
+// named session's own log, page and scratch directory have to survive too.
+func TestPruneOptionsSpareTheLogsTheDoorsOffer(t *testing.T) {
+	state := t.TempDir()
+	cfg := sin.Config{Workspace: t.TempDir(), State: state, StateDaysKept: 30}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-90 * 24 * time.Hour)
+
+	// Two old logs in this run's workspace: the picker offers both on the bare
+	// resume door, and the named door writes a third.
+	logs := []string{
+		filepath.Join(sessions, "20250101-000000.jsonl"),
+		filepath.Join(sessions, "20250102-000000.jsonl"),
+	}
+	for _, p := range logs {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An old log in another workspace, which both doors must still prune.
+	other := filepath.Join(state, "sessions", "--elsewhere--", "20250101-000000.jsonl")
+	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(other, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// The bare --resume door: no id, so the picker has opened no log.
+	o := pruneOptions(cfg, sessions, "", true)
+	if got, err := sin.PruneState(state, now, o); err != nil {
+		t.Fatalf("PruneState: %v", err)
+	} else {
+		for _, p := range logs {
+			if _, err := os.Stat(p); err != nil {
+				t.Errorf("the resume door removed the log %s the picker offers: %v", p, got.Removed)
+			}
+		}
+	}
+	if _, err := os.Stat(other); err == nil {
+		t.Error("the resume door left another workspace's old log, want it pruned")
+	}
+
+	// A second pass one day on proves the named door keeps its own log, page and
+	// scratch directory while the rest of the tree still goes.
+	if err := os.WriteFile(filepath.Join(sessions, "mine.jsonl"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	page := filepath.Join(sessions, "mine.timeline.html")
+	if err := os.WriteFile(page, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scratch := sin.ScratchDir(cfg.State, cfg.Workspace, "mine")
+	oldFile := filepath.Join(scratch, "sub", "old.bin")
+	if err := os.MkdirAll(filepath.Dir(oldFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldFile, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(sessions, "mine.jsonl"), page, oldFile} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{sessions, scratch, filepath.Dir(oldFile)} {
+		if err := os.Chtimes(d, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first pass took that workspace directory with its log, so it is
+	// planted again for the second pass.
+	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(other, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// The named door knows exactly which log it writes, so it spares that one,
+	// its page and its whole scratch directory, and the sibling logs in the same
+	// workspace are nobody's and go.
+	o = pruneOptions(cfg, sessions, "mine", false)
+	got, err := sin.PruneState(state, now.Add(48*time.Hour), o)
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	for _, kept := range []string{filepath.Join(sessions, "mine.jsonl"), page, oldFile} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("the named door removed %s, want this run's session kept: %v", kept, got.Removed)
+		}
+	}
+	for _, gone := range append(append([]string{}, logs...), other) {
+		if _, err := os.Stat(gone); err == nil {
+			t.Errorf("the named door left %s, want it pruned: it is not this run's log", gone)
+		}
+	}
+}
+
+// TestPruneOptionsOnAResumeDoorWithANamedSession proves the one pair that walks
+// through both rules: --resume names a session, so id is set, and the picker
+// still offers every log in the workspace. Every one of them has to survive.
+func TestPruneOptionsOnAResumeDoorWithANamedSession(t *testing.T) {
+	state := t.TempDir()
+	cfg := sin.Config{Workspace: t.TempDir(), State: state, StateDaysKept: 30}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-90 * 24 * time.Hour)
+
+	var logs []string
+	for _, name := range []string{"20250101-000000.jsonl", "20250102-000000.jsonl"} {
+		p := filepath.Join(sessions, name)
+		if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+		logs = append(logs, p)
+	}
+
+	o := pruneOptions(cfg, sessions, "picked", true)
+	got, err := sin.PruneState(state, now, o)
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	for _, p := range logs {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("--resume with -s removed the log %s the picker offers: %v", p, got.Removed)
+		}
 	}
 }

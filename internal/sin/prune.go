@@ -40,6 +40,13 @@ const pruneInterval = 24 * time.Hour
 // more, and there is no value that turns the pruner off.
 const StateDaysKeptDefault = 30
 
+// StateDaysKeptMax is the largest window a file may name and the largest a pass
+// accepts. A time.Duration holds about 106751 days, so a window past that wraps:
+// the negation lands the cutoff in the future and every log reads as old, which
+// deletes the whole tree. The cap sits at a hundred years, well inside the
+// wrap, and no window that long is a window at all.
+const StateDaysKeptMax = 36500
+
 // PruneReport is what one pass did: the paths it removed and how much of the
 // tree was young enough, or named, to stay.
 type PruneReport struct {
@@ -61,12 +68,23 @@ type PruneReport struct {
 type PruneOptions struct {
 	// Days is state-days-kept: how old a log or a scratch directory must be
 	// before the pass removes it. Below one is refused, so there is no off
-	// switch and no value that means "keep nothing".
+	// switch and no value that means "keep nothing"; above StateDaysKeptMax it
+	// is refused too, because a window that wide wraps a Duration.
 	Days int
-	// Keep names paths under the state root that stay whatever their age: the
-	// log this run holds open, the page beside it, and the workspace and
-	// scratch directories this run writes into.
+	// Keep names paths under the state root that are spared themselves while
+	// their children are still judged: the log this run holds open, the page
+	// beside it, and the workspace scratch directory this run writes into. Use
+	// KeepWhole for a path whose whole subtree must survive.
 	Keep []string
+	// KeepWhole names paths under the state root that stay with everything
+	// under them, whatever the age of anything inside. That is the session's own
+	// scratch directory, where this run writes, and the workspace's session
+	// directory on a door that has opened no log yet: a `--resume` picker fills
+	// from that directory, so removing a log would empty a row the operator is
+	// about to pick. A path in Keep alone is spared itself while its children
+	// are still judged, which is how a kept workspace scratch directory lets an
+	// old session directory under it go.
+	KeepWhole []string
 }
 
 // PruneState removes what sin left in state older than the window, by ModTime
@@ -75,17 +93,24 @@ type PruneOptions struct {
 // clock.
 //
 // A kept workspace directory is spared while its old logs still go, so a
-// directory a run is about to write a log into cannot be deleted under it.
+// directory a run is about to write a log into cannot be deleted under it. A
+// kept scratch directory is spared whole, so the files this run is writing stay
+// whatever their age.
 //
 // A window below one is refused rather than read as an off switch: there is no
-// off switch, and zero would mean every log is old. A symlink is never followed
-// and never removed, so the walk cannot leave the tree it was given.
+// off switch, and zero would mean every log is old. A window above
+// StateDaysKeptMax is refused, because a Duration wraps and the cutoff would
+// land in the future. A symlink is never followed, and the target it names is
+// never touched, so the walk cannot leave the tree it was given.
 func PruneState(state string, now time.Time, o PruneOptions) (PruneReport, error) {
 	if state == "" {
 		return PruneReport{}, errors.New("prune: no state root")
 	}
 	if o.Days < 1 {
 		return PruneReport{}, fmt.Errorf("prune: state-days-kept %d is below one", o.Days)
+	}
+	if o.Days > StateDaysKeptMax {
+		return PruneReport{}, fmt.Errorf("prune: state-days-kept %d is above %d", o.Days, StateDaysKeptMax)
 	}
 	stamp := filepath.Join(state, pruneStamp)
 	if freshStamp(stamp, now) {
@@ -95,9 +120,13 @@ func PruneState(state string, now time.Time, o PruneOptions) (PruneReport, error
 		root:   state,
 		cutoff: now.Add(-time.Duration(o.Days) * pruneInterval),
 		keep:   make(map[string]bool, len(o.Keep)),
+		whole:  make(map[string]bool, len(o.KeepWhole)),
 	}
 	for _, k := range o.Keep {
 		p.keep[filepath.Clean(k)] = true
+	}
+	for _, k := range o.KeepWhole {
+		p.whole[filepath.Clean(k)] = true
 	}
 	p.pruneSessions()
 	p.pruneScratch()
@@ -145,6 +174,7 @@ type pruner struct {
 	root   string
 	cutoff time.Time
 	keep   map[string]bool
+	whole  map[string]bool
 	report PruneReport
 	errs   []error
 }
@@ -152,10 +182,33 @@ type pruner struct {
 // pruneSessions walks sessions/<workspace>/. A log older than the window goes,
 // the page beside it goes with it, and the workspace directory goes when its
 // last log has.
+//
+// The tree root is checked for a symlink before it is entered. subdirs leaves a
+// link out among the entries it lists, but it cannot see the directory it was
+// handed, so a sessions tree that is itself a link must be refused here or the
+// walk leaves the state root on the first step.
 func (p *pruner) pruneSessions() {
-	for _, ws := range p.subdirs(filepath.Join(p.root, "sessions")) {
+	root := filepath.Join(p.root, "sessions")
+	if p.linkedRoot(root) {
+		return
+	}
+	for _, ws := range p.subdirs(root) {
 		p.pruneWorkspace(ws)
 	}
+}
+
+// linkedRoot reports whether a tree root is a symlink, which is a tree this
+// walk does not enter. A root that is absent is nothing to walk, and a root
+// that cannot be read is collected as a failure and left alone.
+func (p *pruner) linkedRoot(dir string) bool {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			p.fail(dir, err)
+		}
+		return true
+	}
+	return info.Mode()&os.ModeSymlink != 0
 }
 
 // pruneWorkspace prunes one workspace directory: its old logs, the page beside
@@ -164,6 +217,17 @@ func (p *pruner) pruneWorkspace(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		p.fail(dir, err)
+		return
+	}
+	// A workspace directory the caller kept whole is the one a --resume picker
+	// fills from: the operator is about to choose one of its logs, so none of
+	// them may go while it chooses.
+	if p.whole[filepath.Clean(dir)] {
+		for _, e := range entries {
+			if !e.IsDir() && e.Type()&os.ModeSymlink == 0 && strings.HasSuffix(e.Name(), ".jsonl") {
+				p.report.Kept++
+			}
+		}
 		return
 	}
 	removed := 0
@@ -178,7 +242,7 @@ func (p *pruner) pruneWorkspace(dir string) {
 			p.fail(path, err)
 			continue
 		}
-		if !info.ModTime().Before(p.cutoff) || p.keep[filepath.Clean(path)] {
+		if !info.ModTime().Before(p.cutoff) || p.named(path) {
 			p.report.Kept++
 			continue
 		}
@@ -202,7 +266,7 @@ func (p *pruner) pruneWorkspace(dir string) {
 	// behind it, and SessionRoot writes a fresh one on the next open. A
 	// directory this run named is spared, because the run is about to write a
 	// log into it.
-	if p.keep[filepath.Clean(dir)] {
+	if p.named(dir) {
 		return
 	}
 	left, err := os.ReadDir(dir)
@@ -215,6 +279,15 @@ func (p *pruner) pruneWorkspace(dir string) {
 			return
 		}
 	}
+	// A directory holding a symlink is left alone, by the same rule the scratch
+	// tree uses: removing it would take the link with it, and a link is not
+	// sin's to remove. The age newest reports is not the question here.
+	if _, linked, err := p.newest(dir); err != nil {
+		p.fail(dir, err)
+		return
+	} else if linked {
+		return
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		p.fail(dir, err)
 		return
@@ -223,9 +296,14 @@ func (p *pruner) pruneWorkspace(dir string) {
 }
 
 // pruneScratch walks scratch/ and removes a directory older than the window
-// with everything under it.
+// with everything under it. Its tree root is checked for a symlink for the same
+// reason the sessions tree is.
 func (p *pruner) pruneScratch() {
-	for _, sub := range p.subdirs(filepath.Join(p.root, "scratch")) {
+	root := filepath.Join(p.root, "scratch")
+	if p.linkedRoot(root) {
+		return
+	}
+	for _, sub := range p.subdirs(root) {
 		p.pruneScratchTree(sub)
 	}
 }
@@ -245,9 +323,17 @@ func (p *pruner) pruneScratch() {
 // workspace directory still goes. A directory holding a symlink is left alone,
 // because deleting it would take the link with it and a link is not sin's to
 // remove.
+//
+// A directory the caller named in KeepWhole is spared whole and never judged:
+// that is this run's own session directory, and the brief says it stays
+// whatever its age. A directory merely in Keep is spared itself while its
+// children are still judged, so a kept workspace directory lets an old session
+// directory under it go.
 func (p *pruner) pruneScratchTree(dir string) {
-	// A directory this run named stays, and its children are still judged, so a
-	// kept workspace directory does not hold an old session directory hostage.
+	if p.whole[filepath.Clean(dir)] {
+		p.report.Kept++
+		return
+	}
 	if p.keep[filepath.Clean(dir)] {
 		p.report.Kept++
 		for _, sub := range p.subdirs(dir) {
@@ -337,6 +423,13 @@ func (p *pruner) subdirs(dir string) []string {
 		out = append(out, filepath.Join(dir, e.Name()))
 	}
 	return out
+}
+
+// named reports whether a path is one the caller named, either spared on its
+// own or spared with everything under it.
+func (p *pruner) named(path string) bool {
+	c := filepath.Clean(path)
+	return p.keep[c] || p.whole[c]
 }
 
 // remove deletes one file and records it. A path that cannot be removed is

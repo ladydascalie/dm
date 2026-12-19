@@ -219,7 +219,7 @@ func Run(ctx context.Context, o Options) int {
 	// typing before it finishes. It is best effort and it is silent: a prune
 	// that fails must not take the frame down and must not write to the
 	// terminal, so there is no error path out of here at all.
-	pruneState(cfg, sessions, id)
+	pruneState(cfg, sessions, id, interactive && o.Resume)
 
 	if !interactive {
 		log, err := sin.OpenSession(sessions, id)
@@ -287,31 +287,57 @@ func refuseConfig(errOut io.Writer, err error) bool {
 	return true
 }
 
+// pruneOptions is the whole of what this door tells the janitor, split out so a
+// test drives the exact keep lists the door builds rather than a copy of them.
+// id is empty on a run that has opened no log yet. picker is true on the
+// `--resume` door, which shows the picker over every log in the workspace before
+// it opens one: a named -s on that door still leaves the operator choosing.
+//
+// Four rules live here and none is obvious:
+//
+//   - The workspace directory goes in Keep, so it is spared while its old logs
+//     still go: the run is about to write a log into it.
+//   - On the picker door the workspace directory goes in KeepWhole instead: the
+//     picker fills from that same directory, so removing one of its logs empties
+//     a row the operator is about to pick.
+//   - The run's own scratch directory goes in KeepWhole, because it stays
+//     whatever its age, and Keep alone would still judge its children.
+//   - The workspace's scratch directory goes in Keep beside it: the pruner judges
+//     a directory by the newest thing in it, so a kept child with an old stamp
+//     would not hold its parent, and removing the parent takes the kept child.
+func pruneOptions(cfg sin.Config, sessions, id string, picker bool) sin.PruneOptions {
+	o := sin.PruneOptions{Days: cfg.StateDaysKept}
+	if sessions != "" {
+		if picker || id == "" {
+			o.KeepWhole = append(o.KeepWhole, sessions)
+		} else {
+			o.Keep = append(o.Keep, sessions)
+		}
+	}
+	if id == "" {
+		return o
+	}
+	o.Keep = append(o.Keep,
+		filepath.Join(sessions, id+".jsonl"),
+		filepath.Join(sessions, id+".timeline.html"),
+	)
+	if dir := sin.ScratchDir(cfg.State, cfg.Workspace, id); dir != "" {
+		o.Keep = append(o.Keep, filepath.Dir(dir))
+		o.KeepWhole = append(o.KeepWhole, dir)
+	}
+	return o
+}
+
 // pruneState trims the state tree in one goroutine, so the operator is typing
 // before the walk ends. It writes nothing anywhere: a janitor that fails is not
 // a failed sin start, and a line on the terminal would land on the frame the
 // loop is painting. The walk keeps this run's own workspace directory, its log,
 // the page beside the log and its scratch directory, so a resumed conversation
 // cannot be deleted under the session that resumed it.
-func pruneState(cfg sin.Config, sessions, id string) {
-	// The workspace directory holds the log this run is about to write, so it
-	// stays whatever its age, and so does the run's scratch directory.
-	keep := []string{sessions}
-	if id != "" {
-		keep = append(keep,
-			filepath.Join(sessions, id+".jsonl"),
-			filepath.Join(sessions, id+".timeline.html"),
-		)
-		if dir := sin.ScratchDir(cfg.State, cfg.Workspace, id); dir != "" {
-			// The workspace's own scratch directory goes in beside the session's:
-			// the pruner judges a directory by the newest thing in it, so a kept
-			// child with an old stamp would not hold its parent, and removing the
-			// parent would take the kept child with it.
-			keep = append(keep, filepath.Dir(dir), dir)
-		}
-	}
+func pruneState(cfg sin.Config, sessions, id string, picker bool) {
+	o := pruneOptions(cfg, sessions, id, picker)
 	go func() {
-		_, _ = sin.PruneState(cfg.State, time.Now(), sin.PruneOptions{Days: cfg.StateDaysKept, Keep: keep})
+		_, _ = sin.PruneState(cfg.State, time.Now(), o)
 	}()
 }
 

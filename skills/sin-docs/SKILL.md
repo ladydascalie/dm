@@ -34,7 +34,7 @@ One file holds every sin setting: `sin.kdl` in dm's config directory. One node p
 | `model` | a quoted model id | the model every call sends |
 | `turn-limit` | an integer of at least 0, bare or quoted | the tokens one turn may spend; unset is no cap |
 | `rounds` | an integer of at least 1, bare or quoted | the rounds before sin asks whether to carry on; unset is no cap |
-| `state-days-kept` | an integer of at least 1, bare or quoted | how many days a session log or a scratch directory may sit before sin removes it; unset is 30 |
+| `state-days-kept` | an integer of 1 to 36500, bare or quoted | how many days a session log or a scratch directory may sit before sin removes it; unset is 30 |
 | `route-context` | `500k`, `1m`, `250000` or `off`, bare or quoted | the context window a routed host must hold |
 | `runtime` | a quoted name: `python3`, `python`, `lua`, `node`, `deno` or `auto` | the interpreter the run tool drives |
 | `mcp-config` | a quoted path | the MCP file this run reads |
@@ -68,6 +68,7 @@ A wrong value is refused at its line, with the file named first:
 | an unquoted `model` or `runtime` | `line 1: model wants a string, got "vendor/model-id"` |
 | `rounds 0` | `rounds wants a whole number of rounds, at least 1, got "0"` |
 | `state-days-kept 0` | `state-days-kept wants a whole number of days, at least 1, got "0"` |
+| `state-days-kept 106752` | `state-days-kept wants at most 36500 days, got "106752"` |
 | `turn-limit -1` | `turn-limit wants a non-negative integer, got "-1"` |
 | `route-context big` | `route-context wants 500k, 1m, 250000 or off, got "big"` |
 | `runtime "rust"` | `runtime "rust" is not one of python3, python, lua, node, deno, auto` |
@@ -82,7 +83,7 @@ A refused file answers no report, not even the one that only prints. sin prints 
 
 The frame re-reads `rounds` and `SIN_ROUNDS` at the start of each turn, so a raised allowance lands without a restart. A file that breaks mid-session keeps the last good values and warns once.
 
-`state-days-kept` is the one setting that deletes anything. A prune runs in the background at every sin start, at most once a day, and it removes by modification time alone: a session log older than the window goes whole, the timeline page beside it goes with it, the workspace directory goes when its last log has, and a scratch directory old enough goes with everything under it. The log this run opened is never touched, a symlink is never followed, and there is no trash. Zero is refused at its line. sin keeps state for at least one day or not at all.
+`state-days-kept` is the one setting that deletes anything. A prune runs in the background at every sin start, at most once a day, and it removes by modification time alone: a session log older than the window goes whole, the timeline page beside it goes with it, the workspace directory goes when its last log has, and a scratch directory old enough goes with everything under it. The log this run opened is never touched, and neither is its scratch directory or, on `--resume`, any log in the workspace the picker is offering. A symlink is never followed and the target it names is never touched; a directory holding one is left alone. There is no trash. Zero is refused at its line, and so is a window past 36500 days. sin keeps state for at least one day, and a window that wide would wrap the arithmetic and delete everything.
 
 ## The environment doors
 

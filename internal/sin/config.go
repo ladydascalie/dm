@@ -671,9 +671,15 @@ func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 	if name == "state-days-kept" {
 		// The window is a count of days with the same floor as the round cap
 		// and no off switch: zero would make every log old, so it is refused
-		// where it is written rather than read as "keep nothing".
+		// where it is written rather than read as "keep nothing". The ceiling is
+		// a Duration's: past about 106751 days the cutoff wraps into the future
+		// and every log reads as old, so a window that wide is refused at its
+		// own line rather than read as "delete everything".
 		if err != nil || n < 1 {
 			return refusal(v.Line, "state-days-kept wants a whole number of days, at least 1, got %q", v.Value)
+		}
+		if n > StateDaysKeptMax {
+			return refusal(v.Line, "state-days-kept wants at most %d days, got %q", StateDaysKeptMax, v.Value)
 		}
 		fs.StateDaysKept = &n
 		return nil

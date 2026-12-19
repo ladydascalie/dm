@@ -370,3 +370,187 @@ func TestLoadConfigStateDaysKept(t *testing.T) {
 		t.Fatalf("err = %v, want the node refused at line 1", err)
 	}
 }
+
+// TestPruneStateKeepsTheWholeScratchSubtree proves the exemption a kept session
+// directory needs: a directory the caller names in KeepWhole stays with
+// everything under it, whatever the age of anything inside. The files this run
+// is writing are often older than its own directory's stamp, so a recursion that
+// judged them would delete a live session's files.
+func TestPruneStateKeepsTheWholeScratchSubtree(t *testing.T) {
+	root := t.TempDir()
+	live := filepath.Join(root, "scratch", "--live--", "sess")
+	// One old file directly inside, one old file in a subdirectory, and one old
+	// sibling session directory that must still go.
+	aged(t, filepath.Join(live, "old.bin"), 90*24*time.Hour)
+	aged(t, filepath.Join(live, "sub", "old.bin"), 90*24*time.Hour)
+	stamp(t, filepath.Join(live, "sub"), 90*24*time.Hour)
+	stamp(t, live, 90*24*time.Hour)
+	ws := filepath.Dir(live)
+	stamp(t, ws, 90*24*time.Hour)
+	sibling := filepath.Join(ws, "old-session")
+	aged(t, filepath.Join(sibling, "probe.py"), 90*24*time.Hour)
+	stamp(t, sibling, 90*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{
+		Days:      30,
+		Keep:      []string{ws},
+		KeepWhole: []string{live},
+	})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	for _, kept := range []string{
+		filepath.Join(live, "old.bin"),
+		filepath.Join(live, "sub", "old.bin"),
+		live,
+	} {
+		if !treeExists(kept) {
+			t.Errorf("%s is gone, want the kept session directory kept whole: %v", kept, got.Removed)
+		}
+	}
+	if treeExists(sibling) {
+		t.Error("an old sibling session directory is still there, want it pruned")
+	}
+}
+
+// TestPruneStateKeepsEveryLogOnAPickerDoor proves the exemption the `--resume`
+// picker needs: a workspace directory named in KeepWhole keeps every log in it,
+// because the picker fills from that directory and a removed log empties a row
+// the operator is about to pick.
+func TestPruneStateKeepsEveryLogOnAPickerDoor(t *testing.T) {
+	root, oldLog, _, _, _ := pruneStateRoot(t)
+	ws := filepath.Dir(oldLog)
+	second := filepath.Join(ws, "20250101-000000.jsonl")
+	aged(t, second, 90*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{
+		Days:      30,
+		KeepWhole: []string{ws},
+	})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	for _, kept := range []string{oldLog, second, ws} {
+		if !treeExists(kept) {
+			t.Errorf("%s is gone, want every log in a kept workspace directory spared: %v", kept, got.Removed)
+		}
+	}
+	if got.Kept < 2 {
+		t.Errorf("Kept = %d, want the two logs counted", got.Kept)
+	}
+}
+
+// TestPruneStateRefusesAWindowThatWraps proves the ceiling: a time.Duration
+// holds about 106751 days, so a window past that wraps the negation and lands
+// the cutoff in the future, where every log reads as old. The pass refuses the
+// whole number rather than deleting the tree, and the settings parser refuses it
+// at its own line so no file may carry it.
+func TestPruneStateRefusesAWindowThatWraps(t *testing.T) {
+	// The exact number the wrap starts at, named so the test that pins the cap
+	// cannot drift from the bug it exists for.
+	const wrapDays = 106752
+
+	root, oldLog, _, _, _ := pruneStateRoot(t)
+	young := filepath.Join(filepath.Dir(oldLog), "20260319-000000.jsonl")
+	aged(t, young, 24*time.Hour)
+
+	for _, days := range []int{wrapDays, wrapDays * 2, StateDaysKeptMax + 1} {
+		if _, err := PruneState(root, pruneNow, PruneOptions{Days: days}); err == nil {
+			t.Errorf("PruneState with %d days was accepted, want a refusal", days)
+		}
+	}
+	if !treeExists(young) || !treeExists(oldLog) {
+		t.Error("a refused pass removed a log, want nothing touched")
+	}
+
+	// The cap itself is accepted, and it is below the wrap.
+	if StateDaysKeptMax >= wrapDays {
+		t.Errorf("StateDaysKeptMax = %d, want it below the %d-day wrap", StateDaysKeptMax, wrapDays)
+	}
+	if _, err := PruneState(root, pruneNow, PruneOptions{Days: StateDaysKeptMax}); err != nil {
+		t.Errorf("PruneState at the cap: %v", err)
+	}
+
+	// The file refuses the same number at its own line.
+	_, err := parseSettings("state-days-kept 106752\n")
+	want := `line 1: state-days-kept wants at most 36500 days, got "106752"`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+}
+
+// TestPruneStateNeverFollowsASymlinkedTreeRoot proves the claim at the top of
+// the walk: subdirs filters links among the entries it lists but cannot see the
+// directory it was handed, so a sessions or scratch tree that is itself a link
+// has to be refused before it is entered.
+func TestPruneStateNeverFollowsASymlinkedTreeRoot(t *testing.T) {
+	for _, tree := range []string{"sessions", "scratch"} {
+		t.Run(tree, func(t *testing.T) {
+			state := t.TempDir()
+			outside := t.TempDir()
+			victim := filepath.Join(outside, "--somews--", "old.jsonl")
+			aged(t, victim, 90*24*time.Hour)
+			aged(t, filepath.Join(outside, "--somews--", "root"), 90*24*time.Hour)
+			aged(t, filepath.Join(outside, "old-session", "probe.py"), 90*24*time.Hour)
+			stamp(t, filepath.Join(outside, "--somews--"), 90*24*time.Hour)
+			stamp(t, filepath.Join(outside, "old-session"), 90*24*time.Hour)
+
+			if err := os.Symlink(outside, filepath.Join(state, tree)); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := PruneState(state, pruneNow, PruneOptions{Days: 30})
+			if err != nil {
+				t.Fatalf("PruneState: %v", err)
+			}
+			if !treeExists(victim) {
+				t.Errorf("a file outside the state root is gone, want the walk to refuse a linked %s tree: %v", tree, got.Removed)
+			}
+			if !treeExists(filepath.Join(outside, "old-session", "probe.py")) {
+				t.Errorf("a file in a linked %s tree is gone, want the tree skipped", tree)
+			}
+			if len(got.Removed) != 0 {
+				t.Errorf("Removed = %v, want nothing: a linked tree is never entered", got.Removed)
+			}
+			// The link itself is still there: the tree is skipped, not unlinked.
+			if info, err := os.Lstat(filepath.Join(state, tree)); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("the linked %s root is gone or no longer a link", tree)
+			}
+		})
+	}
+}
+
+// TestPruneStateLeavesALinkInAWorkspaceDirectory proves the workspace side
+// obeys the same rule the scratch side does: a directory holding a symlink is
+// left alone rather than removed, so the link is never taken with the
+// directory. The target is untouched either way, because RemoveAll does not
+// follow, so what this pins is the link's own survival.
+func TestPruneStateLeavesALinkInAWorkspaceDirectory(t *testing.T) {
+	state := t.TempDir()
+	ws := filepath.Join(state, "sessions", "--ws--")
+	aged(t, filepath.Join(ws, "20250101-000000.jsonl"), 90*24*time.Hour)
+	aged(t, filepath.Join(ws, "root"), 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+	outside := t.TempDir()
+	aged(t, filepath.Join(outside, "keep.txt"), 90*24*time.Hour)
+
+	link := filepath.Join(ws, "data")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := PruneState(state, pruneNow, PruneOptions{Days: 30})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if !treeExists(filepath.Join(outside, "keep.txt")) {
+		t.Error("a file outside the state root is gone, want the link's target never touched")
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Errorf("the symlink is gone, want a directory holding a link left alone: %v", got.Removed)
+	}
+	// The old log still went: the link spares the directory, not the logs.
+	if treeExists(filepath.Join(ws, "20250101-000000.jsonl")) {
+		t.Error("the old log is still there, want it removed")
+	}
+}
