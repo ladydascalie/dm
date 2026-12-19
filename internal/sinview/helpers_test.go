@@ -89,3 +89,24 @@ func toolResult(id, name, content string) sin.Record {
 func call(id, name, args string) sin.ToolCall {
 	return sin.ToolCall{ID: id, Function: sin.FunctionCall{Name: name, Arguments: args}}
 }
+
+// pinPruneStamp plants a freshly written prune stamp in this test's state root,
+// so the background prune sinview.Run starts skips its walk and writes nothing.
+//
+// The prune goroutine outlives Run: it is started at the door and nobody joins
+// it, because in production the process exits and nothing is waiting. A test
+// that then removes its temp state directory races the goroutine's stamp write,
+// and t.TempDir fails with "directory not empty" about one run in three under
+// -count=3. A stamp younger than a day is a state the pruner already defines
+// (PruneState returns Skipped on it), so the test says "this machine pruned
+// today" and the goroutine returns without touching the tree.
+func pinPruneStamp(t *testing.T) {
+	t.Helper()
+	root := filepath.Join(os.Getenv("XDG_STATE_HOME"), "sin")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "prune.stamp"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

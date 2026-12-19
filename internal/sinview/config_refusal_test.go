@@ -42,6 +42,7 @@ func sinHome(t *testing.T, body string) (configPath string) {
 	t.Setenv("SIN_PROMPT", "")
 	t.Setenv("DM_SESSION", "")
 	t.Setenv("DM_PANE", "")
+	pinPruneStamp(t)
 
 	configPath = filepath.Join(config, "dm", "sin.kdl")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {

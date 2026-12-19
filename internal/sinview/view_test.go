@@ -471,6 +471,7 @@ func TestRunPrintsOneFrame(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("OPENROUTER_API_KEY", "test")
+	pinPruneStamp(t)
 	var buf bytes.Buffer
 	code := Run(t.Context(), Options{Once: true, Width: 60, Height: 20, Session: "work", Out: &buf})
 	if code != 0 {
