@@ -230,7 +230,7 @@ func (p *pruner) pruneSessions() {
 		return
 	}
 	if p.wholeTree(root) {
-		p.countWhole(root)
+		p.countSessionsWhole(root)
 		return
 	}
 	for _, ws := range p.subdirs(root) {
@@ -245,36 +245,49 @@ func (p *pruner) wholeTree(dir string) bool {
 	return p.whole[filepath.Clean(dir)] || p.whole[filepath.Clean(p.root)]
 }
 
-// countWhole counts what the Kept doc says stayed, without removing anything:
-// every log, timeline page and directory inside a tree a pass was told to keep
-// whole.
+// countSessionsWhole counts every log, page and workspace directory a plain
+// sessions walk would count if the pass removed nothing. The walk is two levels
+// deep, sessions/<workspace>/<file>, and pruneWorkspace skips a directory inside
+// a workspace directory outright, so this does not recurse: counting a nested
+// directory here would make a kept tree read higher than the same tree walked
+// plainly.
 //
-// The tree root it is handed is not counted, only what is under it, because
-// that is the set the walk visits on any other pass: a tree root is never a
-// directory the walk judges, so counting it here would make the same all-young
-// tree read one higher under KeepWhole than under a plain walk.
+// The tree root it is handed is not counted, only what is under it, because a
+// tree root is never a directory the walk judges.
 //
 // It never enters a link and counts none, the rule the walk keeps everywhere.
-// Anything that is not a log, a page or a directory is not counted, which is
-// what the general walk does with it too.
-func (p *pruner) countWhole(dir string) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
+func (p *pruner) countSessionsWhole(root string) {
+	for _, ws := range p.subdirs(root) {
+		p.report.Kept++
+		entries, err := os.ReadDir(ws)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			name := e.Name()
+			if strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".timeline.html") {
+				p.report.Kept++
+			}
+		}
 	}
-	for _, e := range entries {
-		if e.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		name := e.Name()
-		if e.IsDir() {
-			p.report.Kept++
-			p.countWhole(filepath.Join(dir, name))
-			continue
-		}
-		if strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".timeline.html") {
-			p.report.Kept++
-		}
+}
+
+// countScratchWhole counts every directory a plain scratch walk would count if
+// the pass removed nothing: every real directory under root, at any depth, and
+// no files. That is what the plain scratch walk visits, pruneScratchTree
+// recursing through subdirs and counting each directory it keeps, so a tree
+// kept whole reads the same Kept as the same tree walked plainly.
+//
+// No file is counted, whatever it is called: the plain scratch walk counts a
+// directory and never looks at the files inside it, so counting one here would
+// break that parity.
+func (p *pruner) countScratchWhole(root string) {
+	for _, sub := range p.subdirs(root) {
+		p.report.Kept++
+		p.countScratchWhole(sub)
 	}
 }
 
@@ -524,7 +537,7 @@ func (p *pruner) pruneScratch() {
 		return
 	}
 	if p.wholeTree(root) {
-		p.countWhole(root)
+		p.countScratchWhole(root)
 		return
 	}
 	for _, sub := range p.subdirs(root) {
@@ -555,7 +568,12 @@ func (p *pruner) pruneScratch() {
 // directory under it go.
 func (p *pruner) pruneScratchTree(dir string) {
 	if p.whole[filepath.Clean(dir)] {
+		// The directory stays with everything under it, so the subtree is
+		// counted the way a plain walk would have counted it: every directory
+		// below, and no files. Counting only the directory itself left the
+		// nested ones it spared uncounted.
 		p.report.Kept++
+		p.countScratchWhole(dir)
 		return
 	}
 	if p.keep[filepath.Clean(dir)] {

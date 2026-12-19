@@ -1202,12 +1202,107 @@ func TestPruneStateKeepsBothTreesWhenTheStateRootIsNamedWhole(t *testing.T) {
 // the general walk: the same all-young tree reads the same Kept whether the
 // tree root is named whole or the walk runs freely. The tree root itself is
 // counted in neither, because the walk never judges it.
+//
+// Both cases carry a nested directory, because a flat tree cannot see the
+// disagreement: the plain sessions walk skips a directory inside a workspace
+// directory, so a counter that recursed into one would read higher under
+// KeepWhole than on a plain walk.
 func TestPruneStateCountsASparedTreeLikeAPlainWalk(t *testing.T) {
-	build := func() string {
+	sessionsTree := func() string {
 		root := t.TempDir()
 		ws := filepath.Join(root, "sessions", "--ws--")
 		aged(t, filepath.Join(ws, "20260319-000000.jsonl"), 2*24*time.Hour)
 		aged(t, filepath.Join(ws, "20260319-000000.timeline.html"), 2*24*time.Hour)
+		aged(t, filepath.Join(ws, "sub", "nested.jsonl"), 2*24*time.Hour)
+		stamp(t, filepath.Join(ws, "sub"), 2*24*time.Hour)
+		stamp(t, ws, 2*24*time.Hour)
+		return root
+	}
+	scratchTree := func() string {
+		root := t.TempDir()
+		ws := filepath.Join(root, "scratch", "--ws--")
+		session := filepath.Join(ws, "s1")
+		sub := filepath.Join(session, "sub")
+		aged(t, filepath.Join(sub, "probe.py"), 2*24*time.Hour)
+		aged(t, filepath.Join(session, "notes.jsonl"), 2*24*time.Hour)
+		stamp(t, sub, 2*24*time.Hour)
+		stamp(t, session, 2*24*time.Hour)
+		stamp(t, ws, 2*24*time.Hour)
+		return root
+	}
+	for _, tc := range []struct {
+		name string
+		tree string
+		root func() string
+	}{
+		{"sessions with a nested directory", "sessions", sessionsTree},
+		{"scratch with a nested directory and a .jsonl-named file", "scratch", scratchTree},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plain, err := PruneState(tc.root(), pruneNow, PruneOptions{Days: 30})
+			if err != nil {
+				t.Fatalf("PruneState: %v", err)
+			}
+			kept := tc.root()
+			whole, err := PruneState(kept, pruneNow, PruneOptions{
+				Days:      30,
+				KeepWhole: []string{filepath.Join(kept, tc.tree)},
+			})
+			if err != nil {
+				t.Fatalf("PruneState: %v", err)
+			}
+			if whole.Kept != plain.Kept {
+				t.Errorf("Kept = %d under KeepWhole on the tree root, want %d as a plain walk reads", whole.Kept, plain.Kept)
+			}
+		})
+	}
+}
+
+// TestPruneStateCountsANestedScratchSubtreeKeptWhole proves the scratch whole
+// branch counts the subtree it spares, not only the directory it was handed.
+// The write tool makes nested directories under the session's scratch directory
+// through os.MkdirAll, so this is the shape the door actually sends.
+func TestPruneStateCountsANestedScratchSubtreeKeptWhole(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "scratch", "--ws--")
+	session := filepath.Join(ws, "s1")
+	sub := filepath.Join(session, "sub")
+	aged(t, filepath.Join(sub, "probe.py"), 90*24*time.Hour)
+	stamp(t, sub, 90*24*time.Hour)
+	stamp(t, session, 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{
+		Days:      30,
+		Keep:      []string{ws},
+		KeepWhole: []string{session},
+	})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if len(got.Removed) != 0 {
+		t.Fatalf("Removed = %v, want nothing", got.Removed)
+	}
+	// The three directories the plain walk would count: the workspace dir, the
+	// session dir and the sub directory. The plain scratch walk counts no file.
+	if got.Kept != 3 {
+		t.Errorf("Kept = %d, want 3: the workspace, session and sub directories", got.Kept)
+	}
+}
+
+// TestPruneStateCountsANestedScratchDirLikeAPlainWalk proves the parity at the
+// directory the door puts in KeepWhole: the same nested scratch tree reads the
+// same Kept whether that session directory is named whole or the walk runs
+// freely. Before this unit the whole branch read one lower.
+func TestPruneStateCountsANestedScratchDirLikeAPlainWalk(t *testing.T) {
+	build := func() string {
+		root := t.TempDir()
+		ws := filepath.Join(root, "scratch", "--ws--")
+		session := filepath.Join(ws, "s1")
+		sub := filepath.Join(session, "sub")
+		aged(t, filepath.Join(sub, "probe.py"), 2*24*time.Hour)
+		stamp(t, sub, 2*24*time.Hour)
+		stamp(t, session, 2*24*time.Hour)
 		stamp(t, ws, 2*24*time.Hour)
 		return root
 	}
@@ -1215,15 +1310,15 @@ func TestPruneStateCountsASparedTreeLikeAPlainWalk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PruneState: %v", err)
 	}
-	kept := build()
-	whole, err := PruneState(kept, pruneNow, PruneOptions{
+	root := build()
+	whole, err := PruneState(root, pruneNow, PruneOptions{
 		Days:      30,
-		KeepWhole: []string{filepath.Join(kept, "sessions")},
+		KeepWhole: []string{filepath.Join(root, "scratch", "--ws--", "s1")},
 	})
 	if err != nil {
 		t.Fatalf("PruneState: %v", err)
 	}
 	if whole.Kept != plain.Kept {
-		t.Errorf("Kept = %d under KeepWhole on the tree root, want %d as a plain walk reads", whole.Kept, plain.Kept)
+		t.Errorf("Kept = %d under KeepWhole on the session dir, want %d as a plain walk reads", whole.Kept, plain.Kept)
 	}
 }
