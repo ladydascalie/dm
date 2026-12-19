@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"dm/internal/osc"
 	"dm/internal/sin"
@@ -249,5 +250,300 @@ esac
 	}
 	if got := strings.Count(string(b), "hit"); got != 1 {
 		t.Fatalf("the shelf was listed %d times for two opens, want once per process", got)
+	}
+}
+
+// TestPruneOptionsSpareTheLogsTheDoorsOffer proves the two exemptions the two
+// doors need, driving pruneOptions itself rather than a copy of the keep list it
+// builds. The bare `--resume` door has opened no log, and its picker fills from
+// the workspace directory, so every log in that directory has to survive; a
+// named session's own log, page and scratch directory have to survive too.
+func TestPruneOptionsSpareTheLogsTheDoorsOffer(t *testing.T) {
+	state := t.TempDir()
+	cfg := sin.Config{Workspace: t.TempDir(), State: state, StateDaysKept: 30}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-90 * 24 * time.Hour)
+
+	// Two old logs in this run's workspace: the picker offers both on the bare
+	// resume door, and the named door writes a third.
+	logs := []string{
+		filepath.Join(sessions, "20250101-000000.jsonl"),
+		filepath.Join(sessions, "20250102-000000.jsonl"),
+	}
+	for _, p := range logs {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An old log in another workspace, which both doors must still prune.
+	other := filepath.Join(state, "sessions", "--elsewhere--", "20250101-000000.jsonl")
+	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(other, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// The bare --resume door: no id, so the picker has opened no log.
+	o := pruneOptions(cfg, sessions, "", true)
+	if got, err := sin.PruneState(state, now, o); err != nil {
+		t.Fatalf("PruneState: %v", err)
+	} else {
+		for _, p := range logs {
+			if _, err := os.Stat(p); err != nil {
+				t.Errorf("the resume door removed the log %s the picker offers: %v", p, got.Removed)
+			}
+		}
+	}
+	if _, err := os.Stat(other); err == nil {
+		t.Error("the resume door left another workspace's old log, want it pruned")
+	}
+
+	// A second pass one day on proves the named door keeps its own log, page and
+	// scratch directory while the rest of the tree still goes.
+	if err := os.WriteFile(filepath.Join(sessions, "mine.jsonl"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	page := filepath.Join(sessions, "mine.timeline.html")
+	if err := os.WriteFile(page, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scratch := sin.ScratchDir(cfg.State, cfg.Workspace, "mine")
+	oldFile := filepath.Join(scratch, "sub", "old.bin")
+	if err := os.MkdirAll(filepath.Dir(oldFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldFile, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(sessions, "mine.jsonl"), page, oldFile} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{sessions, scratch, filepath.Dir(oldFile)} {
+		if err := os.Chtimes(d, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first pass took that workspace directory with its log, so it is
+	// planted again for the second pass.
+	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(other, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// The named door knows exactly which log it writes, so it spares that one,
+	// its page and its whole scratch directory, and the sibling logs in the same
+	// workspace are nobody's and go.
+	o = pruneOptions(cfg, sessions, "mine", false)
+	got, err := sin.PruneState(state, now.Add(48*time.Hour), o)
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	for _, kept := range []string{filepath.Join(sessions, "mine.jsonl"), page, oldFile} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("the named door removed %s, want this run's session kept: %v", kept, got.Removed)
+		}
+	}
+	for _, gone := range append(append([]string{}, logs...), other) {
+		if _, err := os.Stat(gone); err == nil {
+			t.Errorf("the named door left %s, want it pruned: it is not this run's log", gone)
+		}
+	}
+}
+
+// TestPruneOptionsOnAResumeDoorWithANamedSession proves the one pair that walks
+// through both rules: --resume names a session, so id is set, and the picker
+// still offers every log in the workspace. Every one of them has to survive.
+func TestPruneOptionsOnAResumeDoorWithANamedSession(t *testing.T) {
+	state := t.TempDir()
+	cfg := sin.Config{Workspace: t.TempDir(), State: state, StateDaysKept: 30}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-90 * 24 * time.Hour)
+
+	var logs []string
+	for _, name := range []string{"20250101-000000.jsonl", "20250102-000000.jsonl"} {
+		p := filepath.Join(sessions, name)
+		if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+		logs = append(logs, p)
+	}
+
+	o := pruneOptions(cfg, sessions, "picked", true)
+	got, err := sin.PruneState(state, now, o)
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	for _, p := range logs {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("--resume with -s removed the log %s the picker offers: %v", p, got.Removed)
+		}
+	}
+}
+
+// TestPruneStateJoinWaitsForTheWalk proves the join pruneState returns really
+// waits: the walk has finished removing an old log by the time the join
+// returns. Without the join the walk is still running when the caller gets
+// control back, which is what let a test's TempDir cleanup race the stamp write
+// and fail with "directory not empty".
+func TestPruneStateJoinWaitsForTheWalk(t *testing.T) {
+	state := t.TempDir()
+	cfg := sin.Config{Workspace: t.TempDir(), State: state, StateDaysKept: 30}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One old log in another workspace, which the walk removes.
+	oldLog := filepath.Join(state, "sessions", "--elsewhere--", "20250101-000000.jsonl")
+	if err := os.MkdirAll(filepath.Dir(oldLog), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldLog, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-90 * 24 * time.Hour)
+	if err := os.Chtimes(oldLog, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	join := pruneState(cfg, sessions, "", false)
+	join()
+
+	if _, err := os.Stat(oldLog); err == nil {
+		t.Fatal("the old log is still there after the join returned: the join does not wait for the walk")
+	}
+}
+
+// TestRunLeavesTheStateRootQuiescent proves the door's own join: after Run
+// returns, removing the state root always succeeds, because nothing is still
+// writing under it. Without the join the walk writes prune.stamp while the
+// caller is already deleting, and this fails with "directory not empty" the way
+// t.TempDir did.
+func TestRunLeavesTheStateRootQuiescent(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		state := t.TempDir()
+		config := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", state)
+		t.Setenv("XDG_CONFIG_HOME", config)
+		t.Setenv("OPENROUTER_API_KEY", "test")
+		var buf bytes.Buffer
+		if code := Run(t.Context(), Options{Once: true, Width: 40, Height: 8, Session: "work", Out: &buf}); code != 0 {
+			t.Fatalf("run %d: Run returned %d", i, code)
+		}
+		// The walk must be done: every file under the state root is now quiet,
+		// so a strict removal of the root cannot meet a late write.
+		if err := os.RemoveAll(filepath.Join(state, "sin")); err != nil {
+			t.Fatalf("run %d: state root is not quiescent after Run returned: %v", i, err)
+		}
+	}
+}
+
+// TestPruneOptionsKeepsTheScratchParentForItsWindow proves why the door still
+// names the workspace scratch directory beside the session's own: the registry
+// that makes the session directory is built after the walk starts, so there is a
+// window where the parent is empty and old and nothing inside it is named. The
+// parent entry is what spares it in that window.
+func TestPruneOptionsKeepsTheScratchParentForItsWindow(t *testing.T) {
+	state := t.TempDir()
+	cfg := sin.Config{Workspace: t.TempDir(), State: state, StateDaysKept: 30}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-90 * 24 * time.Hour)
+
+	parent := filepath.Dir(sin.ScratchDir(cfg.State, cfg.Workspace, "mine"))
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(parent, old, old); err != nil {
+		t.Fatal(err)
+	}
+	// The session's own scratch directory is not on disk yet: the registry that
+	// makes it has not run.
+	o := pruneOptions(cfg, sessions, "mine", false)
+	got, err := sin.PruneState(state, now, o)
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if _, err := os.Lstat(parent); err != nil {
+		t.Errorf("the door's keep list let the scratch parent go before the session directory existed: %v", got.Removed)
+	}
+}
+
+// TestPruneOptionsParentIsNotWhatSparesTheChild proves the F11 half of the same
+// comment: with the session directory on disk, its own KeepWhole entry holds the
+// parent through holdsNamed, so the parent entry adds nothing.
+func TestPruneOptionsParentIsNotWhatSparesTheChild(t *testing.T) {
+	state := t.TempDir()
+	cfg := sin.Config{Workspace: t.TempDir(), State: state, StateDaysKept: 30}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-90 * 24 * time.Hour)
+
+	live := sin.ScratchDir(cfg.State, cfg.Workspace, "mine")
+	parent := filepath.Dir(live)
+	if err := os.MkdirAll(live, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(live, "probe.py")
+	if err := os.WriteFile(probe, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{probe, live, parent} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	o := pruneOptions(cfg, sessions, "mine", false)
+	// Drop the parent entry to prove the child's own entry is enough.
+	var kept []string
+	for _, k := range o.Keep {
+		if filepath.Clean(k) != filepath.Clean(parent) {
+			kept = append(kept, k)
+		}
+	}
+	o.Keep = kept
+	got, err := sin.PruneState(state, now, o)
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Errorf("the named session directory is gone without the parent entry: %v", got.Removed)
+	}
+	if _, err := os.Stat(parent); err != nil {
+		t.Errorf("the parent of a named session directory is gone: %v", got.Removed)
 	}
 }

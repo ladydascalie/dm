@@ -209,6 +209,7 @@ The `sin-docs` skill carries the same settings in the form an agent reads. dm co
 | `model` | a model id | the model every call sends; the default is `deepseek/deepseek-v4.1-flash-1017` |
 | `turn-limit` | an integer of at least 0 | the tokens one turn may spend; unset is no cap |
 | `rounds` | an integer of at least 1 | the rounds before sin asks whether to carry on; unset is no cap |
+| `state-days-kept` | an integer of 1 to 36500 | how many days a session log or a scratch directory may sit before sin removes it; unset is 30 |
 | `route-context` | `500k`, `1m`, `250000` or `off` | the context window a routed host must hold |
 | `runtime` | `python3`, `python`, `lua`, `node`, `deno` or `auto` | the interpreter the run tool drives |
 | `mcp-config` | a path | the MCP file this run reads |
@@ -217,6 +218,8 @@ The `sin-docs` skill carries the same settings in the form an agent reads. dm co
 | `default-key` | a name from the `keys` block | the entry a session starts on; unset is the first entry in file order |
 
 `budget` is refused with a line of its own. sin warns on the model's window instead of summarising on a budget.
+
+`state-days-kept` is the one setting that deletes anything. A prune starts in the background at every sin start, at most once a day, and removes by modification time alone: a session log nobody opened inside the window goes whole, because opening a log touches it, so the window counts from the last time a run opened it, the timeline page beside it goes with it, the workspace directory goes once it holds no log and everything left inside it is older than the window, so a page younger than the window holds its directory, and a timeline page with no log beside it goes on its own age, and a scratch directory old enough goes with everything under it. The log this run opened is never touched, and neither is its scratch directory or, on `--resume`, any log in the workspace the picker is offering. A symlink is never followed, never written through and never removed, and the target it names is never touched; a directory holding one is left alone. The touch is at open and not a heartbeat: a pane left idle longer than the window after it opened still ages out. There is no trash. Zero is refused at its line, and so is a window past 36500 days: sin keeps state for at least one day, and a window that wide would wrap the arithmetic and delete everything.
 
 Every setting that can move for one run has an environment override. The environment wins over the file.
 
@@ -268,9 +271,12 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm` when `XDG_C
 | `sin-tools/` | your own `sin-tool-*` wrappers; sin reads this and never writes it |
 | `<state>/tools` | the wrappers dm ships, written by a registry build |
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and the timeline page beside it |
+| `<state>/scratch/<workspace>/<session>/` | the probe files the tools write, keyed by workspace and then by session |
 | `<cache>/sin/models.json` | the model catalog, which the model picker reads |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`. A run that took its key from the `keys` block adds a `key from` row reading `<config>/sin.kdl (keys:work)`. That row already answered for `sin-key` and for pi's store, so no row changed; only this value can.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`. A run that took its key from the `keys` block adds a `key from` row reading `<config>/sin.kdl (keys:work)`. That row already answered for `sin-key` and for pi's store, so no row changed; only this value can.
+
+A scratch directory written under the old flat name, `<state>/scratch/<session>/`, is orphaned: the pruner walks the workspace-keyed shape and never sees it. Delete `<state>/scratch/*` by hand once.
 
 The registry reads every wrapper it finds, in this order: `SIN_TOOLS`, then `sin-tools/`, then `<state>/tools`, then `PATH`. Your own wrapper therefore wins over the shipped copy. The shipped copy needs no install.
 

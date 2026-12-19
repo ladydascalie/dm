@@ -32,14 +32,53 @@ var mcpHelperTracked struct {
 	pids []int
 }
 
-// TestMain fails the run when any helper survived it. Each test's cleanup
-// proves its own child is gone; this proves the whole process left none.
+// TestMain fails the run when any helper survived it, and when any test dialed
+// one of the operator's real MCP servers. Each test's cleanup proves its own
+// child is gone; this proves the whole process left none and reached no real
+// server.
 func TestMain(m *testing.M) {
 	// The test binary never inherits the operator's dm session: the pool client
 	// would reach the operator's own pool and every MCP test would change
 	// meaning under it. A test that wants a pool sets DM_SESSION itself.
 	os.Unsetenv("DM_SESSION")
+	// Neither does it read the operator's MCP definition. A nil Options.MCP
+	// reads sin's sin-mcp.json, whose servers are real processes with real
+	// credentials: one unpinned helper spawned a hundred and fifty mcp-grafana
+	// children and the OOM killer took the operator's terminal. An empty config
+	// directory and no override mean a helper that forgets its own pin finds no
+	// file to read, so it dials nothing. A test that wants MCP supplies its own
+	// servers, which is how every MCP test already works.
+	//
+	// The live tests are the exception, and they say so themselves: SIN_MCP_LIVE
+	// and SIN_CODE_LIVE are opt-in, and a run that sets one is the operator
+	// asking for the real servers. That run keeps the config directory and turns
+	// the guard off, because it is about to dial exactly what the guard looks
+	// for. No other run reaches a real file.
+	live := os.Getenv("SIN_MCP_LIVE") == "1" || os.Getenv("SIN_CODE_LIVE") == "1"
+	var configHome string
+	var guard *dialGuard
+	if live {
+		fmt.Fprintln(os.Stderr, "mcp-pin: live run, the operator's MCP file is readable and the dial guard is off")
+	} else {
+		var err error
+		configHome, err = os.MkdirTemp("", "sin-test-config-")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "sin-test-config: %v\n", err)
+			os.Exit(1)
+		}
+		_ = os.Setenv("XDG_CONFIG_HOME", configHome)
+		_ = os.Unsetenv(MCPConfigEnv)
+		guard = startDialGuard()
+	}
 	code := m.Run()
+	if guard != nil {
+		if dialed := guard.stopWatching(); len(dialed) > 0 {
+			fmt.Fprintf(os.Stderr, "mcp-pin: a test dialed a real MCP server:\n  %s\n", strings.Join(dialed, "\n  "))
+			if code == 0 {
+				code = 1
+			}
+		}
+	}
 	if survivors := mcpHelperSurvivors(); len(survivors) > 0 {
 		fmt.Fprintf(os.Stderr, "helper-reap: helpers survived the run: %v\n", survivors)
 		for _, pid := range survivors {
@@ -49,6 +88,9 @@ func TestMain(m *testing.M) {
 		if code == 0 {
 			code = 1
 		}
+	}
+	if configHome != "" {
+		_ = os.RemoveAll(configHome)
 	}
 	os.Exit(code)
 }

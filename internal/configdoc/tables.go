@@ -261,7 +261,7 @@ var Files = []File{
 	},
 	{
 		Path:  "$XDG_CONFIG_HOME/dm/sin.kdl",
-		Desc:  "sin's settings: model, turn-limit, rounds, route-context, runtime, mcp-config, skills-hide, keys and default-key. sin reads it and never writes it.",
+		Desc:  "sin's settings: model, turn-limit, rounds, state-days-kept, route-context, runtime, mcp-config, skills-hide, keys and default-key. sin reads it and never writes it.",
 		Write: false,
 	},
 	{
@@ -295,8 +295,8 @@ var Files = []File{
 		Write: true,
 	},
 	{
-		Path:  "$XDG_STATE_HOME/sin/scratch/<session>/",
-		Desc:  "The files sin's tools write for one session, such as a code tool's script and its output.",
+		Path:  "$XDG_STATE_HOME/sin/scratch/<workspace>/<session>/",
+		Desc:  "The files sin's tools write for one session, such as a code tool's script and its output, keyed by workspace then session so two checkouts cannot share one.",
 		Write: true,
 	},
 	{

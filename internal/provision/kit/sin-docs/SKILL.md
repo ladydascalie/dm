@@ -34,6 +34,7 @@ One file holds every sin setting: `sin.kdl` in dm's config directory. One node p
 | `model` | a quoted model id | the model every call sends |
 | `turn-limit` | an integer of at least 0, bare or quoted | the tokens one turn may spend; unset is no cap |
 | `rounds` | an integer of at least 1, bare or quoted | the rounds before sin asks whether to carry on; unset is no cap |
+| `state-days-kept` | an integer of 1 to 36500, bare or quoted | how many days a session log or a scratch directory may sit before sin removes it; unset is 30 |
 | `route-context` | `500k`, `1m`, `250000` or `off`, bare or quoted | the context window a routed host must hold |
 | `runtime` | a quoted name: `python3`, `python`, `lua`, `node`, `deno` or `auto` | the interpreter the run tool drives |
 | `mcp-config` | a quoted path | the MCP file this run reads |
@@ -45,6 +46,7 @@ One file holds every sin setting: `sin.kdl` in dm's config directory. One node p
 model "deepseek/deepseek-v4.1-flash-1017"
 turn-limit 40000
 rounds 8
+state-days-kept 30
 route-context 500k
 runtime "python3"
 mcp-config "~/.config/dm/sin-mcp.json"
@@ -65,6 +67,8 @@ A wrong value is refused at its line, with the file named first:
 | a node set twice | `line 2: rounds is set twice` |
 | an unquoted `model` or `runtime` | `line 1: model wants a string, got "vendor/model-id"` |
 | `rounds 0` | `rounds wants a whole number of rounds, at least 1, got "0"` |
+| `state-days-kept 0` | `state-days-kept wants a whole number of days, at least 1, got "0"` |
+| `state-days-kept 106752` | `state-days-kept wants at most 36500 days, got "106752"` |
 | `turn-limit -1` | `turn-limit wants a non-negative integer, got "-1"` |
 | `route-context big` | `route-context wants 500k, 1m, 250000 or off, got "big"` |
 | `runtime "rust"` | `runtime "rust" is not one of python3, python, lua, node, deno, auto` |
@@ -78,6 +82,8 @@ A wrong value is refused at its line, with the file named first:
 A refused file answers no report, not even the one that only prints. sin prints the file and the line on stderr and exits non-zero.
 
 The frame re-reads `rounds` and `SIN_ROUNDS` at the start of each turn, so a raised allowance lands without a restart. A file that breaks mid-session keeps the last good values and warns once.
+
+`state-days-kept` is the one setting that deletes anything. A prune runs in the background at every sin start, at most once a day, and it removes by modification time alone: a session log nobody opened inside the window goes whole, because opening a log touches it, so the window counts from the last time a run opened it, the timeline page beside it goes with it, the workspace directory goes once it holds no log and everything left inside it is older than the window, so a page younger than the window holds its directory, and a timeline page with no log beside it goes on its own age, and a scratch directory old enough goes with everything under it. The log this run opened is never touched, and neither is its scratch directory or, on `--resume`, any log in the workspace the picker is offering. A symlink is never followed, never written through and never removed, and the target it names is never touched; a directory holding one is left alone. The touch is at open and not a heartbeat: a pane left idle longer than the window after it opened still ages out. There is no trash. Zero is refused at its line, and so is a window past 36500 days. sin keeps state for at least one day, and a window that wide would wrap the arithmetic and delete everything.
 
 ## The environment doors
 
@@ -137,11 +143,13 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm`. The state 
 | `<config>/themes/` | dm's themes, beside `config.kdl` | no |
 | `<state>/tools/` | the `sin-tool-*` wrappers dm ships | yes, on a registry build |
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and its `*.timeline.html` page | yes |
-| `<state>/scratch/<session>/` | the probe files the tools write | yes |
+| `<state>/scratch/<workspace>/<session>/` | the probe files the tools write | yes |
 | `<state>/mcp.log` | one line per MCP handshake and failure | yes |
 | `<cache>/sin/models.json` | the model catalog the picker and the window read | yes |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. `dm sin --config` prints the config, prompt, catalog, key, agents, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. The scratch tree spells a workspace the same way, and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints the config, prompt, catalog, key, agents, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`.
+
+A scratch directory written under the old flat name, `<state>/scratch/<session>/`, is orphaned: the pruner walks the workspace-keyed shape and never sees it. Delete `<state>/scratch/*` by hand once.
 
 sin reads the wrappers in this order, and the first `sin-tool-*` that names a tool wins: `SIN_TOOLS`, then `<config>/sin-tools/`, then `<state>/tools/`, then `PATH`. Your own wrapper therefore beats the shipped copy.
 

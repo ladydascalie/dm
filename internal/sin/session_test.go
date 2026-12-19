@@ -651,3 +651,44 @@ func TestReadSessionTailToleratesAMissingLog(t *testing.T) {
 		t.Fatalf("a missing log answered %d records", len(recs))
 	}
 }
+
+// TestOpenSessionTouchesTheLog proves the open is the touch: an old log opened
+// through OpenSession comes back young. That is what the prune window counts
+// from, so a log another pane holds open cannot age out from under it.
+func TestOpenSessionTouchesTheLog(t *testing.T) {
+	dir := t.TempDir()
+	log, err := OpenSession(dir, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "old.jsonl")
+	old := time.Now().Add(-40 * 24 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if age := time.Since(before.ModTime()); age < 39*24*time.Hour {
+		t.Fatalf("the log was not aged: %s old", age)
+	}
+
+	again, err := OpenSession(dir, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = again.Close() })
+
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if age := time.Since(after.ModTime()); age > time.Minute {
+		t.Errorf("the opened log is %s old, want its open to have touched it", age)
+	}
+}

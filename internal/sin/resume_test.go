@@ -48,7 +48,7 @@ func resumeAgentOn(t *testing.T, dir, workspace string, git Git) *Agent {
 	}
 	prompts := Prompts{System: "test system prompt"}
 	cfg := Config{Workspace: workspace}
-	return NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }, Git: git})
+	return NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }, Git: git, MCP: testMCP()})
 }
 
 // TestFreshSessionRecordsTheNote: a log with no session note records the tree

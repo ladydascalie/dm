@@ -24,7 +24,7 @@ func reloadAgent(t *testing.T, root, home string) *Agent {
 	t.Cleanup(func() { _ = log.Close() })
 	prompts := LoadPrompts(PromptPaths{Root: root, Home: home, Agents: home})
 	cfg := Config{Workspace: root}
-	return NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }})
+	return NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }, MCP: testMCP()})
 }
 
 // TestReloadSkillsAdvertisesASkillAddedMidSession is the point of the command:

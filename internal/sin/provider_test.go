@@ -147,11 +147,11 @@ func testAgent(t *testing.T, url string) *Agent {
 	}
 	t.Cleanup(func() { _ = log.Close() })
 
-	// The prompt set and the environment are pinned, so the turn reads nothing
-	// from the machine it runs on.
+	// The prompt set, the environment and the MCP definition are pinned, so the
+	// turn reads nothing from the machine it runs on and dials no real server.
 	prompts := Prompts{System: "test system prompt", Fold: "test fold prompt"}
 	cfg := Config{Key: "k", Model: "test/model", Workspace: root}
-	a := NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }})
+	a := NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }, MCP: testMCP()})
 	a.client.URL = url
 	// The stub serves completions only, so the session pins nothing: no host
 	// list describes a stub.
@@ -733,7 +733,7 @@ func TestNewAgentBuildsOneRouterPerSession(t *testing.T) {
 		t.Cleanup(func() { _ = log.Close() })
 		cfg.Workspace = t.TempDir()
 		prompts := Prompts{System: "system", Fold: "fold"}
-		return NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }})
+		return NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }, MCP: testMCP()})
 	}
 
 	a := newAgent(t, Config{Key: "k", Model: "test/model", RouteFloor: 250_000})

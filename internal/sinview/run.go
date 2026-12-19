@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -214,6 +215,15 @@ func Run(ctx context.Context, o Options) int {
 		m.session = id
 	}
 
+	// The janitor trims the state tree behind the frame, so the operator is
+	// typing before it finishes. It is best effort and it is silent: a prune
+	// that fails must not take the frame down and must not write to the
+	// terminal, so there is no error path out of here at all. The join below
+	// runs on the way out of Run, not on the way in, so nothing waits for the
+	// walk while the session is live.
+	joinPrune := pruneState(cfg, sessions, id, interactive && o.Resume)
+	defer joinPrune()
+
 	if !interactive {
 		log, err := sin.OpenSession(sessions, id)
 		if err != nil {
@@ -278,6 +288,83 @@ func refuseConfig(errOut io.Writer, err error) bool {
 	}
 	fmt.Fprintf(errOut, "sin: %v\n", err)
 	return true
+}
+
+// pruneOptions is the whole of what this door tells the janitor, split out so a
+// test drives the exact keep lists the door builds rather than a copy of them.
+// id is empty on a run that has opened no log yet. picker is true on the
+// `--resume` door, which shows the picker over every log in the workspace before
+// it opens one: a named -s on that door still leaves the operator choosing.
+//
+// Four rules live here and none is obvious:
+//
+//   - The workspace directory goes in Keep, so it is spared while its old logs
+//     still go: the run is about to write a log into it.
+//   - On the picker door the workspace directory goes in KeepWhole instead: the
+//     picker fills from that same directory, so removing one of its logs empties
+//     a row the operator is about to pick.
+//   - The run's own scratch directory goes in KeepWhole, because it stays
+//     whatever its age, and Keep alone would still judge its children.
+//   - The workspace's scratch directory goes in Keep beside it, to spare that
+//     parent itself. The child no longer needs the help: a named path holds the
+//     directory around it, so `holdsNamed` already spares the parent while the
+//     session directory is inside it. What the entry still buys is the window
+//     before the registry makes the session directory, which is built after
+//     `pruneState` starts the walk and is the only place `MkdirAll` makes it. In
+//     that window the parent is empty and old, nothing inside it is named, and
+//     without the entry the walk removes it. It comes back, so this is tidiness
+//     and not a loss, but a directory the operator's run owns is not the walk's
+//     to take on its way in.
+func pruneOptions(cfg sin.Config, sessions, id string, picker bool) sin.PruneOptions {
+	o := sin.PruneOptions{Days: cfg.StateDaysKept}
+	if sessions != "" {
+		if picker || id == "" {
+			o.KeepWhole = append(o.KeepWhole, sessions)
+		} else {
+			o.Keep = append(o.Keep, sessions)
+		}
+	}
+	if id == "" {
+		return o
+	}
+	o.Keep = append(o.Keep,
+		filepath.Join(sessions, id+".jsonl"),
+		filepath.Join(sessions, id+".timeline.html"),
+	)
+	if dir := sin.ScratchDir(cfg.State, cfg.Workspace, id); dir != "" {
+		o.Keep = append(o.Keep, filepath.Dir(dir))
+		o.KeepWhole = append(o.KeepWhole, dir)
+	}
+	return o
+}
+
+// pruneState starts the walk in one goroutine and returns the function that
+// joins it. It writes nothing anywhere: a janitor that fails is not a failed
+// sin start, and a line on the terminal would land on the frame the loop is
+// painting. The walk keeps this run's own workspace directory, its log, the
+// page beside the log and its scratch directory, so a resumed conversation
+// cannot be deleted under the session that resumed it.
+//
+// The walk is off the frame path but not off the door's: Run defers the join,
+// so the state root is quiescent by the time Run returns. Both halves matter.
+// Off the frame path is what lets the operator type while a big tree is walked.
+// The join is what stops a caller that removes the state root right after Run
+// returns, a test's TempDir cleanup or a script, from racing the walk: without
+// it the stamp lands mid-delete and t.TempDir fails with "directory not empty",
+// and the walk can remove files the caller has just made.
+//
+// The join is safe for the live view because the live view never calls it. The
+// frame and the turn run inside tui.Run, which returns only when the operator
+// quits or the context ends; the join is a deferred call in Run, so it runs
+// after the screen is gone and nothing is painting.
+func pruneState(cfg sin.Config, sessions, id string, picker bool) func() {
+	o := pruneOptions(cfg, sessions, id, picker)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = sin.PruneState(cfg.State, time.Now(), o)
+	}()
+	return func() { <-done }
 }
 
 // agentWiring groups what the live view adds to a command's options: the stream

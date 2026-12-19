@@ -294,7 +294,7 @@ func attachAgent(t *testing.T, answer string) (*Agent, string, *stubTransport) {
 
 	prompts := Prompts{System: "test system prompt", Fold: "test fold prompt"}
 	cfg := Config{Key: "k", Model: "test/model", Workspace: root}
-	a := NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }})
+	a := NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }, MCP: testMCP()})
 	srv := newStubTransport(t, answer)
 	a.client.HTTP = srv.client()
 	a.client.Router = nil
