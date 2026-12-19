@@ -1116,3 +1116,114 @@ func TestPruneStateKeptWholeDoesNotCountAStrayFile(t *testing.T) {
 		t.Errorf("Kept = %d, want 3: the log, the page and the directory, not the stray file", got.Kept)
 	}
 }
+
+// TestPruneStateKeepsASessionsTreeNamedWhole proves the exported contract at
+// its widest: a tree root named in KeepWhole spares its whole tree. The
+// per-directory whole check cannot reach this, because nothing under the root
+// is entered while the root itself is unjudged.
+func TestPruneStateKeepsASessionsTreeNamedWhole(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	oldLog := filepath.Join(ws, "20250101-000000.jsonl")
+	aged(t, oldLog, 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+	treeRoot := filepath.Join(root, "sessions")
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, KeepWhole: []string{treeRoot}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if len(got.Removed) != 0 {
+		t.Fatalf("Removed = %v, want nothing: the tree root was named whole", got.Removed)
+	}
+	if !treeExists(oldLog) {
+		t.Error("the old log is gone, want the tree named in KeepWhole spared whole")
+	}
+	// The count matches what the same all-young tree reads on a plain walk:
+	// the log, its directory reachable through it, and the workspace directory.
+	if got.Kept == 0 {
+		t.Error("Kept = 0, want what stayed counted")
+	}
+}
+
+// TestPruneStateKeepsAScratchTreeNamedWhole proves the same for the scratch
+// tree root.
+func TestPruneStateKeepsAScratchTreeNamedWhole(t *testing.T) {
+	root := t.TempDir()
+	session := filepath.Join(root, "scratch", "--ws--", "s1")
+	aged(t, filepath.Join(session, "probe.py"), 90*24*time.Hour)
+	stamp(t, session, 90*24*time.Hour)
+	stamp(t, filepath.Dir(session), 90*24*time.Hour)
+	treeRoot := filepath.Join(root, "scratch")
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, KeepWhole: []string{treeRoot}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if len(got.Removed) != 0 {
+		t.Fatalf("Removed = %v, want nothing: the scratch tree root was named whole", got.Removed)
+	}
+	if !treeExists(session) {
+		t.Error("the old scratch directory is gone, want the tree named in KeepWhole spared whole")
+	}
+}
+
+// TestPruneStateKeepsBothTreesWhenTheStateRootIsNamedWhole proves the explicit
+// answer for the state root: naming it in KeepWhole spares both trees, which is
+// every path a pass can reach.
+func TestPruneStateKeepsBothTreesWhenTheStateRootIsNamedWhole(t *testing.T) {
+	root := t.TempDir()
+	oldLog := filepath.Join(root, "sessions", "--ws--", "20250101-000000.jsonl")
+	aged(t, oldLog, 90*24*time.Hour)
+	stamp(t, filepath.Dir(oldLog), 90*24*time.Hour)
+	session := filepath.Join(root, "scratch", "--ws--", "s1")
+	aged(t, filepath.Join(session, "probe.py"), 90*24*time.Hour)
+	stamp(t, session, 90*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{
+		Days:      30,
+		Keep:      []string{root},
+		KeepWhole: []string{root},
+	})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if len(got.Removed) != 0 {
+		t.Fatalf("Removed = %v, want nothing: the state root was named whole", got.Removed)
+	}
+	for _, kept := range []string{oldLog, session} {
+		if !treeExists(kept) {
+			t.Errorf("%s is gone, want both trees spared when the state root is named whole", kept)
+		}
+	}
+}
+
+// TestPruneStateCountsASparedTreeLikeAPlainWalk proves the count agrees with
+// the general walk: the same all-young tree reads the same Kept whether the
+// tree root is named whole or the walk runs freely. The tree root itself is
+// counted in neither, because the walk never judges it.
+func TestPruneStateCountsASparedTreeLikeAPlainWalk(t *testing.T) {
+	build := func() string {
+		root := t.TempDir()
+		ws := filepath.Join(root, "sessions", "--ws--")
+		aged(t, filepath.Join(ws, "20260319-000000.jsonl"), 2*24*time.Hour)
+		aged(t, filepath.Join(ws, "20260319-000000.timeline.html"), 2*24*time.Hour)
+		stamp(t, ws, 2*24*time.Hour)
+		return root
+	}
+	plain, err := PruneState(build(), pruneNow, PruneOptions{Days: 30})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	kept := build()
+	whole, err := PruneState(kept, pruneNow, PruneOptions{
+		Days:      30,
+		KeepWhole: []string{filepath.Join(kept, "sessions")},
+	})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if whole.Kept != plain.Kept {
+		t.Errorf("Kept = %d under KeepWhole on the tree root, want %d as a plain walk reads", whole.Kept, plain.Kept)
+	}
+}

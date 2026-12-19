@@ -93,6 +93,11 @@ type PruneOptions struct {
 	// about to pick. A path in Keep alone is spared itself while its children
 	// are still judged, which is how a kept workspace scratch directory lets an
 	// old session directory under it go.
+	//
+	// A tree root counts as a path here, which its children alone could not
+	// promise: the walk asks before it enters sessions/ and scratch/, so naming
+	// either root spares its whole tree. Naming the state root itself spares
+	// both trees, which is every path a pass can reach.
 	KeepWhole []string
 }
 
@@ -215,13 +220,61 @@ type pruner struct {
 // link out among the entries it lists, but it cannot see the directory it was
 // handed, so a sessions tree that is itself a link must be refused here or the
 // walk leaves the state root on the first step.
+//
+// A tree the caller named in KeepWhole is spared here, at the walk's entry: the
+// per-directory whole check cannot help, because nothing under the root is ever
+// reached while the root itself is unjudged.
 func (p *pruner) pruneSessions() {
 	root := filepath.Join(p.root, "sessions")
 	if p.linkedRoot(root) {
 		return
 	}
+	if p.wholeTree(root) {
+		p.countWhole(root)
+		return
+	}
 	for _, ws := range p.subdirs(root) {
 		p.pruneWorkspace(ws)
+	}
+}
+
+// wholeTree reports whether a tree under dir was named in KeepWhole, either the
+// tree root itself or the state root that holds it. The state root named in
+// KeepWhole spares both trees, which is every path a pass can reach.
+func (p *pruner) wholeTree(dir string) bool {
+	return p.whole[filepath.Clean(dir)] || p.whole[filepath.Clean(p.root)]
+}
+
+// countWhole counts what the Kept doc says stayed, without removing anything:
+// every log, timeline page and directory inside a tree a pass was told to keep
+// whole.
+//
+// The tree root it is handed is not counted, only what is under it, because
+// that is the set the walk visits on any other pass: a tree root is never a
+// directory the walk judges, so counting it here would make the same all-young
+// tree read one higher under KeepWhole than under a plain walk.
+//
+// It never enters a link and counts none, the rule the walk keeps everywhere.
+// Anything that is not a log, a page or a directory is not counted, which is
+// what the general walk does with it too.
+func (p *pruner) countWhole(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := e.Name()
+		if e.IsDir() {
+			p.report.Kept++
+			p.countWhole(filepath.Join(dir, name))
+			continue
+		}
+		if strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".timeline.html") {
+			p.report.Kept++
+		}
 	}
 }
 
@@ -464,10 +517,14 @@ func (p *pruner) removePage(page string) {
 
 // pruneScratch walks scratch/ and removes a directory older than the window
 // with everything under it. Its tree root is checked for a symlink for the same
-// reason the sessions tree is.
+// reason the sessions tree is, and named in KeepWhole for the same reason too.
 func (p *pruner) pruneScratch() {
 	root := filepath.Join(p.root, "scratch")
 	if p.linkedRoot(root) {
+		return
+	}
+	if p.wholeTree(root) {
+		p.countWhole(root)
 		return
 	}
 	for _, sub := range p.subdirs(root) {
