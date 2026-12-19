@@ -1148,9 +1148,11 @@ func TestScratchPruneSeesTheWorkspaceKeyedShape(t *testing.T) {
 		t.Error("another workspace's old scratch directory is still there, want it pruned")
 	}
 
-	// Keeping the session's directory alone is not enough: an old workspace
-	// directory would go and take the kept child with it, which is why the view
-	// names both. This is the hazard the pair of entries answers.
+	// Keeping the session's directory alone is enough: a named path holds the
+	// directory around it, because an os.RemoveAll takes a whole subtree and the
+	// pruner spares a directory while anything inside it is named. The view
+	// still names the parent beside the session directory, which is harmless and
+	// says the intent, but the contract no longer depends on it.
 	stateBare, wsBare := t.TempDir(), t.TempDir()
 	bare := ScratchDir(stateBare, wsBare, "s1")
 	if err := os.MkdirAll(bare, 0o755); err != nil {
@@ -1165,8 +1167,11 @@ func TestScratchPruneSeesTheWorkspaceKeyedShape(t *testing.T) {
 	if _, err := PruneState(stateBare, now, PruneOptions{Days: 30, Keep: []string{bare}}); err != nil {
 		t.Fatalf("PruneState: %v", err)
 	}
-	if _, err := os.Stat(bare); err == nil {
-		t.Error("keeping the session directory alone spared it, want the parent entry needed too")
+	if _, err := os.Stat(bare); err != nil {
+		t.Errorf("keeping the session directory alone did not spare it: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(bare)); err != nil {
+		t.Errorf("the workspace directory holding the named session directory is gone: %v", err)
 	}
 
 	// With nothing kept, one pass takes the whole workspace-keyed tree: the

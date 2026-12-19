@@ -76,6 +76,11 @@ type PruneOptions struct {
 	// their children are still judged: the log this run holds open, the page
 	// beside it, and the workspace scratch directory this run writes into. Use
 	// KeepWhole for a path whose whole subtree must survive.
+	//
+	// A named path also holds the directory that contains it: an os.RemoveAll
+	// takes a whole subtree, so a directory is spared while anything inside it
+	// is named, the same way it is spared while it holds a symlink. A named path
+	// is therefore never deleted, by its own removal or by its parent's.
 	Keep []string
 	// KeepWhole names paths under the state root that stay with everything
 	// under them, whatever the age of anything inside. That is the session's own
@@ -341,7 +346,7 @@ func (p *pruner) pruneWorkspace(dir string) {
 		p.fail(dir, err)
 		return
 	}
-	if linked {
+	if linked || p.holdsNamed(dir) {
 		return
 	}
 	if youngest.IsZero() && removed == 0 {
@@ -413,12 +418,21 @@ func (p *pruner) youngestEntry(dir string) (youngest time.Time, linked bool, err
 // removePage removes the timeline page beside a log this pass just removed. The
 // page is that log drawn, so it goes with the log and not by an age of its own.
 //
-// A link standing at the page's name is left alone: the walk never removes a
-// symlink, and Lstat alone would report a link as present and unlink it. That
-// is the same rule the workspace directory and the scratch tree follow, and it
-// also keeps the directory above from being taken, because a link left in place
-// reports linked there.
+// Two things spare it. A name the caller put in Keep is spared itself, which is
+// the contract every removal path keeps. And a link standing at the page's name
+// is left alone: the walk never removes a symlink, and Lstat alone would report
+// a link as present and unlink it. That is the same rule the workspace
+// directory and the scratch tree follow, and it also keeps the directory above
+// from being taken, because a link left in place reports linked there.
+//
+// The door never reaches the named case today, because pruneOptions names a
+// log and its page together and a named log is spared before this runs. It is
+// kept because Keep is exported and its doc says a named path is spared.
 func (p *pruner) removePage(page string) {
+	if p.named(page) {
+		p.report.Kept++
+		return
+	}
 	info, err := os.Lstat(page)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 {
 		return
@@ -480,7 +494,10 @@ func (p *pruner) pruneScratchTree(dir string) {
 		p.fail(dir, err)
 		return
 	}
-	if linked || !newest.Before(p.cutoff) {
+	// A directory holding a path the caller named is spared, for the same reason
+	// a directory holding a symlink is: RemoveAll takes the whole subtree, so a
+	// named file inside it would go with the directory.
+	if linked || p.holdsNamed(dir) || !newest.Before(p.cutoff) {
 		p.report.Kept++
 		return
 	}
@@ -554,6 +571,31 @@ func (p *pruner) subdirs(dir string) []string {
 		out = append(out, filepath.Join(dir, e.Name()))
 	}
 	return out
+}
+
+// holdsNamed reports whether anything in the subtree at dir is a path the
+// caller named. It is the check both RemoveAll sites make: an os.RemoveAll takes
+// the whole subtree, so a named entry inside the directory would go with it,
+// which is the one thing the Keep contract forbids.
+//
+// It walks the real entries only and never follows a link: a link is not a named
+// path's parent, and the linked check beside it already spares a directory
+// holding one.
+func (p *pruner) holdsNamed(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		if p.named(path) {
+			return true
+		}
+		if e.IsDir() && e.Type()&os.ModeSymlink == 0 && p.holdsNamed(path) {
+			return true
+		}
+	}
+	return false
 }
 
 // named reports whether a path is one the caller named, either spared on its

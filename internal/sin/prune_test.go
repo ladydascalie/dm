@@ -801,3 +801,85 @@ func TestPruneStateKeepsAYoungPageAndItsDirectory(t *testing.T) {
 		t.Errorf("Kept = %d, want 2: the young page and the directory it holds", got.Kept)
 	}
 }
+
+// TestPruneStateNeverRemovesANamedPage proves the Keep contract at the page
+// removal: a page the caller names is spared itself, even when its log goes. The
+// door names a log and its page together so it never reaches this, but Keep is
+// exported and its doc says a named path is spared.
+func TestPruneStateNeverRemovesANamedPage(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	oldLog := filepath.Join(ws, "20250101-000000.jsonl")
+	page := filepath.Join(ws, "20250101-000000.timeline.html")
+	aged(t, oldLog, 90*24*time.Hour)
+	aged(t, page, 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+
+	// The log is not named, so it goes; the page beside it is named, so it stays.
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, Keep: []string{page}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if treeExists(oldLog) {
+		t.Error("the old log is still there, want it removed")
+	}
+	if !treeExists(page) {
+		t.Errorf("the page named in Keep was deleted with its log: %v", got.Removed)
+	}
+}
+
+// TestPruneStateNeverRemovesANamedFileInAScratchDir proves the same contract at
+// the scratch tree's RemoveAll: an old scratch directory is spared while it
+// holds a path the caller named, the way it is spared while it holds a symlink.
+func TestPruneStateNeverRemovesANamedFileInAScratchDir(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "scratch", "--ws--", "s1")
+	named := filepath.Join(dir, "keep.bin")
+	aged(t, named, 90*24*time.Hour)
+	aged(t, filepath.Join(dir, "other.bin"), 90*24*time.Hour)
+	stamp(t, dir, 90*24*time.Hour)
+	ws := filepath.Dir(dir)
+	stamp(t, ws, 90*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, Keep: []string{named}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if !treeExists(named) {
+		t.Errorf("a named scratch file was removed with its directory: %v", got.Removed)
+	}
+	if !treeExists(dir) {
+		t.Error("the scratch directory holding a named file is gone, want it spared: RemoveAll would take the named file")
+	}
+	if !treeExists(filepath.Join(dir, "other.bin")) {
+		t.Error("a sibling file is gone, want the whole directory spared")
+	}
+}
+
+// TestPruneStateNeverRemovesANamedRootFile proves the contract at the workspace
+// directory's RemoveAll: a workspace directory with no log left is spared while
+// it holds a path the caller named, the way it is spared while it holds a
+// symlink.
+func TestPruneStateNeverRemovesANamedRootFile(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	oldLog := filepath.Join(ws, "20250101-000000.jsonl")
+	rootFile := filepath.Join(ws, "root")
+	aged(t, oldLog, 90*24*time.Hour)
+	aged(t, rootFile, 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, Keep: []string{rootFile}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if treeExists(oldLog) {
+		t.Error("the old log is still there, want it removed")
+	}
+	if !treeExists(rootFile) {
+		t.Errorf("a named root file was removed with its workspace directory: %v", got.Removed)
+	}
+	if !treeExists(ws) {
+		t.Error("the workspace directory holding a named file is gone, want it spared: RemoveAll would take the named file")
+	}
+}
