@@ -464,3 +464,86 @@ func TestRunLeavesTheStateRootQuiescent(t *testing.T) {
 		}
 	}
 }
+
+// TestPruneOptionsKeepsTheScratchParentForItsWindow proves why the door still
+// names the workspace scratch directory beside the session's own: the registry
+// that makes the session directory is built after the walk starts, so there is a
+// window where the parent is empty and old and nothing inside it is named. The
+// parent entry is what spares it in that window.
+func TestPruneOptionsKeepsTheScratchParentForItsWindow(t *testing.T) {
+	state := t.TempDir()
+	cfg := sin.Config{Workspace: t.TempDir(), State: state, StateDaysKept: 30}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-90 * 24 * time.Hour)
+
+	parent := filepath.Dir(sin.ScratchDir(cfg.State, cfg.Workspace, "mine"))
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(parent, old, old); err != nil {
+		t.Fatal(err)
+	}
+	// The session's own scratch directory is not on disk yet: the registry that
+	// makes it has not run.
+	o := pruneOptions(cfg, sessions, "mine", false)
+	got, err := sin.PruneState(state, now, o)
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if _, err := os.Lstat(parent); err != nil {
+		t.Errorf("the door's keep list let the scratch parent go before the session directory existed: %v", got.Removed)
+	}
+}
+
+// TestPruneOptionsParentIsNotWhatSparesTheChild proves the F11 half of the same
+// comment: with the session directory on disk, its own KeepWhole entry holds the
+// parent through holdsNamed, so the parent entry adds nothing.
+func TestPruneOptionsParentIsNotWhatSparesTheChild(t *testing.T) {
+	state := t.TempDir()
+	cfg := sin.Config{Workspace: t.TempDir(), State: state, StateDaysKept: 30}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-90 * 24 * time.Hour)
+
+	live := sin.ScratchDir(cfg.State, cfg.Workspace, "mine")
+	parent := filepath.Dir(live)
+	if err := os.MkdirAll(live, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(live, "probe.py")
+	if err := os.WriteFile(probe, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{probe, live, parent} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	o := pruneOptions(cfg, sessions, "mine", false)
+	// Drop the parent entry to prove the child's own entry is enough.
+	var kept []string
+	for _, k := range o.Keep {
+		if filepath.Clean(k) != filepath.Clean(parent) {
+			kept = append(kept, k)
+		}
+	}
+	o.Keep = kept
+	got, err := sin.PruneState(state, now, o)
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Errorf("the named session directory is gone without the parent entry: %v", got.Removed)
+	}
+	if _, err := os.Stat(parent); err != nil {
+		t.Errorf("the parent of a named session directory is gone: %v", got.Removed)
+	}
+}

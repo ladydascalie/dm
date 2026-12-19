@@ -425,12 +425,16 @@ func (p *pruner) youngestEntry(dir string) (youngest time.Time, linked bool, err
 // directory and the scratch tree follow, and it also keeps the directory above
 // from being taken, because a link left in place reports linked there.
 //
+// It counts nothing. The entry loop reaches the same page through its orphan
+// branch a moment later and counts it there, once, whether it is named or young,
+// and only if it is really on disk. Counting here as well made one surviving
+// page read as two, and a name that was never on disk read as one kept page.
+//
 // The door never reaches the named case today, because pruneOptions names a
 // log and its page together and a named log is spared before this runs. It is
 // kept because Keep is exported and its doc says a named path is spared.
 func (p *pruner) removePage(page string) {
 	if p.named(page) {
-		p.report.Kept++
 		return
 	}
 	info, err := os.Lstat(page)

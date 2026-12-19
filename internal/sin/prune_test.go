@@ -883,3 +883,53 @@ func TestPruneStateNeverRemovesANamedRootFile(t *testing.T) {
 		t.Error("the workspace directory holding a named file is gone, want it spared: RemoveAll would take the named file")
 	}
 }
+
+// TestPruneStateCountsANamedPageOnce proves the report is honest about a named
+// page: one page survives its old log, so Kept reads 1 and not 2. The page was
+// counted once when removePage spared it and again when the entry loop reached
+// it through the orphan branch, which is one survivor counted twice.
+func TestPruneStateCountsANamedPageOnce(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	oldLog := filepath.Join(ws, "20250101-000000.jsonl")
+	page := filepath.Join(ws, "20250101-000000.timeline.html")
+	aged(t, oldLog, 90*24*time.Hour)
+	aged(t, page, 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, Keep: []string{page}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if !treeExists(page) {
+		t.Fatalf("the named page is gone, want it kept: %v", got.Removed)
+	}
+	if got.Kept != 1 {
+		t.Errorf("Kept = %d, want 1: one page survived, counted once", got.Kept)
+	}
+}
+
+// TestPruneStateCountsANamedPageThatNeverExisted proves the other half: a page
+// named in Keep that was never on disk spares nothing, so it must not be counted
+// as kept. The old code counted it when removePage spared the name and the entry
+// loop never saw it.
+func TestPruneStateCountsANamedPageThatNeverExisted(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	oldLog := filepath.Join(ws, "20250101-000000.jsonl")
+	aged(t, oldLog, 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+	// The page is named in Keep but is not on disk.
+	missing := filepath.Join(ws, "20250101-000000.timeline.html")
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, Keep: []string{missing}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if treeExists(missing) {
+		t.Fatal("the page that never existed is somehow on disk")
+	}
+	if got.Kept != 0 {
+		t.Errorf("Kept = %d, want 0: nothing stayed", got.Kept)
+	}
+}

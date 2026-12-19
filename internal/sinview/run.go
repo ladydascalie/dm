@@ -305,9 +305,16 @@ func refuseConfig(errOut io.Writer, err error) bool {
 //     a row the operator is about to pick.
 //   - The run's own scratch directory goes in KeepWhole, because it stays
 //     whatever its age, and Keep alone would still judge its children.
-//   - The workspace's scratch directory goes in Keep beside it: the pruner judges
-//     a directory by the newest thing in it, so a kept child with an old stamp
-//     would not hold its parent, and removing the parent takes the kept child.
+//   - The workspace's scratch directory goes in Keep beside it, to spare that
+//     parent itself. The child no longer needs the help: a named path holds the
+//     directory around it, so `holdsNamed` already spares the parent while the
+//     session directory is inside it. What the entry still buys is the window
+//     before the registry makes the session directory, which is built after
+//     `pruneState` starts the walk and is the only place `MkdirAll` makes it. In
+//     that window the parent is empty and old, nothing inside it is named, and
+//     without the entry the walk removes it. It comes back, so this is tidiness
+//     and not a loss, but a directory the operator's run owns is not the walk's
+//     to take on its way in.
 func pruneOptions(cfg sin.Config, sessions, id string, picker bool) sin.PruneOptions {
 	o := sin.PruneOptions{Days: cfg.StateDaysKept}
 	if sessions != "" {
