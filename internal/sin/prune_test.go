@@ -1047,3 +1047,72 @@ func TestPruneStateCountsTheDoorsOwnDirectory(t *testing.T) {
 		t.Errorf("Kept = %d, want 1: the directory that stayed", got.Kept)
 	}
 }
+
+// TestPruneStateCountsPagesInAKeptWholeDirectory proves the count inside a
+// KeepWhole directory covers its pages, not only its logs. Two logs and their
+// two pages stay, and the directory with them, so Kept reads 5.
+func TestPruneStateCountsPagesInAKeptWholeDirectory(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	for _, name := range []string{
+		"20250101-000000.jsonl", "20250101-000001.jsonl",
+		"20250101-000000.timeline.html", "20250101-000001.timeline.html",
+	} {
+		aged(t, filepath.Join(ws, name), 90*24*time.Hour)
+	}
+	stamp(t, ws, 90*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, KeepWhole: []string{ws}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if len(got.Removed) != 0 {
+		t.Fatalf("Removed = %v, want nothing: a whole directory stays", got.Removed)
+	}
+	if got.Kept != 5 {
+		t.Errorf("Kept = %d, want 5: two logs, their two pages and the directory", got.Kept)
+	}
+}
+
+// TestPruneStateCountsAYoungPageInAKeptWholeDirectory proves the same for a page
+// the doc's first clause names outright: a page inside the window, in a
+// KeepWhole directory. Log, page and directory stay, so Kept reads 3.
+func TestPruneStateCountsAYoungPageInAKeptWholeDirectory(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	aged(t, filepath.Join(ws, "20260319-000000.jsonl"), 2*24*time.Hour)
+	aged(t, filepath.Join(ws, "20260319-000000.timeline.html"), 2*24*time.Hour)
+	stamp(t, ws, 2*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, KeepWhole: []string{ws}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if len(got.Removed) != 0 {
+		t.Fatalf("Removed = %v, want nothing", got.Removed)
+	}
+	if got.Kept != 3 {
+		t.Errorf("Kept = %d, want 3: the log, the young page beside it and the directory", got.Kept)
+	}
+}
+
+// TestPruneStateKeptWholeDoesNotCountAStrayFile pins the boundary the Kept doc
+// draws: it names logs, pages and directories. A file that is none of those is
+// not counted in the KeepWhole branch either, which is the same answer the
+// general loop gives.
+func TestPruneStateKeptWholeDoesNotCountAStrayFile(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "sessions", "--ws--")
+	aged(t, filepath.Join(ws, "20260319-000000.jsonl"), 2*24*time.Hour)
+	aged(t, filepath.Join(ws, "20260319-000000.timeline.html"), 2*24*time.Hour)
+	aged(t, filepath.Join(ws, "notes.txt"), 2*24*time.Hour)
+	stamp(t, ws, 2*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30, KeepWhole: []string{ws}})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if got.Kept != 3 {
+		t.Errorf("Kept = %d, want 3: the log, the page and the directory, not the stray file", got.Kept)
+	}
+}

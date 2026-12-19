@@ -261,13 +261,20 @@ func (p *pruner) pruneWorkspace(dir string) {
 	// A workspace directory the caller kept whole is the one a --resume picker
 	// fills from: the operator is about to choose one of its logs, so none of
 	// them may go while it chooses.
+	//
+	// Everything the directory holds stayed, so every log and every timeline page
+	// inside it is counted, the same two kinds the loop below counts and the Kept
+	// doc names. A page was missed here once because this counted only .jsonl.
+	// The directory itself is counted too.
 	if p.whole[filepath.Clean(dir)] {
 		for _, e := range entries {
-			if !e.IsDir() && e.Type()&os.ModeSymlink == 0 && strings.HasSuffix(e.Name(), ".jsonl") {
+			if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if strings.HasSuffix(e.Name(), ".jsonl") || strings.HasSuffix(e.Name(), ".timeline.html") {
 				p.report.Kept++
 			}
 		}
-		// The directory stayed as well, and Kept counts directories.
 		p.report.Kept++
 		return
 	}
