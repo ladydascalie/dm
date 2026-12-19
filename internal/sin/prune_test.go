@@ -554,3 +554,140 @@ func TestPruneStateLeavesALinkInAWorkspaceDirectory(t *testing.T) {
 		t.Error("the old log is still there, want it removed")
 	}
 }
+
+// TestPruneStateRefusesAStampThatIsASymlink proves the one path that writes
+// under the state root cannot be steered by a link. A link planted at
+// prune.stamp's name must be neither read nor written: Stat would follow it and
+// read the target's age, and O_TRUNC would then truncate the file it names,
+// outside the state root.
+func TestPruneStateRefusesAStampThatIsASymlink(t *testing.T) {
+	root, oldLog, _, _, _ := pruneStateRoot(t)
+	outside := t.TempDir()
+	precious := filepath.Join(outside, "precious.txt")
+	if err := os.WriteFile(precious, []byte("precious\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The target is 400 days old, which is what gets past a Stat-based gate and
+	// lets the truncation happen. With a fresh target the pass was skipped and
+	// the bug was invisible.
+	ancient := pruneNow.Add(-400 * 24 * time.Hour)
+	if err := os.Chtimes(precious, ancient, ancient); err != nil {
+		t.Fatal(err)
+	}
+	stamp := filepath.Join(root, pruneStamp)
+	if err := os.Symlink(precious, stamp); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30})
+	if err == nil {
+		t.Fatal("a symlinked stamp was written through, want a refusal")
+	}
+	b, rerr := os.ReadFile(precious)
+	if rerr != nil {
+		t.Fatalf("read the target: %v", rerr)
+	}
+	if string(b) != "precious\n" {
+		t.Errorf("the target outside the state root now holds %q, want it untouched", b)
+	}
+	// The link is still a link: the write refuses, it does not unlink.
+	if info, lerr := os.Lstat(stamp); lerr != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the symlinked stamp is gone or no longer a link: %v %v", info, lerr)
+	}
+	// The walk still ran: the old log went.
+	if treeExists(oldLog) {
+		t.Error("the old log is still there, want the walk to run and only the write refused")
+	}
+	_ = got
+}
+
+// TestPruneStateNeverRemovesASymlinkedPage proves the page beside an old log
+// follows the same rule as the scratch tree and the workspace directory: a
+// link is never removed. Lstat alone reports a link as present, so the old
+// code unlinked it with the log.
+func TestPruneStateNeverRemovesASymlinkedPage(t *testing.T) {
+	state := t.TempDir()
+	ws := filepath.Join(state, "sessions", "--ws--")
+	oldLog := filepath.Join(ws, "20250101-000000.jsonl")
+	aged(t, oldLog, 90*24*time.Hour)
+	aged(t, filepath.Join(ws, "root"), 90*24*time.Hour)
+	stamp(t, ws, 90*24*time.Hour)
+
+	outside := t.TempDir()
+	target := filepath.Join(outside, "target.html")
+	aged(t, target, 90*24*time.Hour)
+	link := filepath.Join(ws, "20250101-000000.timeline.html")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := PruneState(state, pruneNow, PruneOptions{Days: 30})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if treeExists(oldLog) {
+		t.Error("the old log is still there, want it removed")
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Errorf("the symlinked page is gone, want a link left alone: %v", got.Removed)
+	}
+	if !treeExists(target) {
+		t.Error("the link's target is gone, want it never touched")
+	}
+	// The directory goes with its last log: a link inside it reports linked in
+	// newest, so the directory is spared as it is for any directory holding one.
+	if !treeExists(ws) {
+		t.Error("the workspace directory is gone, want it spared: it holds a link")
+	}
+}
+
+// TestPruneStateRemovesAnOrphan proves the leak the setting exists to stop: a
+// workspace directory whose logs went in an earlier pass, and a page whose log
+// has already gone, are both judged on their own ModTime and both go once old.
+func TestPruneStateRemovesAnOrphan(t *testing.T) {
+	state := t.TempDir()
+	// A directory holding only an old root file: its last log went in an
+	// earlier pass.
+	orphan := filepath.Join(state, "sessions", "--orphan--")
+	aged(t, filepath.Join(orphan, "root"), 400*24*time.Hour)
+	stamp(t, orphan, 400*24*time.Hour)
+	// A directory holding an old page with no log beside it, and a young root
+	// file, so the directory itself is inside the window and stays: the page has
+	// to go on its own stamp and nothing else can take it.
+	pageOrphan := filepath.Join(state, "sessions", "--orphan-page--")
+	aged(t, filepath.Join(pageOrphan, "20250101-000000.timeline.html"), 400*24*time.Hour)
+	aged(t, filepath.Join(pageOrphan, "root"), 2*24*time.Hour)
+	stamp(t, pageOrphan, 2*24*time.Hour)
+	// A young orphan stays: the window is not up for it.
+	youngOrphan := filepath.Join(state, "sessions", "--young-orphan--")
+	aged(t, filepath.Join(youngOrphan, "root"), 2*24*time.Hour)
+	stamp(t, youngOrphan, 2*24*time.Hour)
+
+	got, err := PruneState(state, pruneNow, PruneOptions{Days: 30})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if treeExists(orphan) {
+		t.Errorf("an orphan workspace directory survived with no log in it: %v", got.Removed)
+	}
+	if treeExists(filepath.Join(pageOrphan, "20250101-000000.timeline.html")) {
+		t.Errorf("an orphan page survived with no log beside it: %v", got.Removed)
+	}
+	if !treeExists(pageOrphan) {
+		t.Error("the workspace directory with a young root file is gone, want it kept")
+	}
+	if !treeExists(youngOrphan) {
+		t.Error("a young orphan directory is gone, want it kept: it is inside the window")
+	}
+	// A young orphan page stays too.
+	state2 := t.TempDir()
+	ws2 := filepath.Join(state2, "sessions", "--ws--")
+	aged(t, filepath.Join(ws2, "old.timeline.html"), 2*24*time.Hour)
+	stamp(t, ws2, 2*24*time.Hour)
+	if _, err := PruneState(state2, pruneNow, PruneOptions{Days: 30}); err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	if !treeExists(filepath.Join(ws2, "old.timeline.html")) {
+		t.Error("a young orphan page is gone, want it kept: it is inside the window")
+	}
+}

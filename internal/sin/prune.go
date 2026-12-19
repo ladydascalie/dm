@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -143,9 +144,19 @@ func PruneState(state string, now time.Time, o PruneOptions) (PruneReport, error
 // holds a pass to one a day. A stamp that is absent or unreadable is no answer
 // and the pass runs; a stamp ahead of the clock counts as fresh, so a skewed
 // clock never turns the gate off.
+//
+// The stamp is read with Lstat and never through a link. Stat would follow a
+// link planted at the stamp's name and answer with the mtime of the file it
+// names, so a link to an old file outside the state root would read as a stale
+// stamp and start a pass, and the write half would then truncate that file. A
+// link is neither read nor written: it is no answer, so the pass is held off
+// nowhere and the write below refuses.
 func freshStamp(stamp string, now time.Time) bool {
-	info, err := os.Stat(stamp)
+	info, err := os.Lstat(stamp)
 	if err != nil {
+		return false
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
 		return false
 	}
 	return now.Sub(info.ModTime()) < pruneInterval
@@ -154,15 +165,24 @@ func freshStamp(stamp string, now time.Time) bool {
 // writeStamp records the pass at now. The ModTime is set from the clock it was
 // given and not from the host's, so a test proves the gate without waiting a
 // day and a pass on a skewed clock writes the time it pruned at.
+//
+// O_NOFOLLOW makes the open itself refuse a symlink, so there is no window
+// between a check and the write in which a link could be put in the stamp's
+// place. The time is then set on the open descriptor with Futimes and not by
+// path: os.Chtimes would follow a link, and the descriptor we hold is the file
+// we opened and nothing else. This is the one path that writes under the state
+// root, so it is the one path that must not be steerable by a link.
 func writeStamp(stamp string, now time.Time) error {
-	f, err := os.OpenFile(stamp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	f, err := os.OpenFile(stamp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		return fmt.Errorf("prune stamp %s: %w", stamp, err)
 	}
-	if err := f.Close(); err != nil {
+	tv := []syscall.Timeval{syscall.NsecToTimeval(now.UnixNano()), syscall.NsecToTimeval(now.UnixNano())}
+	if err := syscall.Futimes(int(f.Fd()), tv); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("prune stamp %s: %w", stamp, err)
 	}
-	if err := os.Chtimes(stamp, now, now); err != nil {
+	if err := f.Close(); err != nil {
 		return fmt.Errorf("prune stamp %s: %w", stamp, err)
 	}
 	return nil
@@ -212,7 +232,16 @@ func (p *pruner) linkedRoot(dir string) bool {
 }
 
 // pruneWorkspace prunes one workspace directory: its old logs, the page beside
-// each, and then the directory itself once no log is left in it.
+// each, an old page whose log has already gone, and then the directory itself
+// once no log is left in it.
+//
+// Two ways a directory goes. One whose last log went in this pass goes as it
+// always has: it is a name with nothing behind it. One that held no log when
+// the pass arrived is an orphan, whose log went in an earlier pass or was
+// deleted by the picker, and it is judged on the newest thing inside it the way
+// a scratch directory is. Without the second rule an orphan stays for ever,
+// because the walk only ever removed a directory whose last log it removed
+// itself.
 func (p *pruner) pruneWorkspace(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -233,35 +262,52 @@ func (p *pruner) pruneWorkspace(dir string) {
 	removed := 0
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || e.Type()&os.ModeSymlink != 0 || !strings.HasSuffix(name, ".jsonl") {
+		// A symlink is neither judged nor removed, by the same rule the scratch
+		// tree and the directory below follow: taking one would remove a link
+		// that is not sin's. That covers a link standing where a page would be,
+		// which Lstat alone would have unlinked with the log beside it.
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		path := filepath.Join(dir, name)
-		info, err := e.Info()
-		if err != nil {
-			p.fail(path, err)
-			continue
-		}
-		if !info.ModTime().Before(p.cutoff) || p.named(path) {
-			p.report.Kept++
-			continue
-		}
-		if !p.remove(path) {
-			continue
-		}
-		removed++
-		// The page beside the log is that log drawn, so it goes with the log and
-		// not by an age of its own. A page with no log to draw is nothing, and
-		// the workspace directory below takes it anyway.
-		page := filepath.Join(dir, strings.TrimSuffix(name, ".jsonl")+".timeline.html")
-		if _, err := os.Lstat(page); err == nil {
-			p.remove(page)
+		switch {
+		case strings.HasSuffix(name, ".jsonl"):
+			info, err := e.Info()
+			if err != nil {
+				p.fail(path, err)
+				continue
+			}
+			if !info.ModTime().Before(p.cutoff) || p.named(path) {
+				p.report.Kept++
+				continue
+			}
+			if !p.remove(path) {
+				continue
+			}
+			removed++
+			// The page beside the log is that log drawn, so it goes with the log
+			// and not by an age of its own.
+			p.removePage(strings.TrimSuffix(path, ".jsonl") + ".timeline.html")
+		case strings.HasSuffix(name, ".timeline.html"):
+			// A page with no log beside it is an orphan: no log's age can decide
+			// it, so its own ModTime does, the way it does for a directory. A
+			// page whose log is still there is left to the log's own rule.
+			if _, err := os.Lstat(strings.TrimSuffix(path, ".timeline.html") + ".jsonl"); err == nil {
+				continue
+			}
+			info, err := os.Lstat(path)
+			if err != nil {
+				// The log it belonged to went earlier in this same pass.
+				continue
+			}
+			if !info.ModTime().Before(p.cutoff) || p.named(path) {
+				p.report.Kept++
+				continue
+			}
+			p.remove(path)
 		}
 	}
-	if removed == 0 {
-		return
-	}
-	// The directory goes when its last log goes, and the root file inside it
+	// The directory goes when no log is left in it, and the root file inside it
 	// goes with it: a workspace directory with no log is a name with nothing
 	// behind it, and SessionRoot writes a fresh one on the next open. A
 	// directory this run named is spared, because the run is about to write a
@@ -279,13 +325,27 @@ func (p *pruner) pruneWorkspace(dir string) {
 			return
 		}
 	}
-	// A directory holding a symlink is left alone, by the same rule the scratch
-	// tree uses: removing it would take the link with it, and a link is not
-	// sin's to remove. The age newest reports is not the question here.
-	if _, linked, err := p.newest(dir); err != nil {
+	// No log is left. A directory whose last log went in this pass still goes,
+	// as it always has: it is a name with nothing behind it. A directory that
+	// held no log when the pass arrived is an orphan, whose log went in an
+	// earlier pass or was deleted by the picker, so it is judged on the newest
+	// thing inside it the way a scratch directory is. Removing a log moves the
+	// directory's own stamp, so the newest check alone would keep the first of
+	// those for ever.
+	//
+	// The newest check does double duty: a directory holding a symlink reports
+	// linked and is left alone, because removing it would take the link with it
+	// and a link is not sin's to remove.
+	newest, linked, err := p.newest(dir)
+	if err != nil {
 		p.fail(dir, err)
 		return
-	} else if linked {
+	}
+	if linked {
+		return
+	}
+	if removed == 0 && !newest.Before(p.cutoff) {
+		p.report.Kept++
 		return
 	}
 	if err := os.RemoveAll(dir); err != nil {
@@ -293,6 +353,22 @@ func (p *pruner) pruneWorkspace(dir string) {
 		return
 	}
 	p.record(dir)
+}
+
+// removePage removes the timeline page beside a log this pass just removed. The
+// page is that log drawn, so it goes with the log and not by an age of its own.
+//
+// A link standing at the page's name is left alone: the walk never removes a
+// symlink, and Lstat alone would report a link as present and unlink it. That
+// is the same rule the workspace directory and the scratch tree follow, and it
+// also keeps the directory above from being taken, because a link left in place
+// reports linked there.
+func (p *pruner) removePage(page string) {
+	info, err := os.Lstat(page)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	p.remove(page)
 }
 
 // pruneScratch walks scratch/ and removes a directory older than the window
