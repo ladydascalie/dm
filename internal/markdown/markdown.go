@@ -104,6 +104,9 @@ type Span struct {
 	// Src is the byte offset in the src Rows was given where Text's first
 	// rune sits, or -1 when the span has no rune in the source.
 	Src int
+	// Tint is what the run of code is for, for a span inside a fence body. A
+	// span outside a fence carries TintNone.
+	Tint Tint
 }
 
 // noSrc marks a span with no rune in the source: a marker, a prefix, a rule,
@@ -289,35 +292,38 @@ func headingRole(level int) Role {
 // fence renders a fenced code block: its language as a label row, then its
 // code with the indentation it was written with. The label is paint, so it
 // carries no offset; each code line carries the offset of its own first byte.
+// The block is lexed whole, once, so a token that spans lines keeps its tint.
 func (r *render) fence(n *ast.FencedCodeBlock, e env) {
-	if lang := strings.TrimSpace(string(n.Language(r.src))); lang != "" {
+	lang := strings.TrimSpace(string(n.Language(r.src)))
+	if lang != "" {
 		r.emit([]Span{{Text: lang, Role: FenceLabel, Src: noSrc}}, e, "", 0)
 	}
-	for _, line := range blockLines(n, r.src) {
-		r.codeLine(line, e)
+	lines := blockLines(n, r.src)
+	text, at := blockText(lines)
+	all := fenceTints(lang, text)
+	for i, line := range lines {
+		r.codeLine(line, e, tintSpan(all, at[i], len(line.text)))
 	}
 }
 
-// code renders an indented code block: no label, the code as written.
+// code renders an indented code block: no label, the code as written. An
+// indented block names no language, so it carries no tint.
 func (r *render) code(n *ast.CodeBlock, e env) {
 	for _, line := range blockLines(n, r.src) {
-		r.codeLine(line, e)
+		r.codeLine(line, e, nil)
 	}
 }
 
-// codeLine lays one code line on as many rows as it needs. A break hard-cuts
-// the line, and every continuation keeps the line's leading indentation. The
-// indentation a continuation opens with is the renderer's own, so it names no
-// source rune; the code beside it names the byte the row resumes at, whether
-// the line is indented or not.
-func (r *render) codeLine(line blockLine, e env) {
+// codeLine lays one code line on as many rows as it needs, with no tint.
+func (r *render) codeLine(line blockLine, e env, tints []Tint) {
 	pre := r.prefix(e, 0, "")
 	col := spansCells(pre)
 	text := sanitize(line.text, col)
 	if text == "" {
 		return
 	}
-	mp := codeMap(line.text, col)
+	mp, from := codeMap(line.text, col)
+	painted := paintTints(tints, from)
 	avail := r.width - col
 	if avail < 1 {
 		avail = 1
@@ -327,7 +333,7 @@ func (r *render) codeLine(line blockLine, e env) {
 		if chunk.indent != "" {
 			row = append(row, Span{Text: chunk.indent, Role: FenceBody, Src: noSrc})
 		}
-		row = append(row, codeRuns(mp, text, chunk.at, chunk.at+len(chunk.body), line.src, FenceBody)...)
+		row = append(row, codeRuns(mp, text, chunk.at, chunk.at+len(chunk.body), line.src, FenceBody, painted)...)
 		r.rows = append(r.rows, row)
 	}
 }

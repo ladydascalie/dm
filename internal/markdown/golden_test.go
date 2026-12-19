@@ -56,11 +56,13 @@ const blankMark = "␣"
 // goldenFrame flattens every row the renderer builds for src at width to one
 // line: each span as its role name and its text, the spaces at either edge of a
 // span written as blankMark. Interior spaces stay spaces, so a line still reads
-// as the sentence it is.
+// as the sentence it is. The frame names role and text only, so two spans of
+// one role the source holds next to each other are one run here, whatever tint
+// each carries: a tint is a colour question, not a shape.
 func goldenFrame(src string, width int) string {
 	var b strings.Builder
 	for _, row := range Rows(src, width) {
-		for i, span := range row {
+		for i, span := range mergeRuns(row) {
 			if i > 0 {
 				b.WriteString(" | ")
 			}
@@ -71,6 +73,20 @@ func goldenFrame(src string, width int) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// mergeRuns joins spans of one role the source holds next to each other, so the
+// frame shows the runs a reader sees and not the cuts a tint made inside them.
+func mergeRuns(row Row) Row {
+	var out Row
+	for _, s := range row {
+		if n := len(out); n > 0 && out[n-1].Role == s.Role && adjacent(out[n-1], s) {
+			out[n-1].Text += s.Text
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // markSpan writes one span's text with its edge spaces marked.

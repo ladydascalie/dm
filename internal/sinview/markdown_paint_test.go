@@ -77,8 +77,11 @@ func TestAnswerPaintsMarkdown(t *testing.T) {
 	if c := cellOfText(t, grid, "json"); !sameRGB(c.Style.Fg, fenceLabelColour()) {
 		t.Errorf("fence label = %+v, want the dim accent", c)
 	}
-	if c := cellOfText(t, grid, `{"ok":true}`); !sameRGB(c.Style.Fg, th.Palette.RailText) {
-		t.Errorf("fence body = %+v, want the rail text", c)
+	if c := cellOfText(t, grid, `{"ok":true}`); !sameRGB(c.Style.Fg, th.Palette.RailDim) {
+		t.Errorf("fence punctuation = %+v, want the rail dim", c)
+	}
+	if c := cellOfText(t, grid, `"ok"`); !sameRGB(c.Style.Fg, th.Palette.RailText) {
+		t.Errorf("unclassified fence run = %+v, want the rail text", c)
 	}
 
 	// A heading opens a block: exactly one row above it is ground, and the row
