@@ -1320,31 +1320,41 @@ func tintPaint(t markdown.Tint) (theme.RGB, bool) {
 //	type        Accents[1] 11.51:1 (cyan)
 //	string      Accents[5] 10.82:1 (green)
 //	number      Accents[4]  8.68:1 (orange)
-//	comment     RailDim     6.07:1
+//	comment     Accents[0]  7.98:1 (violet)
+//	function    Accents[3]  7.92:1 (blue)
+//	operator    RailDim     6.07:1
 //	punctuation RailDim     6.07:1
-//	function    Accents[0]  7.98:1 (violet)
-//	operator    RailHeader  7.94:1
-//	constant    RailWorking 10.87:1
+//	constant    Accents[2]  8.29:1 (magenta)
 //	variable    RailText   15.38:1
 //	deleted     RailDiffDel 7.45:1
 //	inserted    RailDiffAdd 10.86:1
 //	heading     RailHeader  7.94:1
 //	none        RailText   15.38:1
 //
-// Two labels share a colour only where the eye never has to tell them apart at a
-// glance: a comment and punctuation are both quiet, and a diff heading and an
-// operator are both grey.
+// The inks separate by hue where the eye must tell two roles apart inside one
+// expression. Measured in CIEDE2000 on 2026-12-18: a number from a constant is
+// 42.2 (orange against magenta, 13.1 before), a comment from the punctuation is
+// 16.4, from the operator 16.4 and from a function name 16.7, against the 0.0 a
+// comment and the punctuation shared before. The theme holds seven hues plus the
+// rails, so 16 is what a muted comment reaches and the smallest gap over two
+// distinct inks is 5.6, string against inserted, which never share a fence: no
+// lexer emits both a Go string and a diff insert.
+//
+// Two roles share one colour where the sharing costs the reader nothing: an
+// operator and punctuation are both the code's quiet scaffolding and share the
+// rail dim, and a heading is the grey the diff lexer alone emits, where an
+// operator never appears.
 var tintInk = map[markdown.Tint]theme.RGB{
 	markdown.TintNone:        th.Palette.RailText,
 	markdown.TintKeyword:     th.Palette.BarAccent,
 	markdown.TintType:        th.Accents[1],
 	markdown.TintString:      th.Accents[5],
 	markdown.TintNumber:      th.Accents[4],
-	markdown.TintComment:     th.Palette.RailDim,
-	markdown.TintFunction:    th.Accents[0],
-	markdown.TintOperator:    th.Palette.RailHeader,
+	markdown.TintComment:     th.Accents[0],
+	markdown.TintFunction:    th.Accents[3],
+	markdown.TintOperator:    th.Palette.RailDim,
 	markdown.TintPunctuation: th.Palette.RailDim,
-	markdown.TintConstant:    th.Palette.RailWorking,
+	markdown.TintConstant:    th.Accents[2],
 	markdown.TintVariable:    th.Palette.RailText,
 	markdown.TintDeleted:     th.Palette.RailDiffDel,
 	markdown.TintInserted:    th.Palette.RailDiffAdd,
