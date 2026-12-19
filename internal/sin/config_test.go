@@ -849,7 +849,7 @@ func TestAgentSetKeySwitchesTheSession(t *testing.T) {
 		Workspace: t.TempDir(),
 	}
 	prompts := Prompts{System: "test system prompt", Fold: "test fold prompt"}
-	a := NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }})
+	a := NewAgent(cfg, log, Options{Prompts: &prompts, Env: func(string) string { return "" }, MCP: testMCP()})
 	a.client.Router = router
 
 	if a.Key() != "sk-or-work" || a.KeyName() != "work" {

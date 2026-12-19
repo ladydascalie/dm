@@ -107,6 +107,11 @@ func gateAgent(t *testing.T, url string, cfg Config, o Options) *Agent {
 	if o.Env == nil {
 		o.Env = func(string) string { return "" }
 	}
+	// A caller that wants MCP tools names its own servers; every other gate
+	// test dials nothing.
+	if o.MCP == nil {
+		o.MCP = testMCP()
+	}
 	a := NewAgent(cfg, log, o)
 	a.client.URL = url
 	return a
