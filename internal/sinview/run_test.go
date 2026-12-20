@@ -246,7 +246,7 @@ esac
 		if err != nil {
 			t.Fatalf("open %s: %v", id, err)
 		}
-		o.log.Close()
+		_ = o.log.Close()
 	}
 
 	b, err := os.ReadFile(filepath.Join(dir, "hits"))

@@ -463,14 +463,12 @@ func TestSelectedFileRowTakesTheFocusGround(t *testing.T) {
 	// The list is in read order, so the root's own file comes first. One down
 	// puts the selection on a nested path, which is the row this case reads: its
 	// hint is a directory and not nothing.
-	grid := testutilGrid(t, m)
-	y := l.bodyTop + top + 1
 	if fileDir(m.files[m.fileMatches()[0]]) != "" {
 		t.Fatalf("the first row is nested, so this case pins no root row")
 	}
 	m.key(tui.Key{Name: "down"})
-	grid = testutilGrid(t, m)
-	y = l.bodyTop + top + 2
+	grid := testutilGrid(t, m)
+	y := l.bodyTop + top + 2
 	got := m.files[m.filePickSel(m.fileMatches())]
 	if fileDir(got) == "" {
 		t.Fatalf("the second row is %q at the workspace root, so this case pins no hint", got)

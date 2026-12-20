@@ -6,7 +6,6 @@ package sinview
 // same, because the command surface is the stable contract.
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -256,9 +255,8 @@ func (r *dmRunner) Exec(ctx context.Context, cmdline string) (string, int, error
 		return "", -1, err
 	}
 
-	// The marker rides the command's own environment, so the script and every
-	// child it starts see it. exec replaces the subshell, not the shelf pane's
-	// shell: the capture after it still runs and the pane survives the command.
+	// The marker rides the child environment. The capture after exec still
+	// runs.
 	line := fmt.Sprintf("( exec env %s /bin/sh %s > %s 2>&1 ); printf '%%s' $? > %s",
 		shellQuote(harnessEnv+"=sin"), shellQuote(script), shellQuote(out), shellQuote(status))
 	// A failed write may mean the pane died. Check it: a dead pane is
@@ -1168,21 +1166,6 @@ func cliError(what string, err error, out string) error {
 		return fmt.Errorf("%s: %w: %s", what, err, msg)
 	}
 	return fmt.Errorf("%s: %w", what, err)
-}
-
-// dmCLIOut calls dm and returns its stdout alone. A machine-readable reply must
-// not be fused with a command's own stream, which wait sends to stderr.
-func dmCLIOut(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "dm", args...)
-	if dir != "" {
-		cmd.Dir = dir
-	}
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return out.String(), cliError("dm "+args[0], err, errb.String())
-	}
-	return out.String(), nil
 }
 
 // dmCLIStdin runs a dm verb with a body on stdin, for the verbs that take one.

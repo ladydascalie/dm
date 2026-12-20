@@ -210,7 +210,7 @@ func Run(ctx context.Context, o Options) int {
 	// file and the header below it cannot name two different sessions. The
 	// picker is the one door that opens no log at all, and it only exists on a
 	// terminal.
-	if id == "" && !(interactive && o.Resume) {
+	if id == "" && (!interactive || !o.Resume) {
 		id = sin.FreshSessionID(sessions)
 		m.session = id
 	}

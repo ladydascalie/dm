@@ -98,10 +98,7 @@ func (m *model) layoutOf() layout {
 		l.promptRows = max(min(m.promptHeight(l.width), max(bottom-l.header, 1)), 1)
 		l.prompt = bottom - l.promptRows + 1
 	}
-	// Above the prompt sit the queue block, the attachment strip and the rule,
-	// in that order from the prompt up. The queue takes one row per message,
-	// and it takes them from the body: a strip above the line is the operator's
-	// own text, so it reads before the conversation does.
+	// Above the prompt, upward: the queue, the attachment strip, the rule.
 	top := l.prompt
 	if len(m.images) > 0 && top-1 > l.header {
 		l.strip = top - 1
