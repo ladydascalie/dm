@@ -17,11 +17,10 @@ import (
 // four methods *sin.Agent has, without a session behind them.
 type queueChat struct {
 	fakeChat
-	steers   []string
-	follows  []string
-	held     []sin.QueuedLine
-	taken    int
-	steerErr bool
+	steers  []string
+	follows []string
+	held    []sin.QueuedLine
+	taken   int
 }
 
 func (q *queueChat) Steer(input string) {

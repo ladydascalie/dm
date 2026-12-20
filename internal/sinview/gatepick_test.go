@@ -23,12 +23,11 @@ import (
 // stub's, and it records every write it was asked for, so a test can prove a
 // refused command wrote nothing.
 type gateStub struct {
-	on     bool
-	count  int
-	repo   string
-	sets   []bool
-	err    error
-	noRepo bool
+	on    bool
+	count int
+	repo  string
+	sets  []bool
+	err   error
 }
 
 func (s *gateStub) TurnTyped(context.Context, string, string, []string) error { return nil }

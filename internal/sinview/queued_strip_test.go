@@ -110,7 +110,7 @@ func TestQueuedStripSitsAboveTheImageStrip(t *testing.T) {
 	m.images = []string{"/tmp/a.png"}
 
 	l := m.layoutOf()
-	if !(l.rule < l.queued && l.queued < l.strip && l.strip < l.prompt) {
+	if l.rule >= l.queued || l.queued >= l.strip || l.strip >= l.prompt {
 		t.Fatalf("order is rule=%d queued=%d strip=%d prompt=%d, want rule, queue, images, prompt",
 			l.rule, l.queued, l.strip, l.prompt)
 	}

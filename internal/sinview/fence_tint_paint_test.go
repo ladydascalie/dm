@@ -400,13 +400,16 @@ func de2000(a, b theme.RGB) float64 {
 	}
 	t := 1 - 0.17*math.Cos(hbar-30*rad) + 0.24*math.Cos(2*hbar) +
 		0.32*math.Cos(3*hbar+6*rad) - 0.20*math.Cos(4*hbar-63*rad)
-	dtheta := 30 * math.Exp(-math.Pow((hbar/rad-275)/25, 2))
+	x := (hbar/rad - 275) / 25
+	dtheta := 30 * math.Exp(-x*x)
 	rc := 2 * math.Sqrt(math.Pow(cbarp, 7)/(math.Pow(cbarp, 7)+math.Pow(25, 7)))
-	sl := 1 + 0.015*math.Pow(lbar-50, 2)/math.Sqrt(20+math.Pow(lbar-50, 2))
+	dl := lbar - 50
+	sl := 1 + 0.015*dl*dl/math.Sqrt(20+dl*dl)
 	sc := 1 + 0.045*cbarp
 	sh := 1 + 0.015*cbarp*t
 	rt := -math.Sin(2*dtheta*rad) * rc
-	return math.Sqrt(math.Pow(dlp/sl, 2) + math.Pow(dcp/sc, 2) + math.Pow(dHp/sh, 2) + rt*(dcp/sc)*(dHp/sh))
+	pl, pc, ph := dlp/sl, dcp/sc, dHp/sh
+	return math.Sqrt(pl*pl + pc*pc + ph*ph + rt*pc*ph)
 }
 
 // TestTintInkSeparatesAtAGlance proves the two pairs the review flagged are now

@@ -336,7 +336,7 @@ func TestPageIsNamedAfterTheSession(t *testing.T) {
 	// The path is beside the log, in sin's own session tree.
 	m.stopPage()
 	dir := filepath.Dir(m.log.Path())
-	m.log.Close()
+	_ = m.log.Close()
 	log, err := sin.OpenSession(dir, "other")
 	if err != nil {
 		t.Fatal(err)
