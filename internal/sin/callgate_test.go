@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // gateFixture is a live gate over a fresh store, a session log and one file the
@@ -893,5 +895,202 @@ func TestGateQuestionCallTextIsOneLine(t *testing.T) {
 	q = gateQuestion("bash", args, gateNotice{store: true, repo: true})
 	if got := strings.Count(q.Question, "\n"); got != 2 {
 		t.Fatalf("question has %d line breaks, want the two notice lines: %q", got, q.Question)
+	}
+}
+
+// gatePaintProbe is the frame painter's shape in one type: it holds its own
+// frame mutex through a frame and the header reads the gate through it. Status
+// wants that same mutex, so a gate that held its state lock across Status would
+// deadlock the pane, which is what a live gated session did on 2026-12-20.
+type gatePaintProbe struct {
+	// frame stands for the painter's frame mutex. A paint holds it while its
+	// header calls GateOn.
+	frame sync.Mutex
+	// gate is the gate the header reads.
+	gate *callGate
+	// statusBlocked signals that Status was entered, and releaseStatus lets it
+	// return. The test waits on both with a deadline, so a lock held across
+	// Status fails the test instead of deadlocking the suite.
+	inStatus      chan struct{}
+	releaseStatus chan struct{}
+}
+
+func newGatePaintProbe(g *callGate) *gatePaintProbe {
+	return &gatePaintProbe{gate: g, inStatus: make(chan struct{}, 1), releaseStatus: make(chan struct{})}
+}
+
+// Status is dmHooks.Status: it wants the frame mutex the painter holds.
+func (p *gatePaintProbe) Status(state, msg string) {
+	select {
+	case p.inStatus <- struct{}{}:
+	default:
+	}
+	p.frame.Lock()
+	p.frame.Unlock()
+	// The first call waits for the painter's header read, which is the lock the
+	// old gate held across this call.
+	if state == StateBlocked {
+		<-p.releaseStatus
+	}
+}
+
+// Post is inert: the gate does not post.
+func (p *gatePaintProbe) Post(_, _, _ string) {}
+
+// paint is one frame: hold the frame mutex and read the header's gate fields,
+// which is what live.Paint and headerLeft do.
+func (p *gatePaintProbe) paint() bool {
+	p.frame.Lock()
+	defer p.frame.Unlock()
+	_ = p.gate.on()
+	_ = p.gate.count()
+	_ = p.gate.repo()
+	return true
+}
+
+// TestGateHoldsNoLockAcrossStatus is the deadlock regression. The painter holds
+// its frame mutex while its header reads the gate, and Status wants that same
+// mutex. The gate must not hold its state lock while it calls Status: the
+// header would wait on the gate while the gate waits on the frame.
+func TestGateHoldsNoLockAcrossStatus(t *testing.T) {
+	ask := &stubAsker{answers: []string{"picked: Allow once"}}
+	f := newGateFixture(t, true, ask)
+	probe := newGatePaintProbe(f.g)
+	f.g.hooks = probe
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.r.callTool(withCallID(context.Background(), "call1"), "read", readArgs)
+		done <- err
+	}()
+
+	// Status is entered with the ask open. The gate must be free for the
+	// painter's header read while it is.
+	select {
+	case <-probe.inStatus:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gate never reached Status")
+	}
+	painted := make(chan struct{})
+	go func() {
+		probe.paint()
+		close(painted)
+	}()
+	select {
+	case <-painted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("FINDING: the header's gate read blocked while the gate was in Status")
+	}
+	close(probe.releaseStatus)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("call = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("FINDING: the gated call did not finish after Status returned")
+	}
+}
+
+// blockingAsker holds the ask open until the test lets it go, so a test can
+// prove the gate's accessors still answer while a question is out.
+type blockingAsker struct {
+	in   chan struct{}
+	halt chan struct{}
+	mu   sync.Mutex
+	reqs []AskRequest
+}
+
+func (a *blockingAsker) Ask(_ context.Context, req AskRequest) (string, error) {
+	a.mu.Lock()
+	a.reqs = append(a.reqs, req)
+	a.mu.Unlock()
+	a.in <- struct{}{}
+	<-a.halt
+	return "picked: Allow once", nil
+}
+
+// TestGateHoldsNoLockAcrossAsk is the second half of the deadlock: the state
+// lock must not be held for the whole ask either. The header, GateOn, AllowCount
+// and GateRepo all read the gate, and a five minute question must not freeze
+// them.
+func TestGateHoldsNoLockAcrossAsk(t *testing.T) {
+	ask := &blockingAsker{in: make(chan struct{}, 1), halt: make(chan struct{})}
+	f := newGateFixture(t, true, ask)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.r.callTool(withCallID(context.Background(), "call1"), "read", readArgs)
+		done <- err
+	}()
+	select {
+	case <-ask.in:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gate never asked")
+	}
+
+	// The header reads while the question is still open. Every accessor the
+	// view calls must answer.
+	painted := make(chan struct{})
+	go func() {
+		_ = f.g.on()
+		_ = f.g.count()
+		_ = f.g.repo()
+		close(painted)
+	}()
+	select {
+	case <-painted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("FINDING: an accessor blocked while the gate waited for an ask")
+	}
+	close(ask.halt)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("call = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gated call did not finish after the ask was answered")
+	}
+}
+
+// TestGateSerializesTwoQuestionsUnderAsk: askMu is what the old single lock did
+// by accident, so two doors still put one question each, never two at once.
+func TestGateSerializesTwoQuestionsUnderAsk(t *testing.T) {
+	ask := &blockingAsker{in: make(chan struct{}, 2), halt: make(chan struct{})}
+	f := newGateFixture(t, true, ask)
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := f.r.callTool(withCallID(context.Background(), "c1"), "read", readArgs)
+		first <- err
+	}()
+	select {
+	case <-ask.in:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first call never asked")
+	}
+	second := make(chan error, 1)
+	go func() {
+		_, err := f.r.callTool(withCallID(context.Background(), "c2"), "read", json.RawMessage(`{"path":"b.txt"}`))
+		second <- err
+	}()
+	// The second door waits on askMu rather than putting a second question.
+	select {
+	case <-ask.in:
+		t.Fatal("two questions were put at once")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(ask.halt)
+	for _, ch := range []chan error{first, second} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("call = %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a gated call did not finish")
+		}
 	}
 }
