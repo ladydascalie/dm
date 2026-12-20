@@ -625,7 +625,8 @@ func (r *registry) loadSkillTool(_ context.Context, raw json.RawMessage) string 
 // lands on, because a model that cannot tell how its question is drawn writes
 // the choices into the question text instead of the option list.
 const askAbout = "Ask the operator a question and block until they answer. The question is drawn on their screen as numbered choices; they pick with a digit, space or enter, type their own answer, or escape to decline. Use it when a decision is theirs and the work cannot proceed without it." +
-	"\nPut the decision in question and the choices in options: 2 to 4 of them, each a short label and one line on what it buys. Never write the choices into the question text and never list them in your message, because the box draws every option for the operator to pick."
+	"\nPut the decision in question and the choices in options: 2 to 4 of them, each a short label and one line on what it buys. Never write the choices into the question text and never list them in your message, because the box draws every option for the operator to pick." +
+	"\nWhen you recommend an option, say so: put it first, add \"(recommended)\" to its label, and say why in its description. A recommendation with no reason earns nothing, and the ask is refused until the reason is there."
 
 // askParams is the ask tool's schema. The option list is an object per choice,
 // not a bare string, so a choice can say what it buys, and the count is bounded
@@ -644,8 +645,8 @@ func askParams() map[string]any {
 					"minItems":    askMinOptions,
 					"maxItems":    askMaxOptions,
 					"items": object(map[string]any{
-						"label":       strProp("The choice, 1 to 5 words."),
-						"description": strProp("What the choice means or what it costs, in one line."),
+						"label":       strProp("The choice, 1 to 5 words. Add \"(recommended)\" when you recommend it, and put that option first."),
+						"description": strProp("What the choice means or what it costs, in one line. On a recommended option say why you recommend it."),
 					}, "label", "description"),
 				},
 				"multiSelect": map[string]any{"type": "boolean", "description": "True when several choices may be picked."},
@@ -670,9 +671,11 @@ type askArgs struct {
 }
 
 // checkAskOptions refuses a question that the box cannot draw as a decision:
-// too few choices to pick between, too many for the numbered rows, or a choice
-// with no label. The refusal names the count so the model can fix the call
-// instead of asking a question the operator can only answer by typing.
+// too few choices to pick between, too many for the numbered rows, a choice
+// with no label, or a recommended choice with no reason. The refusal names the
+// count so the model can fix the call instead of asking a question the operator
+// can only answer by typing. A recommendation with no reason is refused because
+// the operator cannot weigh it: a bare "(recommended)" is a push, not advice.
 func checkAskOptions(opts []AskOption) error {
 	if n := len(opts); n < askMinOptions || n > askMaxOptions {
 		return fmt.Errorf("give every question %d to %d options, got %d", askMinOptions, askMaxOptions, n)
@@ -681,8 +684,18 @@ func checkAskOptions(opts []AskOption) error {
 		if strings.TrimSpace(o.Label) == "" {
 			return fmt.Errorf("option %d has no label", i+1)
 		}
+		if isRecommended(o.Label) && strings.TrimSpace(o.Description) == "" {
+			return fmt.Errorf("option %d (%s) is marked recommended but says nothing about why; say why in its description, or drop the mark", i+1, o.Label)
+		}
 	}
 	return nil
+}
+
+// isRecommended reports whether a label carries the recommended mark. The match
+// ignores case because a model holds capitalisation loosely and a miss here
+// would let a bare push through unseen.
+func isRecommended(label string) bool {
+	return strings.Contains(strings.ToLower(label), "recommended")
 }
 
 // askTool puts the model's question to the operator through the Asker. The

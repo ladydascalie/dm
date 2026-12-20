@@ -453,7 +453,7 @@ func TestAskDeclarationTeachesTheBox(t *testing.T) {
 	dir := t.TempDir()
 	r := newRegistry(toolsConfig{root: dir, sh: LocalRunner{Root: dir}, session: "test", asker: &stubAsker{}})
 	decl := r.fns["ask"].decl
-	for _, want := range []string{"block until they answer", "drawn", "numbered choices", "put the decision in question", "2 to 4"} {
+	for _, want := range []string{"block until they answer", "drawn", "numbered choices", "put the decision in question", "2 to 4", "(recommended)", "say why"} {
 		if !strings.Contains(strings.ToLower(decl.Function.Description), strings.ToLower(want)) {
 			t.Fatalf("the ask description does not say %q:\n%s", want, decl.Function.Description)
 		}
@@ -487,6 +487,43 @@ func TestAskDeclarationTeachesTheBox(t *testing.T) {
 	}
 	if len(opts.Items.Required) != 2 {
 		t.Fatalf("option required = %q, want label and description", opts.Items.Required)
+	}
+}
+
+// TestAskDemandsAReasonForARecommendation pins the rule that a recommended
+// choice carries its why. A bare "(recommended)" pushes the operator without
+// giving them anything to weigh, so the tool refuses it before waking them.
+func TestAskDemandsAReasonForARecommendation(t *testing.T) {
+	dir := t.TempDir()
+	ask := &stubAsker{}
+	r := newRegistry(toolsConfig{root: dir, sh: LocalRunner{Root: dir}, session: "test", asker: ask})
+
+	ask1 := func(opts ...map[string]any) string {
+		args, _ := json.Marshal(map[string]any{"questions": []any{map[string]any{
+			"question": "Which way?", "header": "Way", "options": opts,
+		}}})
+		return r.run(context.Background(), "ask", string(args))
+	}
+
+	got := ask1(
+		map[string]any{"label": "squash merge (Recommended)", "description": ""},
+		map[string]any{"label": "merge commit", "description": "keeps every commit"},
+	)
+	if !strings.Contains(got, "recommended") || !strings.Contains(got, "why") {
+		t.Fatalf("a recommendation with no reason answered %q, want a refusal naming the missing why", got)
+	}
+	if ask.calls != 0 {
+		t.Fatalf("the asker ran %d times, want none: a bare recommendation must not wake the operator", ask.calls)
+	}
+
+	// The same ask with a reason goes through, so the rule costs the model one
+	// line rather than the option.
+	got = ask1(
+		map[string]any{"label": "squash merge (Recommended)", "description": "one commit per concern, and the branch history is noise"},
+		map[string]any{"label": "merge commit", "description": "keeps every commit"},
+	)
+	if ask.calls != 1 {
+		t.Fatalf("the asker ran %d times, want 1: a recommendation with a reason must pass (got %q)", ask.calls, got)
 	}
 }
 
