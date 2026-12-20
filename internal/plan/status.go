@@ -100,9 +100,9 @@ type snapshotter struct {
 	agents   map[string]Agent
 }
 
-// BuildSnapshot derives readiness from the plan file and the state. "ready" and
-// "waiting" are display statuses: a unit that is planned is one or the other,
-// and the difference is whether its deps have landed.
+// BuildSnapshot derives readiness from the parsed unit graph and the state.
+// "ready" and "waiting" are display statuses: a unit that is planned is one or
+// the other, and the difference is whether its deps have landed.
 func BuildSnapshot(plan Plan, planPath string, st State, agents map[string]Agent) Snapshot {
 	s := snapshotter{planPath: planPath, plan: plan, st: st, agents: agents}
 	snap := Snapshot{
