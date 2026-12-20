@@ -125,7 +125,7 @@ One JSONL file per repository, beside `sin.kdl`: `<config>/sin-allow/<name>.json
 {"tool":"bash","args":{"command":"mise run list-something"}}
 ```
 
-The toggle carries `repo` verbatim and the loader compares it with the resolved identity byte for byte, so a name collision is a refusal and never a shared allowlist. An allow record carries the tool name and the argument object itself, not a string holding JSON. The `gate` value is `on` or `off`, and an absent toggle is off. A line that parses as neither record refuses the whole store.
+The toggle carries `repo` verbatim and the loader compares it with the resolved identity byte for byte, so a name collision is a refusal and never a shared allowlist. An allow record carries the tool name and the argument object itself, not a string holding JSON, and the arguments are written with no HTML escaping, so a command holding `&&` is stored as written. The `gate` value is `on` or `off`, and an absent toggle is off. A line that parses as neither record refuses the whole store.
 
 A store that does not load does not refuse the session. The gate asks for every call, writes nothing, and the `gate` row of `dm sin --config` reads `gate refused: <why>`. While the gate is on, the row reads `gate on <repo>, <n> allowed`.
 
@@ -138,7 +138,8 @@ The match is exact. The tool name must be equal, and the argument JSON must equa
 The gate asks through the same question float as the round cap, with the header `Gate`:
 
 ```
-Allow bash? {"command":"mise run list-something"}
+Allow bash?
+  command  mise run list-something
 ```
 
 | option | what it does |
@@ -146,7 +147,7 @@ Allow bash? {"command":"mise run list-something"}
 | `Allow once` | run this call now, ask again next time, write nothing |
 | `Allow this exact call` | run it and append it to this repository's allowlist |
 
-The question shows the canonical call text, so you read the bytes the match compares. A store that changed on disk adds one line, `The allowlist changed on disk since this session read it, so no stored entry is trusted.`, and an origin that moved under the session adds another, `The repository identity changed under this session, so no stored entry is trusted.` Anything else is a no: a decline, a timeout, a typed answer and a failed ask all refuse, and the model reads `gate: the operator did not allow this call`. The gate waits five minutes for an answer. A session with no asker refuses every call rather than running one unattended.
+The question shows one labelled line per argument, in the order the match sorts the keys, so you read the call as written and not a JSON blob. That is display only: the match still compares the tool name and the canonical argument bytes. A call too long to print whole prints in part: each value is cut at 200 characters and ends with `… (20000 chars)`, and the block ends with `… 20031 bytes of arguments, shown in part`. `Allow this exact call` stores the whole canonical arguments either way. A store that changed on disk adds one line, `The allowlist changed on disk since this session read it, so no stored entry is trusted.`, and an origin that moved under the session adds another, `The repository identity changed under this session, so no stored entry is trusted.` Anything else is a no: a decline, a timeout, a typed answer and a failed ask all refuse, and the model reads `gate: the operator did not allow this call`. The gate waits five minutes for an answer. A session with no asker refuses every call rather than running one unattended.
 
 ### What it protects, and what it does not
 
