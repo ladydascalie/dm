@@ -258,7 +258,11 @@ func (b *CodeBridge) attempt(ctx context.Context, script string, timeout time.Du
 		}
 		return CodeResult{}, b.jobError(ctx, timeout)
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() {
+		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			fmt.Fprintf(os.Stderr, "sin: code bridge: close: %v\n", err)
+		}
+	}()
 	_ = conn.SetDeadline(deadline)
 	// A cancelled turn has nobody left to answer, so closing the socket is how
 	// the blocked read learns it. The goroutine ends with the call.
