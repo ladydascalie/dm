@@ -113,6 +113,9 @@ def hardware(env, repo):
                     model = line.split(":", 1)[1].strip()
                     break
     except OSError:
+        # /proc/cpuinfo is absent on some hosts and unreadable under a
+        # restricted procfs mount. The model stays "unknown" and the number
+        # still prints, which is the point: no CPU name is not a failure.
         pass
     governor = ""
     try:
@@ -127,7 +130,9 @@ def hardware(env, repo):
         try:
             out = subprocess.run(
                 ["cpupower", "frequency-info", "-p"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True,
+                text=True,
+                timeout=10,
             ).stdout
             for line in out.splitlines():
                 if "governor" in line:
@@ -138,11 +143,15 @@ def hardware(env, repo):
     try:
         sha = subprocess.run(
             ["git", "-C", repo, "rev-parse", "--short", "HEAD"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True,
+            text=True,
+            timeout=10,
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         pass
-    gover = subprocess.run(["go", "version"], capture_output=True, text=True).stdout.strip()
+    gover = subprocess.run(
+        ["go", "version"], capture_output=True, text=True
+    ).stdout.strip()
     try:
         allowed = sorted(os.sched_getaffinity(0))
     except OSError:
@@ -167,8 +176,11 @@ def hardware(env, repo):
 
 def short_hw(hw):
     return "%d cores, %s, governor %s, %s, %s" % (
-        hw["nproc"], hw["cpu"], hw["governor"] or "unknown",
-        hw["git_sha"] or "no sha", hw["go"],
+        hw["nproc"],
+        hw["cpu"],
+        hw["governor"] or "unknown",
+        hw["git_sha"] or "no sha",
+        hw["go"],
     )
 
 
@@ -201,7 +213,7 @@ class Pty:
             start = j if j >= 0 else 0
             with self.lock:
                 self.frames.append((now, i - start + len(FRAME_CLOSE)))
-            data = data[i + len(FRAME_CLOSE):]
+            data = data[i + len(FRAME_CLOSE) :]
 
     def _read(self):
         pending = bytearray()
@@ -296,6 +308,10 @@ class Pty:
         try:
             os.write(self.fd, b"d")
         except OSError:
+            # The quit byte is a request, not a contract: the dm process can
+            # already be gone by the time close runs, and a write to a dead
+            # pty master is EPIPE or EIO. The waitpid and kill below are what
+            # actually reap it.
             pass
         end = time.monotonic() + 5
         while time.monotonic() < end:
@@ -309,10 +325,14 @@ class Pty:
         try:
             os.close(self.fd)
         except OSError:
+            # close is not idempotent against a fd the kernel already
+            # reclaimed after the child exited. Nothing left to release.
             pass
         try:
             os.kill(self.pid, 9)
         except OSError:
+            # The child was reaped by the waitpid loop above, or died on its
+            # own. Either way there is no pid left to signal.
             pass
 
 
@@ -335,7 +355,11 @@ def stats(values):
 
 def run_dm(env, *args, timeout=30):
     return subprocess.run(
-        [env["DM_PERF_BIN"], *args], env=env, capture_output=True, text=True, timeout=timeout
+        [env["DM_PERF_BIN"], *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
     )
 
 
@@ -356,7 +380,9 @@ def start_session(env, session):
     run_dm(env, "split", "w1p1", "--dir", "right", "-s", session)
     # The workload: a known number of lines, then the pane sits still. Two runs
     # start from the same screen, so their numbers can be compared.
-    run_dm(env, "write-to", "w1p1", "--msg", "seq 1 %d" % LINES, "--enter", "-s", session)
+    run_dm(
+        env, "write-to", "w1p1", "--msg", "seq 1 %d" % LINES, "--enter", "-s", session
+    )
     time.sleep(1.5)
 
 
@@ -367,7 +393,9 @@ def attach(env, session, cols, rows):
         # return into the harness.
         try:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-            os.execvpe(env["DM_PERF_BIN"], [env["DM_PERF_BIN"], "attach", "-s", session], env)
+            os.execvpe(
+                env["DM_PERF_BIN"], [env["DM_PERF_BIN"], "attach", "-s", session], env
+            )
         except BaseException:
             os._exit(127)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -425,37 +453,43 @@ def main():
         inflight = ptyc.quiet(ptyc.mark(), quiet=SETTLE, cap=3.0)
         secs, size = ptyc.measure(key)
         results.append((name, secs, size))
-        emit({
-            "kind": "measure",
-            "tier": 3,
-            "index": i,
-            "name": name,
-            "key": key.decode("latin-1").encode("unicode_escape").decode("ascii"),
-            "dwell_ms": int(DWELL * 1000),
-            "inflight_frames": len(inflight),
-            "to_frame_ms": None if secs is None else round(secs * 1000, 3),
-            "frame_bytes": size,
-            "answered": secs is not None,
-            "hw": hwline,
-        })
+        emit(
+            {
+                "kind": "measure",
+                "tier": 3,
+                "index": i,
+                "name": name,
+                "key": key.decode("latin-1").encode("unicode_escape").decode("ascii"),
+                "dwell_ms": int(DWELL * 1000),
+                "inflight_frames": len(inflight),
+                "to_frame_ms": None if secs is None else round(secs * 1000, 3),
+                "frame_bytes": size,
+                "answered": secs is not None,
+                "hw": hwline,
+            }
+        )
         time.sleep(DWELL)
 
     ptyc.quiet(quiet=SETTLE, cap=2.0)
     stamps = ptyc.burst(b"n", BURST_KEYS, BURST_DWELL)
-    gaps = [round((stamps[i + 1] - stamps[i]) * 1000, 3) for i in range(len(stamps) - 1)]
+    gaps = [
+        round((stamps[i + 1] - stamps[i]) * 1000, 3) for i in range(len(stamps) - 1)
+    ]
     min_gap = min(gaps) if gaps else None
     floor_held = None if min_gap is None else min_gap >= PACE_FLOOR_MS - FLOOR_SLACK_MS
-    emit({
-        "kind": "burst",
-        "tier": 3,
-        "keys": BURST_KEYS,
-        "dwell_ms": int(BURST_DWELL * 1000),
-        "frames": len(stamps),
-        "gaps_ms": gaps,
-        "min_gap_ms": min_gap,
-        "floor_held": floor_held,
-        "hw": hwline,
-    })
+    emit(
+        {
+            "kind": "burst",
+            "tier": 3,
+            "keys": BURST_KEYS,
+            "dwell_ms": int(BURST_DWELL * 1000),
+            "frames": len(stamps),
+            "gaps_ms": gaps,
+            "min_gap_ms": min_gap,
+            "floor_held": floor_held,
+            "hw": hwline,
+        }
+    )
 
     ptyc.close()
 
