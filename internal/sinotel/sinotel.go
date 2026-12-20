@@ -122,10 +122,8 @@ type Provider struct {
 // when the exporter cannot be built; a collector that is down is not an error,
 // because the first span is not exported yet.
 func Start(ctx context.Context, cfg Config) (*Provider, error) {
-	// One resolver decides which collector this process talks to, and judges it.
-	// It reads sin's own door first and the exporter's two environment doors
-	// after, so a junk value is refused whichever of the three carried it: a log
-	// is never stamped with ids that name nothing in any backend.
+	// resolveEndpoint reads sin's own door first, then the exporter's two
+	// environment doors, and refuses a junk value from any of the three.
 	endpoint, fromEnv, err := resolveEndpoint(cfg.Endpoint)
 	if err != nil {
 		return nil, err
