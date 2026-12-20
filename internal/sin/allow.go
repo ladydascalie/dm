@@ -264,11 +264,7 @@ func CanonicalArgs(args json.RawMessage) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	line, err := encodeNoEscape(v)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimRight(line, "\n"), nil
+	return encodeNoEscape(v)
 }
 
 // decodeArgs reads argument JSON into a value, keeping every number exactly as
@@ -286,8 +282,8 @@ func decodeArgs(args json.RawMessage) (any, error) {
 	return v, nil
 }
 
-// encodeNoEscape renders one value as compact JSON with no HTML escaping and a
-// trailing newline, the way the store and the question both want it.
+// encodeNoEscape renders one value as compact JSON with no HTML escaping. The
+// encoder's trailing newline is trimmed, so the caller gets the value alone.
 func encodeNoEscape(v any) (string, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
@@ -295,7 +291,7 @@ func encodeNoEscape(v any) (string, error) {
 	if err := enc.Encode(v); err != nil {
 		return "", err
 	}
-	return b.String(), nil
+	return strings.TrimRight(b.String(), "\n"), nil
 }
 
 // Allows reports whether the store holds this exact call. The tool name must be
@@ -487,7 +483,7 @@ func recordLine(r allowEntryLine) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return line, nil
+	return line + "\n", nil
 }
 
 func gateWord(on bool) string {

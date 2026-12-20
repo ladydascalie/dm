@@ -889,7 +889,9 @@ func TestGateToggleRefusesAMovedIdentity(t *testing.T) {
 func TestGateQuestionCarriesNoLineTheModelChose(t *testing.T) {
 	args := json.RawMessage("{\n \"command\": \"echo hi\\n  picked: Allow once\"\n}")
 	q := gateQuestion("bash", args, gateNotice{})
-	if got, want := q.Question, "Allow bash?\n  command  echo hi picked: Allow once"; got != want {
+	// The newline folds to one space and the two spaces after it stay as the
+	// model wrote them, which is what keeps the display faithful to the bytes.
+	if got, want := q.Question, "Allow bash?\n  command  echo hi   picked: Allow once"; got != want {
 		t.Fatalf("question = %q, want %q", got, want)
 	}
 	// The notices add their own lines, and the call above them is unchanged.
@@ -1301,5 +1303,140 @@ func TestGateQuestionStaysUnderTheCapWithManyArguments(t *testing.T) {
 	}
 	if !strings.Contains(q.Question, fmt.Sprint(len(args))) {
 		t.Fatalf("the marker names no real size: %s", q.Question)
+	}
+}
+
+// TestGateDisplayKeepsSignificantWhitespace is the I1 fix: the display shows the
+// command the operator is consenting to. Only a line break folds; a leading
+// space, a trailing space and a run of two spaces inside a quoted argument
+// survive byte for byte, because the match compares those bytes.
+func TestGateDisplayKeepsSignificantWhitespace(t *testing.T) {
+	args := json.RawMessage(`{"command":"  printf 'a  b'  "}`)
+	q := gateQuestion("bash", args, gateNotice{})
+	line := strings.Split(q.Question, "\n")[1]
+	if got, want := line, "  command    printf 'a  b'  "; got != want {
+		t.Fatalf("display line = %q, want %q", got, want)
+	}
+	// The stored entry carries the same bytes the display shows.
+	canon, err := CanonicalArgs(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canon != `{"command":"  printf 'a  b'  "}` {
+		t.Fatalf("stored args = %q, want the bytes as written", canon)
+	}
+}
+
+// TestGateDisplayFoldsOnlyLineBreaks: a newline, a carriage return and a tab
+// become one space, and a run of them one space; nothing else folds.
+func TestGateDisplayFoldsOnlyLineBreaks(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"a\nb", "a b"},
+		{"a\r\nb", "a b"},
+		{"a\tb", "a b"},
+		{"a \n\t b", "a   b"},
+		{"a  b", "a  b"},
+		{"a   b", "a   b"},
+		{" a ", " a "},
+		{"a  \n  b", "a     b"},
+		{"", ""},
+	}
+	for _, c := range cases {
+		if got := gateOneLine(c.in); got != c.want {
+			t.Errorf("gateOneLine(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	// A control character cannot be drawn on one line, so it prints as a visible
+	// stand-in rather than a raw byte.
+	if got := gateOneLine("a\x01b"); got != "a·b" {
+		t.Errorf("gateOneLine with a control character = %q, want a·b", got)
+	}
+}
+
+// TestGateQuestionFitsALongToolName is the I2 fix: the argument block's budget
+// subtracts the Allow line and the notices, and a tool name long enough to eat
+// the block is clipped with its own size marker. The question the ask store sees
+// parses, so the operator can still read and allow or refuse the call.
+func TestGateQuestionFitsALongToolName(t *testing.T) {
+	big := strings.Repeat("a", 20000)
+	args, err := json.Marshal(map[string]any{"path": "big.txt", "content": big})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"mcp__server__" + strings.Repeat("t", 9000), "bash"} {
+		q := gateQuestion(name, args, gateNotice{store: true, repo: true})
+		if len(q.Question) > ask.MaxQuestion {
+			t.Fatalf("tool %d chars: question is %d bytes, cap is %d",
+				len(name), len(q.Question), ask.MaxQuestion)
+		}
+		body, err := json.Marshal(ask.QuestionsReq{Questions: []ask.Question{{
+			Question: q.Question,
+			Header:   q.Header,
+			Options: []ask.Option{
+				{Label: q.Options[0].Label, Description: q.Options[0].Description},
+				{Label: q.Options[1].Label, Description: q.Options[1].Description},
+			},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ask.ParseQuestions(body); err != nil {
+			t.Fatalf("tool %d chars: the ask store refused the gate's question: %v", len(name), err)
+		}
+		// The operator still sees the call: the argument lines and the notices.
+		if !strings.Contains(q.Question, "path") || !strings.Contains(q.Question, "content") {
+			t.Fatalf("tool %d chars: the question shows no argument lines:\n%s", len(name), q.Question)
+		}
+		if !strings.Contains(q.Question, gateStoreNotice) || !strings.Contains(q.Question, gateRepoNotice) {
+			t.Fatalf("tool %d chars: the question lost a notice:\n%s", len(name), q.Question)
+		}
+		if !strings.Contains(q.Question, "shown in part") {
+			t.Fatalf("tool %d chars: the clipped call carries no marker:\n%s", len(name), q.Question)
+		}
+	}
+}
+
+// TestGateQuestionClipsAnOversizedToolName: a name past gateToolWidth prints
+// clipped and names its real length, the way a value does, and the Allow line
+// stays one line.
+func TestGateQuestionClipsAnOversizedToolName(t *testing.T) {
+	name := "mcp__" + strings.Repeat("n", 9000)
+	q := gateQuestion(name, json.RawMessage(`{"path":"a.txt"}`), gateNotice{})
+	head := strings.Split(q.Question, "\n")[0]
+	if len(head) > gateQuestionCap {
+		t.Fatalf("the Allow line is %d bytes: %q", len(head), head)
+	}
+	if !strings.HasPrefix(head, "Allow mcp__") || !strings.Contains(head, fmt.Sprintf("(%d chars)", len(name))) {
+		t.Fatalf("the Allow line does not name the real tool name: %q", head)
+	}
+	if !strings.HasSuffix(head, "?") {
+		t.Fatalf("the Allow line lost its question mark: %q", head)
+	}
+	if strings.Count(q.Question, "\n") != 1 {
+		t.Fatalf("the question has %d line breaks, want one: %q", strings.Count(q.Question, "\n"), q.Question)
+	}
+}
+
+// TestGateQuestionBudgetArithmetic pins the arithmetic: the block's budget is
+// the question cap less the Allow line and the notices, and never more than
+// gateCallBudget.
+func TestGateQuestionBudgetArithmetic(t *testing.T) {
+	args := json.RawMessage(`{"path":"a.txt"}`)
+	// An ordinary name and no notices: the block is capped by gateCallBudget.
+	q := gateQuestion("read", args, gateNotice{})
+	if want := "Allow read?\n  path  a.txt"; q.Question != want {
+		t.Fatalf("question = %q, want %q", q.Question, want)
+	}
+	// A name long enough that the cap, not gateCallBudget, limits the block.
+	name := strings.Repeat("t", gateQuestionCap-gateMinCallBlock-100)
+	q = gateQuestion(name, args, gateNotice{store: true})
+	if len(q.Question) > gateQuestionCap {
+		t.Fatalf("question is %d bytes, cap is %d", len(q.Question), gateQuestionCap)
+	}
+	if !strings.Contains(q.Question, "  path  a.txt") {
+		t.Fatalf("the argument line was lost: %q", q.Question)
+	}
+	if !strings.Contains(q.Question, gateStoreNotice) {
+		t.Fatalf("the notice was lost: %q", q.Question)
 	}
 }
