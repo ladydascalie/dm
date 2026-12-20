@@ -89,10 +89,6 @@ func checkSinDocsFrontmatter(t *testing.T, front map[string]string) {
 	}
 }
 
-// nodeShape is a kebab-case KDL node name and nothing else: no path, no
-// extension, no dot.
-var nodeShape = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
-
 // checkSinDocsNodes fails when the skill cites a sin.kdl node that
 // parseSettings does not accept, and when an accepted node is undocumented.
 func checkSinDocsNodes(t *testing.T, body string) {

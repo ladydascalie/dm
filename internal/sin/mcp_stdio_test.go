@@ -39,8 +39,13 @@ var mcpHelperTracked struct {
 func TestMain(m *testing.M) {
 	// The test binary never inherits the operator's dm session: the pool client
 	// would reach the operator's own pool and every MCP test would change
-	// meaning under it. A test that wants a pool sets DM_SESSION itself.
-	os.Unsetenv("DM_SESSION")
+	// meaning under it. A test that wants a pool sets DM_SESSION itself. An
+	// unset that failed leaves the operator's session in place, so the whole
+	// run is wrong and it ends here rather than testing the wrong thing.
+	if err := os.Unsetenv("DM_SESSION"); err != nil {
+		fmt.Fprintf(os.Stderr, "sin-test-mcp: %v\n", err)
+		os.Exit(1)
+	}
 	// Neither does it read the operator's MCP definition. A nil Options.MCP
 	// reads sin's sin-mcp.json, whose servers are real processes with real
 	// credentials: one unpinned helper spawned a hundred and fifty mcp-grafana
