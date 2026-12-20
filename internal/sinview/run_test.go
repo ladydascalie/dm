@@ -15,6 +15,7 @@ import (
 
 	"dm/internal/osc"
 	"dm/internal/sin"
+	"dm/internal/testutil"
 )
 
 // TestRoundFlagReachesTheLoop proves the command's allowance travels into the
@@ -30,10 +31,14 @@ func TestRoundFlagReachesTheLoop(t *testing.T) {
 	}
 }
 
-// gitAt runs one git command in dir and returns its trimmed output.
+// gitAt runs one git command in dir and returns its trimmed output. The child
+// gets testutil.GitEnv's environment, which points GIT_CONFIG_GLOBAL at
+// /dev/null: a host commit.gpgsign = true would otherwise make every commit
+// here wait on a signing key the test has no business touching.
 func gitAt(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = testutil.GitEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
