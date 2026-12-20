@@ -1904,6 +1904,9 @@ sin's MCP server list, in the shape every MCP client uses.
 \fB$XDG_CONFIG_HOME/dm/sin-tools/\fP
 sin's own sin-tool-* wrappers; sin reads this directory and never writes it.
 .TP
+\fB$XDG_CONFIG_HOME/dm/sin-allow/<name>.jsonl\fP
+One repository's tool gate: the toggle record, then one record per tool call the operator allowed forever, named by the sha256 head of the normalized git origin upstream.
+.TP
 \fB$XDG_STATE_HOME/sin/tools/\fP
 The sin-tool-* wrappers sin ships, materialized on first use.
 .TP
