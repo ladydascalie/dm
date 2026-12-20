@@ -44,30 +44,40 @@ func TestMain(m *testing.M) {
 	// Neither does it read the operator's MCP definition. A nil Options.MCP
 	// reads sin's sin-mcp.json, whose servers are real processes with real
 	// credentials: one unpinned helper spawned a hundred and fifty mcp-grafana
-	// children and the OOM killer took the operator's terminal. An empty config
-	// directory and no override mean a helper that forgets its own pin finds no
-	// file to read, so it dials nothing. A test that wants MCP supplies its own
-	// servers, which is how every MCP test already works.
+	// children and the OOM killer took the operator's terminal. SIN_MCP_CONFIG
+	// pointed at an empty file means a helper that forgets its own pin finds no
+	// server to dial. A test that wants MCP supplies its own servers, which is
+	// how every MCP test already works.
+	//
+	// XDG_CONFIG_HOME is deliberately left alone. Pinning it here did stop a
+	// helper reading sin-mcp.json, but it also moved every other reader of that
+	// variable: the mise shim then refuses ~/.config/mise/mise.toml as untrusted
+	// and errors before node starts, so every code tool test failed with "mise
+	// ERROR error parsing config file". One pin, one file, is the whole job.
 	//
 	// The live tests are the exception, and they say so themselves: SIN_MCP_LIVE
 	// and SIN_CODE_LIVE are opt-in, and a run that sets one is the operator
-	// asking for the real servers. That run keeps the config directory and turns
-	// the guard off, because it is about to dial exactly what the guard looks
-	// for. No other run reaches a real file.
+	// asking for the real servers. That run keeps the operator's own file and
+	// turns the guard off, because it is about to dial exactly what the guard
+	// looks for. No other run reaches a real file.
 	live := os.Getenv("SIN_MCP_LIVE") == "1" || os.Getenv("SIN_CODE_LIVE") == "1"
-	var configHome string
+	var pinDir string
 	var guard *dialGuard
 	if live {
 		fmt.Fprintln(os.Stderr, "mcp-pin: live run, the operator's MCP file is readable and the dial guard is off")
 	} else {
 		var err error
-		configHome, err = os.MkdirTemp("", "sin-test-config-")
+		pinDir, err = os.MkdirTemp("", "sin-test-mcp-")
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "sin-test-config: %v\n", err)
+			fmt.Fprintf(os.Stderr, "sin-test-mcp: %v\n", err)
 			os.Exit(1)
 		}
-		_ = os.Setenv("XDG_CONFIG_HOME", configHome)
-		_ = os.Unsetenv(MCPConfigEnv)
+		empty := filepath.Join(pinDir, "mcp.json")
+		if err := os.WriteFile(empty, []byte(`{"mcpServers":{}}`), 0o600); err != nil {
+			fmt.Fprintf(os.Stderr, "sin-test-mcp: %v\n", err)
+			os.Exit(1)
+		}
+		_ = os.Setenv(MCPConfigEnv, empty)
 		guard = startDialGuard()
 	}
 	code := m.Run()
@@ -89,8 +99,8 @@ func TestMain(m *testing.M) {
 			code = 1
 		}
 	}
-	if configHome != "" {
-		_ = os.RemoveAll(configHome)
+	if pinDir != "" {
+		_ = os.RemoveAll(pinDir)
 	}
 	os.Exit(code)
 }
