@@ -113,7 +113,7 @@ func TestStageOrderOverADrivenRun(t *testing.T) {
 		t.Fatal("no stamp on the frame")
 	}
 	got := *m.Stamp
-	if !(got.Produced <= got.Enqueued) {
+	if got.Produced > got.Enqueued {
 		t.Fatalf("produced %d > enqueued %d", got.Produced, got.Enqueued)
 	}
 	// The server recorded its own Written stage on the copy it wrote, and
