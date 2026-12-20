@@ -141,8 +141,10 @@ forces the Unicode fallback.
 ## A pane with a kind
 
 A report that carries `kind=` marks the pane in the TUI: its pane border and
-its sidebar row. `dm status` and `dm list` print the state and the message only,
-and the web dashboard carries no kind, so the mark is the terminal's. The border
+its sidebar row. The other read surfaces keep their own shape: `dm status`
+prints the state and the message, the `dm list` table prints the state and no
+message, and `dm list --json` prints the snapshot verbatim with the kind in it.
+The web dashboard carries no kind, so the mark is the terminal's. The border
 is amber, `#f5be50` from the theme's `RailWorking`, unless the pane is the focus:
 the focus keeps its bright cyan. The sidebar pane row carries a one-cell badge
 beside its state mark, the flag `⚑`, or `G` on an ASCII terminal, in the same

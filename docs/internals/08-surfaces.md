@@ -210,8 +210,9 @@ conforming program then switches reporting on.
 report (`internal/osc/osc.go#knownState`). `normaliseState` maps `clear` and any
 unknown word to `unknown` (`internal/osc/osc.go#normaliseState`). A report can
 never put free text into a word the sidebar prints. `clear` is the protocol's
-removal word: nothing is left of the report but the kind, so the pane shows
-`unknown` (`internal/osc/osc.go#ParseStatus`).
+removal word: it drops the state and the message, and the app and the kind the
+report carried stay, so the pane shows `unknown`
+(`internal/osc/osc.go#ParseStatus`).
 
 Four sets sit close together and differ on purpose:
 
