@@ -49,6 +49,7 @@ func ReportConfig(w io.Writer, cfg Config) {
 	// The runtime sits beside the settings it changes. The resolver is the one
 	// the run tool calls, so this row cannot disagree with the door.
 	runtimeRow(w, cfg.Runtime)
+	gateRow(w, cfg)
 	fmt.Fprintf(w, "dir      %s\n", cfg.Dir)
 	presence(w, "config", filepath.Join(cfg.Dir, configName))
 	presence(w, "prompt", filepath.Join(cfg.Dir, promptName))
@@ -75,6 +76,21 @@ func ReportConfig(w io.Writer, cfg Config) {
 	// directory under it.
 	if root := ScratchRoot(cfg.State); root != "" {
 		presence(w, "scratch", root)
+	}
+}
+
+// gateRow names the tool gate: off, on with the repository it is keyed by and
+// how many calls it allows, or refused with the reason the store would not
+// read. A refused store leaves the gate asking for every call, so the row says
+// refused rather than off.
+func gateRow(w io.Writer, cfg Config) {
+	switch {
+	case cfg.GateNote != "":
+		fmt.Fprintf(w, "%-8s refused: %s\n", "gate", cfg.GateNote)
+	case cfg.GateOn:
+		fmt.Fprintf(w, "%-8s on %s, %d allowed\n", "gate", cfg.GateRepo, cfg.GateEntries)
+	default:
+		fmt.Fprintf(w, "%-8s off\n", "gate")
 	}
 }
 

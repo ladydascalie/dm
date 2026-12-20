@@ -2244,21 +2244,28 @@ func (m *model) headerRow(l layout) []segment.Seg {
 	// The bill gives way down to one cell so the left half keeps its floor: a
 	// narrow pane still names where the view runs.
 	right = trimRight(right, max(l.width-headerFloor-1, 1))
-	left := headerLeft(name, sep, model, l.width-segment.SegCells(right)-1)
+	left := headerLeft(name, sep, model, m.gateLabel(), l.width-segment.SegCells(right)-1)
 	return m.row(l, spread(left, right, l.width))
 }
 
 // headerLeft is the header's left half in the room the bill leaves: the base
-// name, then the model. The name is the half that says where the view runs, so
-// it is served first and cut from the head when the pane is narrow, which keeps
-// the end of the name. The model follows only when the whole name fits, because
-// a model clipped to two cells is not a name an operator can use.
-func headerLeft(name, sep, model string, room int) []segment.Seg {
+// name, then the model, then the tool gate while it is on. The name is the half
+// that says where the view runs, so it is served first and cut from the head
+// when the pane is narrow, which keeps the end of the name. The model follows
+// only when the whole name fits, because a model clipped to two cells is not a
+// name an operator can use. The gate is the last field and whole or absent: a
+// clipped "gate 1" would be a count the operator reads wrong, and the header is
+// the one place that says a run will ask before every call.
+func headerLeft(name, sep, model, gate string, room int) []segment.Seg {
 	if room < 1 {
 		return nil
 	}
 	if name == "" {
-		return []segment.Seg{{Text: cells.Clip(model, room), FG: th.Palette.RailDim, BG: th.Palette.RailBG}}
+		out := []segment.Seg{{Text: cells.Clip(model, room), FG: th.Palette.RailDim, BG: th.Palette.RailBG}}
+		if gate != "" && room-cells.Cells(out[0].Text) >= cells.Cells(sep)+cells.Cells(gate) {
+			out = append(out, segment.Seg{Text: sep + gate, FG: th.Palette.RailDim, BG: th.Palette.RailBG})
+		}
+		return out
 	}
 	nameSeg := func(text string) segment.Seg {
 		return segment.Seg{Text: text, FG: th.Palette.RailHeader, BG: th.Palette.RailBG, Bold: true}
@@ -2268,9 +2275,14 @@ func headerLeft(name, sep, model string, room int) []segment.Seg {
 	}
 	// The whole name and the whole model, when the row holds both.
 	if rest := room - cells.Cells(name) - cells.Cells(sep); rest >= cells.Cells(model) {
-		return []segment.Seg{nameSeg(name), modelSeg(model)}
+		out := []segment.Seg{nameSeg(name), modelSeg(model)}
+		if gate != "" && rest-cells.Cells(model) >= cells.Cells(sep)+cells.Cells(gate) {
+			out = append(out, modelSeg(gate))
+		}
+		return out
 	}
-	// The whole name alone, with as much model as the rest of the row buys.
+	// The whole name alone, with as much model as the rest of the row buys. The
+	// gate is dropped here: a name and a clipped model already spend the room.
 	if rest := room - cells.Cells(name) - cells.Cells(sep); rest > 0 {
 		return []segment.Seg{nameSeg(name), modelSeg(cells.Clip(model, rest))}
 	}

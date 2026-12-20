@@ -133,6 +133,15 @@ type keyring interface {
 	SetKey(name string) error
 }
 
+// gater is a loop with a per-repository tool gate. /gate reports the toggle and
+// the count of allowed calls, and writes the toggle. A loop with no gate
+// surface has nothing to report, which is the refusal the command gives.
+type gater interface {
+	GateOn() bool
+	SetGate(on bool) error
+	AllowCount() int
+}
+
 // reportToolNotes writes the tool surface's complaints once, where a startup
 // line belongs. A note nobody prints is a failure nobody sees.
 func reportToolNotes(w io.Writer, c chat) {
@@ -1657,6 +1666,7 @@ var commandTable = []commandEntry{
 	{Name: "/reroute", Hint: "read the host list again and pin what it ranks"},
 	{Name: "/route-floor", Hint: "set the context floor: 500k, 1m, 250000 or off", Arg: true},
 	{Name: "/key", Hint: "switch the session's key", Arg: true},
+	{Name: "/gate", Hint: "show or set the tool gate for this repository", Arg: true},
 	{Name: "/annotate", Hint: "annotate the last answer", Reads: true},
 }
 
@@ -1746,6 +1756,8 @@ func (m *model) command(text string) []tui.Cmd {
 		return m.openModel()
 	case "/key":
 		return m.openKey(arg)
+	case "/gate":
+		m.openGate(arg)
 	case "/route":
 		return m.showRoute()
 	case "/reroute":
