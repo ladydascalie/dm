@@ -88,6 +88,10 @@ type registry struct {
 	// same tools. Nil leaves the surface unrecorded, which is what a listing
 	// wants.
 	log *Session
+	// gate is the tool gate: every call asks until the operator allows that
+	// exact call. Nil leaves the surface ungated, which is what a listing and
+	// an ungated session have.
+	gate *callGate
 }
 
 // toolsConfig groups what a registry needs, so the constructor signature does
@@ -122,6 +126,9 @@ type toolsConfig struct {
 	// stateDir is sin's state root. Its code directory holds the script
 	// bridge, so the bridge is regenerable and never a config path.
 	stateDir string
+	// gate is the tool gate to install. Nil is a registry with no gate, which
+	// runs every call as it stands.
+	gate *callGate
 }
 
 func newRegistry(c toolsConfig) *registry {
@@ -149,6 +156,7 @@ func newRegistry(c toolsConfig) *registry {
 		mcpClients: map[string]MCPClient{},
 		loaded:     map[string]bool{},
 		log:        c.log,
+		gate:       c.gate,
 	}
 	// The scratch directory is made at open, so the model's first probe file
 	// lands in a directory that is already there. A state root that refuses
@@ -399,6 +407,12 @@ func (r *registry) callTool(ctx context.Context, name string, args json.RawMessa
 	}
 	if !json.Valid(args) {
 		return "", errors.New("arguments are not valid JSON")
+	}
+	// The gate sits here, after the cheap refusals and before the tool runs,
+	// so every door (the model's call, a script's tools.<name> and an MCP
+	// tool) asks the same question about the same bytes.
+	if err := r.gate.check(ctx, name, args); err != nil {
+		return "", err
 	}
 	return spec.run(ctx, args), nil
 }

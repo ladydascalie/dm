@@ -1,0 +1,331 @@
+package sin
+
+// The tool gate: every tool call asks until the operator allows that exact
+// call forever. It sits on callTool, the one path every door shares, so the
+// model's direct call, a script's tools.<name> and an MCP tool all pass it and
+// no tool name is exempt.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+)
+
+// gateRefusal is the error the model reads when the operator did not allow the
+// call. Anything but the two picks refuses: a timeout, a decline, a typed
+// answer and an ask error all read the same way, because the safe direction is
+// to refuse.
+const gateRefusal = "gate: the operator did not allow this call"
+
+// The two answers that allow a call. The ask carries these labels verbatim, so
+// the match is the label the operator picked and nothing else.
+const (
+	gatePickOnce    = "Allow once"
+	gatePickForever = "Allow this exact call"
+)
+
+// callGate is the gate on callTool. It holds the registry's Asker, the allow
+// store and a mutex, so two doors never put two questions at once. The store's
+// Hash is the hash the session last knew: Append and SetGate move it with the
+// file, and Changed compares against it, so a session never accuses itself of
+// its own grant.
+type callGate struct {
+	mu        sync.Mutex
+	asker     Asker
+	hooks     Hooks
+	log       *Session
+	store     *AllowStore
+	git       Git
+	workspace string
+	// refused is why the store could not be read. A refused store trusts no
+	// entry and takes no write, so the gate asks for every call rather than
+	// running one the operator meant to gate.
+	refused error
+	// tainted records that the file changed under this session. It stays set
+	// for the rest of the session, because writing the session's own grant back
+	// would refresh the hash and launder every entry the tamper added. A
+	// tainted store trusts no entry and takes no write.
+	tainted bool
+	// moved records that the repository identity changed under this session:
+	// the origin upstream no longer matches the repository the store is keyed
+	// to. A moved identity trusts no entry and takes no write for the rest of
+	// the session, because a grant in this session would otherwise land in the
+	// other repository's file.
+	moved bool
+}
+
+// newCallGate builds the gate for one session. A nil store with no refusal is a
+// session whose workspace has no origin: the gate is off and nothing is stored.
+// git and workspace are kept so the identity is resolved again at every gated
+// call.
+func newCallGate(asker Asker, hooks Hooks, log *Session, store *AllowStore, refused error, git Git, workspace string) *callGate {
+	if hooks == nil {
+		hooks = NopHooks{}
+	}
+	return &callGate{asker: asker, hooks: hooks, log: log, store: store, refused: refused, git: git, workspace: workspace}
+}
+
+// gateFor builds the session's gate from the config and the config directory.
+// A config with no config directory is a harness with no gate: nothing to read
+// and nowhere to write, so the gate is not built and every call runs as it
+// stands. That keeps every test that builds a Config without one on the old
+// path.
+func gateFor(cfg Config, asker Asker, hooks Hooks, log *Session, git Git) *callGate {
+	if cfg.Dir == "" {
+		return nil
+	}
+	if git == nil {
+		git = GitCommand
+	}
+	store, err := LoadAllowStore(cfg.Dir, cfg.Workspace, git)
+	return newCallGate(asker, hooks, log, store, err, git, cfg.Workspace)
+}
+
+// on reports whether the gate asks: the operator turned it on, or the store
+// could not be read and every call therefore asks.
+func (g *callGate) on() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.onLocked()
+}
+
+func (g *callGate) onLocked() bool {
+	return g.refused != nil || (g.store != nil && g.store.Gate)
+}
+
+// count is how many calls the store allows.
+func (g *callGate) count() int {
+	if g == nil {
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.store == nil {
+		return 0
+	}
+	return len(g.store.Entries)
+}
+
+// repo is the repository identity the allowlist is keyed to: the store's own
+// Repo when it has one, otherwise the upstream the workspace resolves to now.
+// Empty is a workspace with no origin, which has no allowlist at all. The
+// store's Repo wins after an origin moved, because that is the repository the
+// grants on disk belong to, and a view that named the new origin would name a
+// repository the store does not hold.
+func (g *callGate) repo() string {
+	if g == nil {
+		return ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.store != nil && g.store.Repo != "" {
+		return g.store.Repo
+	}
+	return ResolveUpstream(g.git, g.workspace)
+}
+
+// check decides one call. The gate off runs it. A stored entry runs it, unless
+// the store changed on disk since this session read it, or the repository
+// identity moved under the session: either one means no stored entry is worth
+// trusting, so the call asks and the question says why. Anything else asks, and
+// only the two picks allow the call.
+func (g *callGate) check(ctx context.Context, tool string, args json.RawMessage) error {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.onLocked() {
+		return nil
+	}
+	// The identity is resolved again at every gated call, and that one git call
+	// per gated call is the price of the claim: `git remote set-url` inside the
+	// workspace moves which store applies, so a grant read at session start
+	// says nothing about the repository this call would run in. A session with
+	// no workspace has no identity to read again, so it keeps the one it loaded.
+	if g.workspace != "" && g.refused == nil && (g.moved || ResolveUpstream(g.git, g.workspace) != g.store.Repo) {
+		g.moved = true
+	}
+	changed := g.refused == nil && g.store.Changed()
+	// A change under the session is remembered for good: the session's own next
+	// write would move the hash and make every entry the tamper added look
+	// trusted again. A moved identity is remembered the same way.
+	if changed {
+		g.tainted = true
+	}
+	changed = changed || g.tainted
+	notices := gateNotice{store: changed, repo: g.moved}
+	if g.refused == nil && !notices.any() && g.store.Allows(tool, args) {
+		return nil
+	}
+
+	q := gateQuestion(tool, args, notices)
+	if g.asker == nil {
+		// No asker has no answer, so the gate refuses rather than runs
+		// unattended. The answer channel is the only door to a yes.
+		g.record(q, tool+" refused", "no asker: the gate fails closed")
+		return errors.New(gateRefusal)
+	}
+
+	g.hooks.Status(StateBlocked, q.Question)
+	answer, err := g.asker.Ask(ctx, AskRequest{
+		Questions: []Question{q},
+		Timeout:   gateTimeout,
+		CallID:    callIDFrom(ctx),
+	})
+	g.hooks.Status(StateWorking, "")
+
+	if err != nil {
+		g.record(q, tool+" refused", err.Error())
+		return errors.New(gateRefusal)
+	}
+	switch {
+	case containsPick(answer, gatePickForever):
+		// The operator allowed the call forever, so the entry is written
+		// before the call runs: a store that refuses the write refuses the
+		// call rather than running one nothing remembers.
+		if werr := g.appendEntry(tool, args); werr != nil {
+			g.record(q, tool+" refused", "the allowlist was not written: "+werr.Error())
+			return fmt.Errorf("%s: the allowlist was not written: %v", gateRefusal, werr)
+		}
+		g.record(q, tool+" allowed-forever", answer)
+		return nil
+	case containsPick(answer, gatePickOnce):
+		g.record(q, tool+" allowed", answer)
+		return nil
+	}
+	g.record(q, tool+" refused", answer)
+	return errors.New(gateRefusal)
+}
+
+// appendEntry writes one entry under the gate's lock. A refused or tainted
+// store, and a repository whose identity moved, take no write: a line added to
+// a file nobody can trust would be a grant nothing reads, and a line added
+// after the origin moved would land in another repository's allowlist.
+func (g *callGate) appendEntry(tool string, args json.RawMessage) error {
+	if g.refused != nil {
+		return g.refused
+	}
+	if g.moved {
+		return errors.New("the repository identity changed under this session, so this session adds no entry")
+	}
+	if g.tainted {
+		return errors.New("the allowlist changed on disk under this session, so this session adds no entry")
+	}
+	if g.store == nil {
+		return errors.New("the gate has no allow store")
+	}
+	return g.store.Append(tool, args)
+}
+
+// record writes one gate decision to the session log. r.log is nil in a
+// registry a listing builds, so a decision with no log records nothing.
+func (g *callGate) record(q Question, note, answer string) {
+	if g.log == nil {
+		return
+	}
+	_ = g.log.gate(q.Question, note, answer)
+}
+
+// enable resolves the identity of the workspace and writes the toggle through
+// its store, keeping every entry already there. A workspace with no origin has
+// no identity to key a gate by, so the toggle is refused rather than stored
+// somewhere nothing reads back.
+//
+// The toggle reads the file again. A store that refused to load is refused
+// here too, because writing the toggle through the partial store would drop
+// every record the reader could not parse. A file the operator fixed loads
+// clean and the toggle works.
+func (g *callGate) enable(git Git, dir, workspace string, on bool) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	repo := ResolveUpstream(git, workspace)
+	if repo == "" {
+		return errors.New("no git origin upstream: the gate is keyed by the repository's origin")
+	}
+	// The operator toggles the repository this session opened in. A session
+	// whose origin moved would otherwise write a toggle into another
+	// repository's store, so it refuses and says so.
+	if g.store != nil && g.store.Repo != "" && g.store.Repo != repo {
+		return fmt.Errorf("the repository identity changed under this session: the store is keyed to %q, the origin is %q", g.store.Repo, repo)
+	}
+	store, err := LoadAllowStore(dir, workspace, git)
+	if err != nil {
+		return fmt.Errorf("the allow store did not load, so the toggle is not written: %w", err)
+	}
+	if store.Repo != repo {
+		return fmt.Errorf("the allow store belongs to %q, not %q", store.Repo, repo)
+	}
+	if err := store.SetGate(on); err != nil {
+		return err
+	}
+	// The operator acted on this repository now, so the session's memory of a
+	// changed file is spent: the store just read is the one the toggle was
+	// written through. A moved identity cannot reach here, because the refuse
+	// above catches it.
+	g.store, g.refused, g.tainted, g.moved = store, nil, false, false
+	return nil
+}
+
+// gateNotice is why the gate is asking anyway: the store changed on disk, the
+// repository identity moved, or neither. Both are named in the question, so the
+// operator reads why a stored grant was not used.
+type gateNotice struct {
+	store bool
+	repo  bool
+}
+
+func (n gateNotice) any() bool { return n.store || n.repo }
+
+// gateQuestion is the one question the gate puts. It shows the tool name and
+// the exact call text and nothing else, so the operator sees the bytes they are
+// consenting to. A store that changed on disk, or an identity that moved under
+// the session, adds one line each.
+func gateQuestion(tool string, args json.RawMessage, notice gateNotice) Question {
+	call := string(args)
+	if canon, err := CanonicalArgs(args); err == nil {
+		call = canon
+	}
+	text := "Allow " + tool + "? " + call
+	if notice.store {
+		text += "\nThe allowlist changed on disk since this session read it, so no stored entry is trusted."
+	}
+	if notice.repo {
+		text += "\nThe repository identity changed under this session, so no stored entry is trusted."
+	}
+	return Question{
+		Header:   "Gate",
+		Question: text,
+		Options: []AskOption{
+			{Label: gatePickOnce, Description: "Run this call now; ask again next time."},
+			{Label: gatePickForever, Description: "Run it and add it to this repository's allowlist."},
+		},
+	}
+}
+
+// pickedLine is the marker the host writes before the labels the operator
+// picked. A pick is read from that marker alone, never from the answer text a
+// model can spell through its own arguments.
+const pickedLine = "picked: "
+
+// containsPick reports whether the answer carries the label as a pick. Only a
+// line whose trimmed text starts with the marker and whose remainder is the
+// label exactly counts. The answer echoes the question, and the question
+// carries the model's own argument JSON, so a match anywhere in the text would
+// let the model spell the label that allows its own call. The longer label is
+// tested first: "Allow this exact call" is not a line that reads "Allow once".
+func containsPick(answer, label string) bool {
+	for _, line := range strings.Split(answer, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), pickedLine)
+		if ok && rest == label {
+			return true
+		}
+	}
+	return false
+}

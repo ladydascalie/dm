@@ -801,3 +801,29 @@ func TestAgentRerouteNeedsARouter(t *testing.T) {
 		}
 	}
 }
+
+// TestConfigGateRow proves the --config report names the tool gate: off by
+// default, on with the repository it is keyed by and its entry count, and
+// refused with the reason when the store would not read. A refused store is
+// never reported as off, because the gate still asks on every call.
+func TestConfigGateRow(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"off", Config{Model: "test/model"}, "gate     off"},
+		{"on with no entries", Config{Model: "test/model", GateOn: true, GateRepo: "github.com/b/dm"}, "gate     on github.com/b/dm, 0 allowed"},
+		{"on with entries", Config{Model: "test/model", GateOn: true, GateRepo: "github.com/b/dm", GateEntries: 3}, "gate     on github.com/b/dm, 3 allowed"},
+		{"refused", Config{Model: "test/model", GateNote: "sin-allow/x.jsonl line 2: not a JSON record"}, "gate     refused: sin-allow/x.jsonl line 2: not a JSON record"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var b bytes.Buffer
+			ReportConfig(&b, c.cfg)
+			if !strings.Contains(b.String(), c.want) {
+				t.Fatalf("missing %q:\n%s", c.want, b.String())
+			}
+		})
+	}
+}
