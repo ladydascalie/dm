@@ -1029,30 +1029,66 @@ func formatAnswer(questions []sin.Question, reply dmAwaitReply) string {
 type dmHooks struct {
 	out io.Writer
 	mu  *sync.Mutex
+	// kind is the pane's kind word for the OSC 7501 frame: gate while the tool
+	// gate is on, empty while it is off, and nil for a run with no gate to read.
+	// watchGate sets it once, before the first report and before any turn, so
+	// Status reads it without a lock.
+	kind func() string
 }
 
-func newHooks(out io.Writer, mu *sync.Mutex) sin.Hooks {
+// gateKind is the kind word a gated pane reports, so dm paints its border and
+// its rail badge. It is the one word the OSC 7501 kind= field carries from sin.
+const gateKind = "gate"
+
+func newHooks(out io.Writer, mu *sync.Mutex) *dmHooks {
 	if mu == nil {
 		mu = &sync.Mutex{}
 	}
-	return dmHooks{out: out, mu: mu}
+	return &dmHooks{out: out, mu: mu}
+}
+
+// watchGate makes every later status frame carry the pane's kind: the gate word
+// while the tool gate is on and nothing while it is off. The loop and the view
+// write through this one value, so a turn's report, the ready report and the
+// gate's own reports all take the kind from the gate as it stands when the frame
+// is written. A toggle that lands between two reports is the next frame's kind.
+func (h *dmHooks) watchGate(g gater) {
+	if g == nil {
+		h.kind = nil
+		return
+	}
+	h.kind = func() string {
+		if g.GateOn() {
+			return gateKind
+		}
+		return ""
+	}
+}
+
+// kindWord is the kind the next frame carries: the bound gate's word, or empty
+// for a run that bound none.
+func (h *dmHooks) kindWord() string {
+	if h.kind == nil {
+		return ""
+	}
+	return h.kind()
 }
 
 // Status tells dm what this pane is doing over OSC 7501, which dm strips from
 // the PTY stream before the screen sees it. The view's writer is the terminal,
 // and the lock is shared with its painter.
-func (h dmHooks) Status(state, msg string) {
+func (h *dmHooks) Status(state, msg string) {
 	if os.Getenv("DM_SESSION") == "" || h.out == nil {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	fmt.Fprint(h.out, statusSequence(state, msg))
+	fmt.Fprint(h.out, statusSequence(state, msg, h.kindWord()))
 }
 
 // Post records one event on the box key for this session. The operator finds
 // it wherever they are, which a transcript in an unwatched pane cannot do.
-func (h dmHooks) Post(state, msg, session string) {
+func (h *dmHooks) Post(state, msg, session string) {
 	if os.Getenv("DM_SESSION") == "" || os.Getenv("SIN_BOX") == "0" {
 		return
 	}
@@ -1063,9 +1099,15 @@ func (h dmHooks) Post(state, msg, session string) {
 }
 
 // statusSequence is the OSC 7501 frame. The message is base64 so free text
-// cannot forge the frame.
-func statusSequence(state, msg string) string {
+// cannot forge the frame. kind is the pane's wire word for the optional kind=
+// field: the frame carries it when it is non-empty and is byte for byte the
+// frame it always was when it is empty, so a pane with no gate reports exactly
+// what it reported before.
+func statusSequence(state, msg, kind string) string {
 	payload := "state=" + state + ":app=sin"
+	if kind != "" {
+		payload += ":kind=" + kind
+	}
 	if msg != "" {
 		payload += ":msg=" + base64.StdEncoding.EncodeToString([]byte(clipLine(msg, 120)))
 	}

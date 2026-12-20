@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"dm/internal/sin"
 )
 
 // gateRepoer is a loop that can also name the repository its allowlist belongs
@@ -51,7 +53,26 @@ func (m *model) openGate(arg string) {
 		m.notice, m.noticeErr = "gate wants on or off, got "+strconv.Quote(arg), true
 		return
 	}
+	if arg != "" {
+		m.reportGateKind()
+	}
 	m.notice, m.noticeErr = gateNotice(g), false
+}
+
+// reportGateKind re-sends the pane status after the toggle, so dm learns that
+// the pane is gated, or is not, now and not at the next turn boundary. It is
+// the same channel announceReady writes through, so the toggle and the startup
+// report cannot disagree about the kind: the frame takes the gate as it stands
+// when the frame is written, which is the state the toggle just left.
+//
+// The /gate command already refused a turn in flight, so no turn is running
+// here and the idle state is the honest one. A view with no channel, as a
+// headless or one-frame run has, reports nothing to nobody.
+func (m *model) reportGateKind() {
+	if m.statusHooks == nil {
+		return
+	}
+	m.statusHooks.Status(sin.StateIdle, "")
 }
 
 // canGate is the one gate every door into /gate asks: the typed command and
