@@ -332,9 +332,9 @@ const DefaultRail = 34
 
 // CollapsedRail is the width of the thin rail: five content cells and the grip
 // strip. The cells are the project bar, the agent mark, the git cell, the state
-// glyph and the question badge, in that order, and the strip owns the last
-// column. The state keeps a cell of its own beside the badge, so a question in
-// a collapsed rail never lands on the strip.
+// glyph and the badge cell, in that order, and the strip owns the last column.
+// The state keeps a cell of its own beside the badge, so a question in a
+// collapsed rail never lands on the strip.
 const CollapsedRail = 6
 
 // RailCompact reports whether a rail width is the thin, glyph-only form.

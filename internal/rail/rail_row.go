@@ -186,12 +186,14 @@ const (
 )
 
 // thinCells is the composition of a thin row that has w cells to paint, in paint
-// order: the project bar, the agent mark, the git cell, the state and the
-// question badge. The row gives up cells as the rail narrows, the badge first,
-// then the git cell, then the agent mark, and the bar after them: the state is
-// the one cell a row keeps while it has any, so a narrow rail still says how the
-// pane is doing. A rail of four cells paints the bar, the agent mark and the
-// state, five adds the git cell and six adds the badge.
+// order: the project bar, the agent mark, the git cell, the state and the badge
+// cell. The row gives up cells as the rail narrows, the badge first, then the
+// git cell, then the agent mark, and the bar after them: the state is the one
+// cell a row keeps while it has any, so a narrow rail still says how the pane is
+// doing. A rail of four cells paints the bar, the agent mark and the state, five
+// adds the git cell and six adds the badge. The badge cell shows the question
+// mark for a pane with an ask, and the gate flag for a kind-bearing pane that has
+// no ask.
 func thinCells(w int) []thinCell {
 	var out []thinCell
 	if w >= 2 {
@@ -225,10 +227,12 @@ func thinGitCol(w int) int {
 }
 
 // thinRowSegs composes a thin rail row of w content cells. The agent mark takes
-// the rail's dim tone, so the state is the one coloured cell that says how the
-// pane is doing. A pane that never reported and a shell leave the state cell
-// blank, the same silence the full rail keeps, and a shell keeps its terminal
-// mark: the mark says what runs in the pane, never how it is.
+// the rail's dim tone, so the state is the coloured cell that says how the pane
+// is doing. The badge cell is the other coloured cell: the question mark for a
+// pane with an ask, and the gate flag in amber for a kind-bearing pane that has
+// no ask. A pane that never reported and a shell leave the state cell blank, the
+// same silence the full rail keeps, and a shell keeps its terminal mark: the mark
+// says what runs in the pane, never how it is.
 func thinRowSegs(th theme.Theme, it RailItem, set theme.GlyphSet, w int) []segment.Seg {
 	p, g := th.Palette, th.Glyphs
 	// The mark takes its first cell: an agent's icon, or a shell's terminal,
