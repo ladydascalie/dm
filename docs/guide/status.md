@@ -30,10 +30,15 @@ body on `:` and reads each `key=value` pair, and drops a key it does not know.
 | --- | --- | --- |
 | `state=` | yes | one word from the state set below |
 | `app=` | no | display only; the sidebar label for a pane with no name of its own |
+| `kind=` | no | a short wire word naming what sort of pane this is; `sin` reports `gate` |
 | `msg=` | no | base64 UTF-8; `dm status` and the bar decode it |
 
-The protocol names an optional `kind=` and dm does not read it. Any other pair
-is dropped too, so a program may carry its own keys.
+dm reads `kind=` when its value is one lowercase letter followed by up to 31
+lowercase letters, digits or hyphens. A value of another shape is dropped and
+the field reads empty, so a kind is never free text. A kind is kept as
+reported: `gate` is the value sin reports for a pane that gates its tool calls,
+and dm paints a pane with any kind in amber, on its border and on its rail row.
+Any other pair is dropped too, so a program may carry its own keys.
 
 A report replaces the whole record, so a report without `app=` clears the label
 dm read before it.
@@ -76,8 +81,11 @@ ESC ] 7501 ; ? ESC \
 dm answers through the pane's PTY, in the same format:
 
 ```
-ESC ] 7501 ; ?state=working:app=pi:msg=<base64> ESC \
+ESC ] 7501 ; ?state=working:app=pi:kind=gate:msg=<base64> ESC \
 ```
+
+`kind=` rides in the answer only when the pane carries a kind, so a pane with
+none answers without it.
 
 The `?` comes first in the answer. A program matches that token and switches
 reporting on. A pane that never reported answers `state=unknown`:
@@ -129,6 +137,21 @@ The theme owns the mark and its colour. The built-in Unicode set reads:
 The bar paints a pane that never reported with the shell mark, `▶`. The sidebar
 keeps its state cell blank. `DM_NERD=1` forces the Nerd Font marks, and `DM_NERD=0`
 forces the Unicode fallback.
+
+## A pane with a kind
+
+A report that carries `kind=` marks the pane wherever `dm` draws it. The border
+is amber, `#f5be50` from the theme's `RailWorking`, unless the pane is the focus:
+the focus keeps its bright cyan. The sidebar pane row carries a one-cell badge
+beside its state mark, the flag `⚑`, or `G` on an ASCII terminal, in the same
+amber. A pane that both lists a question and carries a kind paints both badges,
+the question mark first and the flag after it. On the thin rail the one badge
+cell shows the question mark when both apply.
+
+A report replaces the whole record, so a report without `kind=` clears the kind
+and the pane reads unmarked. `state=clear` drops the state and the message, and
+keeps the kind the report carried. A kind of another shape is dropped, so the
+pane reads unmarked.
 
 ## Notifications
 
