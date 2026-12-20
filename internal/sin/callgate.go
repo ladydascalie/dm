@@ -32,8 +32,21 @@ const (
 // Hash is the hash the session last knew: Append and SetGate move it with the
 // file, and Changed compares against it, so a session never accuses itself of
 // its own grant.
+//
+// stateMu guards the store and the three flags, and it is the one the painter
+// takes through the header (GateOn, AllowCount, GateRepo): it is never held
+// across Status, Ask or a hook, which is what keeps a frame from waiting on a
+// question. askMu is a private question lock, held across the status calls and
+// the ask, and no accessor takes it.
 type callGate struct {
-	mu        sync.Mutex
+	// stateMu guards the store and the three flags. It is held only for the
+	// short reads and writes: onLocked, count, repo, the Changed and
+	// ResolveUpstream checks, Append, enable.
+	stateMu sync.Mutex
+	// askMu serializes the questions, so two doors never put two questions at
+	// once. It is held only around the ask itself and no accessor takes it, so
+	// the header never waits on a question.
+	askMu     sync.Mutex
 	asker     Asker
 	hooks     Hooks
 	log       *Session
@@ -90,8 +103,8 @@ func (g *callGate) on() bool {
 	if g == nil {
 		return false
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	g.stateMu.Lock()
+	defer g.stateMu.Unlock()
 	return g.onLocked()
 }
 
@@ -104,8 +117,8 @@ func (g *callGate) count() int {
 	if g == nil {
 		return 0
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	g.stateMu.Lock()
+	defer g.stateMu.Unlock()
 	if g.store == nil {
 		return 0
 	}
@@ -122,8 +135,8 @@ func (g *callGate) repo() string {
 	if g == nil {
 		return ""
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	g.stateMu.Lock()
+	defer g.stateMu.Unlock()
 	if g.store != nil && g.store.Repo != "" {
 		return g.store.Repo
 	}
@@ -135,33 +148,16 @@ func (g *callGate) repo() string {
 // identity moved under the session: either one means no stored entry is worth
 // trusting, so the call asks and the question says why. Anything else asks, and
 // only the two picks allow the call.
+//
+// stateMu is let go before the question, so the frame that paints the header
+// never waits on a gate: not for a status write, not for a five minute ask.
+// askMu is held across the status calls and the ask, and no accessor takes it.
 func (g *callGate) check(ctx context.Context, tool string, args json.RawMessage) error {
 	if g == nil {
 		return nil
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if !g.onLocked() {
-		return nil
-	}
-	// The identity is resolved again at every gated call, and that one git call
-	// per gated call is the price of the claim: `git remote set-url` inside the
-	// workspace moves which store applies, so a grant read at session start
-	// says nothing about the repository this call would run in. A session with
-	// no workspace has no identity to read again, so it keeps the one it loaded.
-	if g.workspace != "" && g.refused == nil && (g.moved || ResolveUpstream(g.git, g.workspace) != g.store.Repo) {
-		g.moved = true
-	}
-	changed := g.refused == nil && g.store.Changed()
-	// A change under the session is remembered for good: the session's own next
-	// write would move the hash and make every entry the tamper added look
-	// trusted again. A moved identity is remembered the same way.
-	if changed {
-		g.tainted = true
-	}
-	changed = changed || g.tainted
-	notices := gateNotice{store: changed, repo: g.moved}
-	if g.refused == nil && !notices.any() && g.store.Allows(tool, args) {
+	on, notices, stored := g.decide(tool, args)
+	if !on || stored {
 		return nil
 	}
 
@@ -173,14 +169,9 @@ func (g *callGate) check(ctx context.Context, tool string, args json.RawMessage)
 		return errors.New(gateRefusal)
 	}
 
-	g.hooks.Status(StateBlocked, q.Question)
-	answer, err := g.asker.Ask(ctx, AskRequest{
-		Questions: []Question{q},
-		Timeout:   gateTimeout,
-		CallID:    callIDFrom(ctx),
-	})
-	g.hooks.Status(StateWorking, "")
-
+	// The ask is the only thing askMu covers, and the log write after it is
+	// outside it, so a slow fsync does not hold up the next question.
+	answer, err := g.ask(ctx, q)
 	if err != nil {
 		g.record(q, tool+" refused", err.Error())
 		return errors.New(gateRefusal)
@@ -204,11 +195,65 @@ func (g *callGate) check(ctx context.Context, tool string, args json.RawMessage)
 	return errors.New(gateRefusal)
 }
 
-// appendEntry writes one entry under the gate's lock. A refused or tainted
-// store, and a repository whose identity moved, take no write: a line added to
-// a file nobody can trust would be a grant nothing reads, and a line added
-// after the origin moved would land in another repository's allowlist.
+// ask puts the one question and returns the operator's answer. askMu covers the
+// status calls and the ask and nothing else, so a second door waits for the
+// question to finish, and no accessor waits on askMu at all.
+func (g *callGate) ask(ctx context.Context, q Question) (string, error) {
+	g.askMu.Lock()
+	defer g.askMu.Unlock()
+
+	g.hooks.Status(StateBlocked, q.Question)
+	answer, err := g.asker.Ask(ctx, AskRequest{
+		Questions: []Question{q},
+		Timeout:   gateTimeout,
+		CallID:    callIDFrom(ctx),
+	})
+	g.hooks.Status(StateWorking, "")
+	return answer, err
+}
+
+// decide reads the gate state for one call under stateMu and lets the lock go
+// before returning. on is whether the gate asks at all, notices is why it is
+// asking anyway, and stored is whether a trusted entry allows this exact call.
+func (g *callGate) decide(tool string, args json.RawMessage) (on bool, notices gateNotice, stored bool) {
+	g.stateMu.Lock()
+	defer g.stateMu.Unlock()
+	if !g.onLocked() {
+		return false, gateNotice{}, false
+	}
+	// The identity is resolved again at every gated call, and that one git call
+	// per gated call is the price of the claim: `git remote set-url` inside the
+	// workspace moves which store applies, so a grant read at session start
+	// says nothing about the repository this call would run in. A session with
+	// no workspace has no identity to read again, so it keeps the one it loaded.
+	if g.workspace != "" && g.refused == nil && (g.moved || ResolveUpstream(g.git, g.workspace) != g.store.Repo) {
+		g.moved = true
+	}
+	changed := g.refused == nil && g.store.Changed()
+	// A change under the session is remembered for good: the session's own next
+	// write would move the hash and make every entry the tamper added look
+	// trusted again. A moved identity is remembered the same way.
+	if changed {
+		g.tainted = true
+	}
+	changed = changed || g.tainted
+	notices = gateNotice{store: changed, repo: g.moved}
+	stored = g.refused == nil && !notices.any() && g.store.Allows(tool, args)
+	return true, notices, stored
+}
+
+// appendEntry writes one entry under stateMu. A refused or tainted store, and a
+// repository whose identity moved, take no write: a line added to a file nobody
+// can trust would be a grant nothing reads, and a line added after the origin
+// moved would land in another repository's allowlist.
+//
+// An entry the store already holds is not written again. decide and append are
+// two steps, so a second door that asked the same call before the first entry
+// landed would add the same line twice. The duplicate is already a grant, so
+// the answer is no error.
 func (g *callGate) appendEntry(tool string, args json.RawMessage) error {
+	g.stateMu.Lock()
+	defer g.stateMu.Unlock()
 	if g.refused != nil {
 		return g.refused
 	}
@@ -220,6 +265,9 @@ func (g *callGate) appendEntry(tool string, args json.RawMessage) error {
 	}
 	if g.store == nil {
 		return errors.New("the gate has no allow store")
+	}
+	if g.store.Allows(tool, args) {
+		return nil
 	}
 	return g.store.Append(tool, args)
 }
@@ -243,8 +291,8 @@ func (g *callGate) record(q Question, note, answer string) {
 // every record the reader could not parse. A file the operator fixed loads
 // clean and the toggle works.
 func (g *callGate) enable(git Git, dir, workspace string, on bool) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	g.stateMu.Lock()
+	defer g.stateMu.Unlock()
 	repo := ResolveUpstream(git, workspace)
 	if repo == "" {
 		return errors.New("no git origin upstream: the gate is keyed by the repository's origin")
