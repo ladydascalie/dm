@@ -59,7 +59,10 @@ func NewClient(name, sock string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", sock, err)
 	}
-	_ = c.SetDeadline(time.Time{})
+	// No deadline is cleared here. DialTimeout drops its own connect deadline
+	// before it returns, so the socket already carries none, and a call to set
+	// one would only rewrite a value already set. Its error would name nothing
+	// an operator could act on.
 	return &Client{
 		name:    name,
 		conn:    c,
