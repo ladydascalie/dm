@@ -1198,3 +1198,62 @@ func TestScratchPruneSeesTheWorkspaceKeyedShape(t *testing.T) {
 		t.Error("the report named nothing, want the scratch directory")
 	}
 }
+
+// TestLoadConfigReadsTheGateStore proves the gate is resolved once at load: the
+// toggle and the entry count come from the store the workspace's origin names,
+// and a store that refuses to read leaves the session running with the gate off
+// and the reason in the note.
+func TestLoadConfigReadsTheGateStore(t *testing.T) {
+	seamHome(t, "")
+	// A workspace inside the repository this test runs in has an origin, so the
+	// identity resolves through the real git on PATH.
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := ResolveUpstream(GitCommand, wd)
+	if repo == "" {
+		t.Skip("this test needs a git checkout with an origin")
+	}
+	dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dm")
+	write := func(body string) {
+		t.Helper()
+		path := filepath.Join(dir, "sin-allow", allowStoreName(repo)+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(`{"repo":"` + repo + `","gate":"on"}` + "\n" + `{"tool":"bash","args":{"command":"ls"}}` + "\n")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("a store with a bad line refused the session: %v", err)
+	}
+	if !cfg.GateOn || cfg.GateRepo != repo || cfg.GateEntries != 1 || cfg.GateNote != "" {
+		t.Fatalf("gate = on %v repo %q entries %d note %q, want on, %q, 1, none",
+			cfg.GateOn, cfg.GateRepo, cfg.GateEntries, cfg.GateNote, repo)
+	}
+	if cfg.GatePath != filepath.Join(dir, "sin-allow", allowStoreName(repo)+".jsonl") {
+		t.Fatalf("GatePath = %q", cfg.GatePath)
+	}
+	if cfg.GateHash == "" {
+		t.Fatal("GateHash is empty for a store that exists")
+	}
+
+	// A malformed line leaves the session running, the gate off and the reason
+	// recorded for the report.
+	write(`{"repo":"` + repo + `","gate":"on"}` + "\n" + "not json\n")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatalf("a malformed store refused the session: %v", err)
+	}
+	if cfg.GateOn {
+		t.Fatal("a malformed store left the gate on")
+	}
+	if !strings.Contains(cfg.GateNote, "line 2") {
+		t.Fatalf("GateNote = %q, want the line named", cfg.GateNote)
+	}
+}

@@ -69,6 +69,14 @@ type Agent struct {
 	// the package stops a caller running two turns at once.
 	turns   int
 	turnsMu sync.Mutex
+	// gate is the tool gate: the store, the asker and the refusal reason, one
+	// per session. It is nil in a session that never built one.
+	gate *callGate
+	// dir is dm's config directory and workspace is the tree the session stands
+	// in, kept so SetGate can resolve the identity again: a `git remote
+	// set-url` mid-session moves it.
+	dir       string
+	workspace string
 }
 
 // Steer queues a line for the turn in flight. The loop appends it as a user
@@ -211,17 +219,19 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		rounds = o.Rounds
 	}
 	a := &Agent{
-		client:  NewClient(cfg),
-		log:     log,
-		prompts: prompts,
-		hooks:   hooks,
-		asker:   o.Asker,
-		limit:   cfg.TurnLimit,
-		rounds:  rounds,
-		keys:    cfg.Keys,
-		keyName: cfg.KeyName,
-		git:     o.Git,
-		trace:   o.Trace,
+		client:    NewClient(cfg),
+		log:       log,
+		prompts:   prompts,
+		hooks:     hooks,
+		asker:     o.Asker,
+		limit:     cfg.TurnLimit,
+		rounds:    rounds,
+		keys:      cfg.Keys,
+		keyName:   cfg.KeyName,
+		git:       o.Git,
+		trace:     o.Trace,
+		dir:       cfg.Dir,
+		workspace: cfg.Workspace,
 	}
 	// One router per session, so every turn shares one endpoint list and one
 	// cache. It answers for whichever model the client names, because a model
@@ -232,6 +242,9 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		a.client.Router = &Router{Key: cfg.Key, Floor: cfg.RouteFloor}
 	}
 	mcp, mcpNote := mcpForBuild(o.MCP)
+	// The tool gate reads its store once per session, here, so the registry and
+	// the view's /gate read one store and hash.
+	a.gate = gateFor(cfg, o.Asker, hooks, log, a.git)
 	a.tools = newRegistry(toolsConfig{
 		root:      cfg.Workspace,
 		sh:        runner,
@@ -249,6 +262,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		log:       log,
 		loaded:    loadedTools(log),
 		stateDir:  cfg.State,
+		gate:      a.gate,
 	})
 	env := o.Env
 	if env == nil {
@@ -275,6 +289,30 @@ func (a *Agent) Session() *Session { return a.log }
 
 // Prompts is the resolved prompt set this agent sends.
 func (a *Agent) Prompts() Prompts { return a.prompts }
+
+// GateOn reports whether the tool gate is asking for this repository. A
+// session with no store answers false.
+func (a *Agent) GateOn() bool { return a.gate.on() }
+
+// AllowCount is how many calls this repository's allowlist holds.
+func (a *Agent) AllowCount() int { return a.gate.count() }
+
+// SetGate turns the tool gate on or off for this repository and writes the
+// toggle. A workspace with no git origin has no identity to key a gate by, so
+// the toggle is refused rather than stored where nothing reads it back.
+func (a *Agent) SetGate(on bool) error {
+	if a.gate == nil {
+		a.gate = gateFor(Config{Dir: a.dir, Workspace: a.workspace}, a.asker, a.tools.hooks, a.log, a.git)
+	}
+	if a.gate == nil {
+		return errors.New("no config directory: the gate has no store to write")
+	}
+	if err := a.gate.enable(a.git, a.dir, a.workspace, on); err != nil {
+		return err
+	}
+	a.tools.gate = a.gate
+	return nil
+}
 
 // Model is the model id the next call names. The turn goroutine reads it while
 // the key path can switch it, so both go through the client's lock.

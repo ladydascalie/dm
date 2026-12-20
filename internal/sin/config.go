@@ -83,6 +83,25 @@ type Config struct {
 	// exporter reports a bad endpoint itself, and a broken trace must not stop
 	// a session.
 	OtelEndpoint string
+	// GateOn is the tool gate for this repository: every tool call asks until
+	// the operator allows that exact call. It is opt-in per repository and off
+	// by default, because a gate in an ordinary code repository is noise. The
+	// store holds the toggle and the entries, so it survives the session.
+	GateOn bool
+	// GatePath is the allow store this session read, empty when the workspace
+	// has no origin to key one by.
+	GatePath string
+	// GateRepo is the normalized origin upstream the gate is keyed by.
+	GateRepo string
+	// GateHash is the sha256 of the store file at load. The gate re-checks it
+	// at every call, so a store that changed under a running session refuses
+	// its entries.
+	GateHash string
+	// GateEntries is how many calls the store allows, for the report.
+	GateEntries int
+	// GateNote is why the store could not be read. A refused store does not
+	// refuse the session: the gate asks for every call, and this says why.
+	GateNote string
 }
 
 // configName is sin's settings file inside dm's config directory. sin keeps no
@@ -282,6 +301,11 @@ func LoadConfig() (Config, error) {
 		return c, err
 	}
 	c.Workspace = wd
+	// The gate store is read once here, after the workspace is known, because
+	// the identity is the repository's origin upstream. A store that refuses to
+	// load must not refuse the session: the gate asks for every call and the
+	// note says why, so a corrupt file never bricks a run.
+	c.GateOn, c.GatePath, c.GateRepo, c.GateHash, c.GateEntries, c.GateNote = gateSettings(c.Dir, wd, GitCommand)
 
 	// The window resolves last, because it belongs to the final model. Nothing
 	// folds on it: the meter measures a prompt against it and the header warns,
@@ -941,6 +965,21 @@ func stateHome() string {
 		return v
 	}
 	return filepath.Join(homeDir(), ".local", "state")
+}
+
+// gateSettings reads the tool gate's store for one config dir and workspace.
+// A workspace with no origin, and a store that refuses to load, both leave the
+// gate off and return no error: a refused store must not refuse a session, so
+// the reason travels in the note for the report to print.
+func gateSettings(dir, workspace string, git Git) (on bool, path, repo, hash string, entries int, note string) {
+	s, err := LoadAllowStore(dir, workspace, git)
+	if err != nil {
+		return false, s.Path, s.Repo, s.Hash, 0, err.Error()
+	}
+	if s.Repo == "" {
+		return false, "", "", "", 0, ""
+	}
+	return s.Gate, s.Path, s.Repo, s.Hash, len(s.Entries), ""
 }
 
 // dmConfigDir is dm's own config directory: $XDG_CONFIG_HOME/dm, or
