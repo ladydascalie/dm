@@ -540,3 +540,124 @@ func TestStoreThatDidNotLoadTakesNoWrite(t *testing.T) {
 		t.Fatalf("the refused writes rewrote the file:\nwant %s\ngot %s", body, after)
 	}
 }
+
+// TestEscapedEntryLoadsAndMatchesTheRawCommand: a store written by the older
+// encoder carries \u0026\u0026 for &&. Load re-canonicalizes on read, so that
+// entry is the same grant as a call carrying the raw command, and both
+// canonicalize to one string.
+func TestEscapedEntryLoadsAndMatchesTheRawCommand(t *testing.T) {
+	dir, ws := t.TempDir(), t.TempDir()
+	repo := "github.com/b/dm"
+	// The escaped form: what json.Marshal wrote before the encoder changed.
+	writeAllowFile(t, dir, repo, `{"repo":"github.com/b/dm","gate":"on"}`+"\n"+
+		`{"tool":"bash","args":{"command":"uname -a \u0026\u0026 echo \"---\" \u0026\u0026 date"}}`+"\n")
+
+	s, err := LoadAllowStore(dir, ws, allowGit("https://github.com/b/dm", nil))
+	if err != nil {
+		t.Fatalf("an escaped store did not load: %v", err)
+	}
+	if len(s.Entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(s.Entries))
+	}
+	want := `{"command":"uname -a && echo \"---\" && date"}`
+	if s.Entries[0].Args != want {
+		t.Fatalf("stored args = %q, want %q", s.Entries[0].Args, want)
+	}
+	if !s.Allows("bash", json.RawMessage(`{"command":"uname -a && echo \"---\" && date"}`)) {
+		t.Fatal("an escaped entry does not match the raw call")
+	}
+	// And the raw spelling of the same call canonicalizes to the same string, so
+	// the match is not a second grant.
+	canon, err := CanonicalArgs(json.RawMessage(`{"command":"uname -a && echo \"---\" && date"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canon != s.Entries[0].Args {
+		t.Fatalf("CanonicalArgs = %q, want %q", canon, s.Entries[0].Args)
+	}
+}
+
+// TestCanonicalArgsKeepsAmpersandsAndStillNormalizesNothing: the encoder change
+// is encoding only. && prints as &&, and the value rules are untouched.
+func TestCanonicalArgsKeepsAmpersandsAndStillNormalizesNothing(t *testing.T) {
+	cases := []struct {
+		args string
+		want string
+	}{
+		{`{"command":"a && b"}`, `{"command":"a && b"}`},
+		{`{"command":"a < b > c"}`, `{"command":"a < b > c"}`},
+		{`{"b":2,"a":1}`, `{"a":1,"b":2}`},
+		{`{"path":"./a"}`, `{"path":"./a"}`},
+		{`{"path":"a"}`, `{"path":"a"}`},
+		{`{"flag":true}`, `{"flag":true}`},
+		{`{"flag":"true"}`, `{"flag":"true"}`},
+		{`{"n":1.50}`, `{"n":1.50}`},
+	}
+	for _, c := range cases {
+		got, err := CanonicalArgs(json.RawMessage(c.args))
+		if err != nil {
+			t.Fatalf("CanonicalArgs(%q) = %v", c.args, err)
+		}
+		if got != c.want {
+			t.Errorf("CanonicalArgs(%q) = %q, want %q", c.args, got, c.want)
+		}
+	}
+	// "./a" and "a" are still two values, and a bool is still not a string.
+	if a, b := mustCanon(t, `{"path":"./a"}`), mustCanon(t, `{"path":"a"}`); a == b {
+		t.Fatalf("./a and a canonicalized to one value: %q", a)
+	}
+	if a, b := mustCanon(t, `{"flag":true}`), mustCanon(t, `{"flag":"true"}`); a == b {
+		t.Fatalf("true and the string true canonicalized to one value: %q", a)
+	}
+}
+
+// mustCanon is CanonicalArgs for a test that has already decided the arguments
+// are valid.
+func mustCanon(t *testing.T, args string) string {
+	t.Helper()
+	got, err := CanonicalArgs(json.RawMessage(args))
+	if err != nil {
+		t.Fatalf("CanonicalArgs(%q) = %v", args, err)
+	}
+	return got
+}
+
+// TestStoreFileCarriesNoHTMLEscape: the file records the command the way the
+// operator wrote it, so a hand read of the allowlist shows && and not \u0026.
+func TestStoreFileCarriesNoHTMLEscape(t *testing.T) {
+	dir, ws := t.TempDir(), t.TempDir()
+	git := allowGit("https://github.com/b/dm", nil)
+	s, err := LoadAllowStore(dir, ws, git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := json.RawMessage(`{"command":"uname -a && echo \"---\" && date"}`)
+	if err := s.Append("bash", args); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(s.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(b)
+	if !strings.Contains(body, `"command":"uname -a && echo \"---\" && date"`) {
+		t.Fatalf("the file does not hold the command as written:\n%s", body)
+	}
+	if strings.Contains(body, `\u0026`) {
+		t.Fatalf("the file still html-escapes the command:\n%s", body)
+	}
+	// A rewrite keeps it that way.
+	if err := s.SetGate(false); err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(s.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `\u0026`) {
+		t.Fatalf("the rewritten file html-escapes the command:\n%s", b)
+	}
+	if !strings.Contains(string(b), `"command":"uname -a && echo \"---\" && date"`) {
+		t.Fatalf("the rewritten file lost the command:\n%s", b)
+	}
+}

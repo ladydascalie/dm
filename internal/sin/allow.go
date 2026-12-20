@@ -254,22 +254,48 @@ func (s *AllowStore) read(b []byte) error {
 // with UseNumber keeps every number exactly as written, and encoding/json sorts
 // map keys and emits no spaces, so one decode and one encode does both. No
 // value is touched.
+//
+// The encoder runs with HTML escaping off. The default turns `&`, `<` and `>`
+// into \u0026, \u003c and \u003e, which is neither how a command reads nor how
+// the operator wrote it, and this string is both what the match compares and
+// what the question shows.
 func CanonicalArgs(args json.RawMessage) (string, error) {
+	v, err := decodeArgs(args)
+	if err != nil {
+		return "", err
+	}
+	line, err := encodeNoEscape(v)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(line, "\n"), nil
+}
+
+// decodeArgs reads argument JSON into a value, keeping every number exactly as
+// written. Two values in one argument string is not an argument string.
+func decodeArgs(args json.RawMessage) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
-		return "", err
+		return nil, err
 	}
-	// Two values in one argument string is not an argument string.
 	if _, err := dec.Token(); err != io.EOF {
-		return "", errors.New("arguments carry more than one JSON value")
+		return nil, errors.New("arguments carry more than one JSON value")
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
+	return v, nil
+}
+
+// encodeNoEscape renders one value as compact JSON with no HTML escaping and a
+// trailing newline, the way the store and the question both want it.
+func encodeNoEscape(v any) (string, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		return "", err
 	}
-	return string(b), nil
+	return b.String(), nil
 }
 
 // Allows reports whether the store holds this exact call. The tool name must be
@@ -453,13 +479,15 @@ type allowEntryLine struct {
 }
 
 // recordLine renders one record as one compact JSON line, newline included.
-// Args goes down as the argument value itself, never as a string holding JSON.
+// Args goes down as the argument value itself, never as a string holding JSON,
+// and with no HTML escaping, so the file reads the way the operator wrote the
+// command.
 func recordLine(r allowEntryLine) (string, error) {
-	b, err := json.Marshal(r)
+	line, err := encodeNoEscape(r)
 	if err != nil {
 		return "", err
 	}
-	return string(b) + "\n", nil
+	return line, nil
 }
 
 func gateWord(on bool) string {
