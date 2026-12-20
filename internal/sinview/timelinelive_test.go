@@ -276,7 +276,9 @@ func TestSwitchStopsThePage(t *testing.T) {
 	if m.page != nil {
 		t.Fatal("the tick kept a page from another session")
 	}
-	_ = m.log.Close()
+	if err := m.log.Close(); err != nil {
+		t.Fatalf("close the log: %v", err)
+	}
 }
 
 // TestExitStopsThePage proves the view's own close stops the writing, so no tick
@@ -336,7 +338,9 @@ func TestPageIsNamedAfterTheSession(t *testing.T) {
 	// The path is beside the log, in sin's own session tree.
 	m.stopPage()
 	dir := filepath.Dir(m.log.Path())
-	_ = m.log.Close()
+	if err := m.log.Close(); err != nil {
+		t.Fatalf("close the log: %v", err)
+	}
 	log, err := sin.OpenSession(dir, "other")
 	if err != nil {
 		t.Fatal(err)
@@ -1309,7 +1313,9 @@ func TestSwitchStopsAHeldPage(t *testing.T) {
 	if !after.ModTime().Equal(before.ModTime()) {
 		t.Fatal("a stale page was written after the switch")
 	}
-	_ = m.log.Close()
+	if err := m.log.Close(); err != nil {
+		t.Fatalf("close the log: %v", err)
+	}
 }
 
 // TestExitStopsAHeldPage proves the exit path ends a held page too, so no tick

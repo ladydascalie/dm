@@ -31,6 +31,10 @@ import (
 // alloc per frame, and passed again once the injection was removed.
 func TestOffPathAllocatesNothing(t *testing.T) {
 	srv, cli := net.Pipe()
+	// net.Pipe's Close always returns nil (stdlib net/pipe.go: the once.Do
+	// closes localDone and the function returns nil), so there is no error to
+	// report from closing either end. The discards in the second test and in
+	// both benchmarks are the same nil. A t.Errorf check would never fire.
 	t.Cleanup(func() { _ = srv.Close() })
 	t.Cleanup(func() { _ = cli.Close() })
 	cl := newClient(srv)

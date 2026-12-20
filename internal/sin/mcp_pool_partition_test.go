@@ -324,9 +324,13 @@ func TestMCPPartitionLiveChrome(t *testing.T) {
 		cancel()
 		select {
 		// The stop is what the deadline below proves; the pool's own return is
-		// not an assertion this live test makes, so it is discarded on purpose.
+		// not an assertion this live test makes. A cancelled pool is expected to
+		// return nil, and any error it does return describes how the host wound
+		// down after the cancel this cleanup asked for, not a failure of the
+		// behaviour under test. Log it so the value is on the record rather than
+		// dropped.
 		case err := <-ran:
-			_ = err
+			t.Logf("the cancelled pool returned: %v", err)
 		case <-time.After(30 * time.Second):
 			t.Error("the live pool did not stop")
 		}
