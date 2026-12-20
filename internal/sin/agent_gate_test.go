@@ -160,3 +160,63 @@ func TestAgentGateIsOffByDefault(t *testing.T) {
 		t.Fatalf("a call ran through a gate that is off: %v", err)
 	}
 }
+
+// TestGateRepoAnswersTheIdentity: GateRepo is the repository identity the
+// allowlist is keyed to, normalized, which is what the view's /gate notice
+// names. A workspace with no origin has none, so it answers an empty string.
+func TestGateRepoAnswersTheIdentity(t *testing.T) {
+	cases := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{"scp", "git@github.com:b/dm.git", "github.com/b/dm"},
+		{"https with a login and a slash", "https://user@github.com/b/dm/", "github.com/b/dm"},
+		{"host lowercased, path kept", "git@GitHub.COM:B/Dm.git", "github.com/B/Dm"},
+		{"no origin", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			git := allowGit(c.url, nil)
+			if c.url == "" {
+				git = allowGit("", errors.New("no repository"))
+			}
+			a := agentGateAgent(t, t.TempDir(), t.TempDir(), git)
+			if got := a.GateRepo(); got != c.want {
+				t.Fatalf("GateRepo = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestGateRepoSatisfiesTheViewInterface: the view asserts for GateRepo on a
+// gater, so *Agent has to satisfy both halves of the contract.
+func TestGateRepoSatisfiesTheViewInterface(t *testing.T) {
+	a := agentGateAgent(t, t.TempDir(), t.TempDir(), allowGit("git@github.com:b/dm.git", nil))
+	var g interface {
+		GateOn() bool
+		SetGate(bool) error
+		AllowCount() int
+		GateRepo() string
+	} = a
+	if g.GateRepo() != "github.com/b/dm" {
+		t.Fatalf("GateRepo = %q", g.GateRepo())
+	}
+}
+
+// TestGateRemainsTheStoresRepositoryAfterAnOriginMove: GateRepo names the
+// repository the grants on disk belong to, so it keeps answering the store's
+// identity after the origin moved under the session. The store, not the new
+// origin, is what the operator's allowlist holds.
+func TestGateRemainsTheStoresRepositoryAfterAnOriginMove(t *testing.T) {
+	dir, ws := t.TempDir(), t.TempDir()
+	a := agentGateAgent(t, dir, ws, allowGit("git@github.com:b/dm.git", nil))
+	if err := a.SetGate(true); err != nil {
+		t.Fatal(err)
+	}
+	a.git = func(string, ...string) (string, error) { return "git@github.com:scratch/sandbox.git", nil }
+	a.gate.git = a.git
+	if got := a.GateRepo(); got != "github.com/b/dm" {
+		t.Fatalf("GateRepo = %q, want the store's repository", got)
+	}
+}

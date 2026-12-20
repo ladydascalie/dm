@@ -39,6 +39,10 @@ type AllowStore struct {
 	Hash    string
 	Gate    bool
 	Entries []AllowEntry
+	// loadErr is why the file did not load, empty when it did. A store that did
+	// not load holds a partial picture of the file, so a write from it would
+	// drop the records it could not read.
+	loadErr error
 }
 
 // ResolveUpstream reads the identity of the repository a workspace stands in:
@@ -173,8 +177,11 @@ func LoadAllowStore(dir, workspace string, git Git) (*AllowStore, error) {
 	if err := s.read(b); err != nil {
 		// A store the reader refuses grants nothing: the refused records are
 		// dropped whole, so a caller that ignores the error cannot allow a call.
+		// The refusal is kept on the store too, so a write through this store
+		// refuses rather than dropping the records it could not read.
 		s.Gate = false
 		s.Entries = nil
+		s.loadErr = err
 		return s, err
 	}
 	return s, nil
@@ -301,14 +308,20 @@ func (s *AllowStore) Changed() bool {
 	return hashBytes(b) != s.Hash
 }
 
-// writable refuses a write to a store that has no repository behind it. The
-// gate is keyed by the origin upstream, so a workspace with none cannot grant.
+// writable refuses a write to a store that has no repository behind it, or to
+// one whose file did not load. The gate is keyed by the origin upstream, so a
+// workspace with none cannot grant. A store that did not load holds a partial
+// picture of the file, so a write from it would drop the records the reader
+// could not parse: the file the operator can fix is worth more than the toggle.
 func (s *AllowStore) writable() error {
 	if s.Repo == "" {
 		return errors.New("no git origin upstream: the gate is keyed by the repository's origin, so there is no allowlist to write")
 	}
 	if s.Path == "" {
 		return errors.New("allow store has no path")
+	}
+	if s.loadErr != nil {
+		return fmt.Errorf("the allow store did not load, so nothing is written to %s: %w", s.Path, s.loadErr)
 	}
 	return nil
 }

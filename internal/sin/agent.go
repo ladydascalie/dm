@@ -297,6 +297,11 @@ func (a *Agent) GateOn() bool { return a.gate.on() }
 // AllowCount is how many calls this repository's allowlist holds.
 func (a *Agent) AllowCount() int { return a.gate.count() }
 
+// GateRepo is the repository identity this session's allowlist belongs to: the
+// normalized git origin upstream. Empty when the workspace has no origin, which
+// is a session with no allowlist to key. The view names it in the /gate notice.
+func (a *Agent) GateRepo() string { return a.gate.repo() }
+
 // SetGate turns the tool gate on or off for this repository and writes the
 // toggle. A workspace with no git origin has no identity to key a gate by, so
 // the toggle is refused rather than stored where nothing reads it back.

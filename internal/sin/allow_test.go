@@ -502,3 +502,41 @@ func TestNoUpstreamHasNoStore(t *testing.T) {
 		t.Fatal("a store with no upstream allowed a call")
 	}
 }
+
+// TestStoreThatDidNotLoadTakesNoWrite: a file with an unparseable line leaves
+// the store unable to state what it holds, so a write through it refuses rather
+// than dropping the records the reader could not parse. Append and SetGate both
+// refuse, and the file's bytes stay as they were.
+func TestStoreThatDidNotLoadTakesNoWrite(t *testing.T) {
+	dir, ws := t.TempDir(), t.TempDir()
+	git := allowGit("https://github.com/b/dm", nil)
+	body := `{"repo":"github.com/b/dm","gate":"on"}` + "\n" +
+		`{"tool":"bash","args":{"command":"one"}}` + "\n" +
+		"{not json\n"
+	path := writeAllowFile(t, dir, "github.com/b/dm", body)
+
+	s, err := LoadAllowStore(dir, ws, git)
+	if err == nil {
+		t.Fatal("a store with an unparseable line loaded")
+	}
+	if s.Path != path {
+		t.Fatalf("Path = %q, want %q", s.Path, path)
+	}
+	if err := s.Append("bash", json.RawMessage(`{"command":"two"}`)); err == nil {
+		t.Fatal("Append wrote through a store that did not load")
+	} else if !strings.Contains(err.Error(), "did not load") {
+		t.Fatalf("Append err = %v, want the reason named", err)
+	}
+	if err := s.SetGate(false); err == nil {
+		t.Fatal("SetGate wrote through a store that did not load")
+	} else if !strings.Contains(err.Error(), "did not load") {
+		t.Fatalf("SetGate err = %v, want the reason named", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != body {
+		t.Fatalf("the refused writes rewrote the file:\nwant %s\ngot %s", body, after)
+	}
+}
