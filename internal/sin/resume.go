@@ -220,7 +220,12 @@ func readPoint(git Git, workspace string, tools []string) (sessionPoint, []strin
 	if err != nil {
 		return sessionPoint{}, nil, err
 	}
-	trees, _ := git(root, "worktree", "list", "--porcelain")
+	trees, err := git(root, "worktree", "list", "--porcelain")
+	if err != nil {
+		// The list is prompt context, not a fact the compare depends on, so a
+		// git that cannot list the worktrees still resumes with none named.
+		trees = ""
+	}
 	p := sessionPoint{Root: root, Branch: branch, Head: head, Tools: tools}
 	return p, worktreeNames(trees), nil
 }

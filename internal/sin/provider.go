@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const defaultEndpoint = "https://openrouter.ai/api/v1/chat/completions"
+const defaultEndpoint = routeOpenRouterURL + "/api/v1/chat/completions"
 
 // retryDelays bounds a bad minute: three attempts in all, the first and one
 // after each delay. The total wait is one second, so a turn never stalls on a

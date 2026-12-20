@@ -95,7 +95,7 @@ func splitUpstream(s string) (host, path string) {
 	// The scp form is [user@]host:path, and its colon comes before any slash.
 	// Without that test a local path with no colon stays a path.
 	colon := strings.Index(s, ":")
-	if colon >= 0 && (strings.Index(s, "/") < 0 || colon < strings.Index(s, "/")) {
+	if colon >= 0 && (!strings.Contains(s, "/") || colon < strings.Index(s, "/")) {
 		return stripUser(s[:colon]), s[colon+1:]
 	}
 	return "", s
@@ -133,14 +133,6 @@ func allowStoreName(repo string) string {
 func hashBytes(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
-}
-
-// allowToggle is the first record: the repository the file belongs to, and the
-// gate's state. Repo is written verbatim and compared byte for byte on load,
-// which is what keeps a name collision from becoming a shared allowlist.
-type allowToggle struct {
-	Repo string `json:"repo"`
-	Gate string `json:"gate"`
 }
 
 // allowLine is one record as the file carries it. Every field is a pointer,
@@ -379,27 +371,27 @@ func (s *AllowStore) Append(tool string, args json.RawMessage) error {
 	}
 	info, err := f.Stat()
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if info.Size() == 0 {
 		toggle, err := recordLine(allowEntryLine{Repo: s.Repo, Gate: gateWord(s.Gate)})
 		if err != nil {
-			f.Close()
+			_ = f.Close()
 			return err
 		}
 		if _, err := f.WriteString(toggle); err != nil {
-			f.Close()
+			_ = f.Close()
 			return err
 		}
 	}
 	entry, err := recordLine(allowEntryLine{Tool: tool, Args: json.RawMessage(canon)})
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if _, err := f.WriteString(lead + entry); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Close(); err != nil {
@@ -447,16 +439,16 @@ func (s *AllowStore) SetGate(on bool) error {
 	// CreateTemp already makes the file 0600, and a failure leaves no temp
 	// behind for the next load to read.
 	if _, err := tmp.Write(next); err != nil {
-		tmp.Close()
-		os.Remove(name)
+		_ = tmp.Close()
+		_ = os.Remove(name)
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		os.Remove(name)
+		_ = os.Remove(name)
 		return err
 	}
 	if err := os.Rename(name, s.Path); err != nil {
-		os.Remove(name)
+		_ = os.Remove(name)
 		return err
 	}
 	s.Gate = on

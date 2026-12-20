@@ -16,7 +16,7 @@ import (
 // The model catalog is a cache of what OpenRouter offers, so switching models
 // costs no request in the common case and one request a week otherwise.
 const (
-	modelsURL = "https://openrouter.ai/api/v1/models"
+	modelsURL = routeOpenRouterURL + "/api/v1/models"
 	modelsTTL = 7 * 24 * time.Hour
 )
 
