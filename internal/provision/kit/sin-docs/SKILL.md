@@ -1,6 +1,6 @@
 ---
 name: sin-docs
-description: "Use when you ask about sin, dm's chat loop over OpenRouter: which model it runs, where the key comes from, the round or token cap, the context floor, the runtime, skills-hide, MCP servers and their exposures, the frame key bindings, the slash commands, steering a running turn, and where sin keeps its config, state and logs. Names sin.kdl, $XDG_CONFIG_HOME/dm, SIN_MODEL and docs/guide/sin.md."
+description: "Use when you ask about sin, dm's chat loop over OpenRouter: which model it runs, where the key comes from, the round or token cap, the context floor, the runtime, skills-hide, MCP servers and their exposures, the frame key bindings, the slash commands, the tool gate that asks before every tool call, steering a running turn, and where sin keeps its config, state and logs. Names sin.kdl, sin-allow, $XDG_CONFIG_HOME/dm, SIN_MODEL and docs/guide/sin.md."
 ---
 
 # sin-docs
@@ -140,6 +140,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm`. The state 
 | `<config>/sin-system.md` | the prompt that replaces the embedded one | no, you do |
 | `<config>/sin-key` | the OpenRouter key, or a `!command` that prints it | no, you do |
 | `<config>/sin-tools/` | your own `sin-tool-*` wrappers | no, it only reads |
+| `<config>/sin-allow/<name>.jsonl` | one repository's tool gate: a toggle record, then one record per allowed call | yes, when you allow a call forever or run `/gate on` |
 | `<config>/themes/` | dm's themes, beside `config.kdl` | no |
 | `<state>/tools/` | the `sin-tool-*` wrappers dm ships | yes, on a registry build |
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and its `*.timeline.html` page | yes |
@@ -213,6 +214,7 @@ The annotate mode owns the keys while it is open, at `/annotate`. It swallows ev
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
 | `/key` | switch the session's key |
+| `/gate` | show or set the tool gate for this repository: `/gate` reports, `/gate on` and `/gate off` write the toggle |
 | `/annotate` | annotate the last answer: open the mode over it |
 | `/comment` | the alias that dispatches `/annotate` |
 | `/sessions` | the plural alias that dispatches `/session` |
@@ -233,6 +235,22 @@ Annotating your last answer:
 ```
 
 A quote folds a newline inside it to one space. A quote longer than 200 runes is cut and ends with `…`.
+
+## The tool gate
+
+The tool gate asks before every tool call. A call runs with no question only once that exact call is allowed forever. It is off by default and on per repository, and it lasts across sessions because the store holds both the toggle and the entries.
+
+`/gate` reports the state as one notice, `/gate on` and `/gate off` write the toggle and report the same sentence the report would, and any other word is `gate wants on or off, got "bogus"`. The notice reads "gate off" when the gate is off, and "gate on, 3 allowed" when it is on. While the gate is on the header carries the gate count, and the header drops that field before it drops the name. A turn in flight refuses `/gate`, the way it refuses `/model` and `/key`, because the write touches the file the session hashed.
+
+The identity is the git origin upstream of the workspace, normalized: the user and the scheme go, a trailing `.git` and a trailing slash go, the host is lowercased, and the path keeps its case. A workspace with no origin has no identity, so `/gate on` refuses and nothing is stored.
+
+The store is `<config>/sin-allow/<name>.jsonl`. The first record is the toggle, `{"repo":"github.com/b/dm","gate":"on"}`, and every other record is one allowed call, `{"tool":"bash","args":{"command":"…"}}`. The loader compares `repo` with the resolved identity byte for byte, so a name collision is a refusal. A store that does not load does not refuse the session: the gate asks for every call and writes nothing.
+
+The match is exact. The tool name must be equal and the canonical argument JSON must be equal byte for byte, with object keys sorted and no whitespace. Nothing else is normalized: no glob, no regexp, no prefix, no case folding, and `./a` and `a` are two calls. `dm sin --config` prints a row named `gate`: it reads "gate off", "gate on <repo>, <n> allowed", or "gate refused: <why>".
+
+The question has the header `Gate` and reads `Allow <tool>? <canonical args>`. The two options are `Allow once` (run it, write nothing) and `Allow this exact call` (run it and append it to this repository's allowlist). Anything else refuses, and the model reads `gate: the operator did not allow this call`.
+
+The gate is a consent surface and not a boundary. It does not make a destructive cloud call fail; the credential does. The bash tool runs as your uid, so the model can write the store from a tool call: the session hashes the file at start and re-checks it at every call, so a store that changed asks again with `The allowlist changed on disk since this session read it, so no stored entry is trusted.` and takes no further write.
 
 ## Steering a running turn
 

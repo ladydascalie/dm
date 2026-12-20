@@ -285,6 +285,11 @@ var Files = []File{
 		Write: false,
 	},
 	{
+		Path:  "$XDG_CONFIG_HOME/dm/sin-allow/<name>.jsonl",
+		Desc:  "One repository's tool gate: the toggle record, then one record per tool call the operator allowed forever, named by the sha256 head of the normalized git origin upstream.",
+		Write: true,
+	},
+	{
 		Path:  "$XDG_STATE_HOME/sin/tools/",
 		Desc:  "The sin-tool-* wrappers sin ships, materialized on first use.",
 		Write: true,

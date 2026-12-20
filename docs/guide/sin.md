@@ -95,6 +95,7 @@ The annotate mode owns the keys while it is open, and swallows every other key. 
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
 | `/key [name]` | switch the session's key; with no name it opens a picker over the names the block holds, and `/key work` switches straight |
+| `/gate [on\|off]` | show or set the tool gate for this repository |
 | `/annotate` | annotate the last answer; `/comment` is the alias |
 
 `/sessions` is the plural that dispatches `/session`. `/comment` dispatches `/annotate`.
@@ -102,6 +103,60 @@ The annotate mode owns the keys while it is open, and swallows every other key. 
 `/reload` walks the skill directories again and clears the catalog rows this session holds. It removes `<cache>/sin/models.json` without calling the network, so the next `/model` fetches the provider catalog and writes the cache again. An absent cache counts as cleared. If a catalog read is still in flight, `/reload` keeps the rows and cache and asks you to retry `/reload`, so an old answer cannot restore stale state. The notice reports the skill reload and either the catalog clear or the removal error.
 
 `/timeline` builds the timetable from the log and puts it over the transcript. Inside that panel `b` writes the same table to a page beside the log and opens it in the browser. The page opens held still, so you can read an expanded row. Press `b` again to follow the running turn, then reload the tab once. Press `s` to stop the page from either live state. `pgup` and `pgdown` scroll, and any other key closes the panel.
+
+## The tool gate
+
+The tool gate asks before every tool call. A call runs without a question only once the operator has allowed that exact call forever. The gate is off by default and turned on per repository, so an ordinary code repository keeps its silence.
+
+It sits on `callTool`, the one path every door shares, so the model's own call, a script's `tools.<name>` and an MCP tool all pass it, and no tool is exempt.
+
+`/gate` reports the gate for this repository and `/gate on` or `/gate off` writes the toggle. A turn in flight refuses the command, the way it refuses `/model` and `/key`, because the write touches the file the session hashed. A third word is refused: `gate wants on or off, got "bogus"`. While the gate is on, the header carries one more field after the model, `gate 2` for two allowed calls, and the field is whole or absent: a narrow pane drops it before the name. The notice reads `gate off`, or `gate on, 3 allowed`.
+
+The identity is the repository's git origin upstream: `remote.origin.url`, read once and normalized. The user and the scheme go, a trailing `.git` and a trailing slash go, and the host is lowercased. The path keeps its case. `git@github.com:b/dm.git` and `https://github.com/b/dm` are therefore one repository and one allowlist, and a second clone inherits it. A workspace with no origin has no identity, so `/gate on` gives one error notice, `gate: no git origin upstream: the gate is keyed by the repository's origin`, and nothing is stored.
+
+`/gate off` writes the toggle and keeps every entry, and a repository left off keeps its entries for the next time you turn it on.
+
+### The store
+
+One JSONL file per repository, beside `sin.kdl`: `<config>/sin-allow/<name>.jsonl`. The name is the first 16 hex characters of the sha256 of the normalized upstream. The first record is the toggle, and every other record is one allowed call:
+
+```jsonl
+{"repo":"github.com/b/dm","gate":"on"}
+{"tool":"bash","args":{"command":"mise run list-something"}}
+```
+
+The toggle carries `repo` verbatim and the loader compares it with the resolved identity byte for byte, so a name collision is a refusal and never a shared allowlist. An allow record carries the tool name and the argument object itself, not a string holding JSON. The `gate` value is `on` or `off`, and an absent toggle is off. A line that parses as neither record refuses the whole store.
+
+A store that does not load does not refuse the session. The gate asks for every call, writes nothing, and the `gate` row of `dm sin --config` reads `gate refused: <why>`. While the gate is on, the row reads `gate on <repo>, <n> allowed`.
+
+### The match
+
+The match is exact. The tool name must be equal, and the argument JSON must equal the stored entry byte for byte after one canonicalization: the object's keys are sorted and the whitespace is gone, and nothing else is touched. Numbers keep the value they were written with, `"true"` and `true` stay two values, `./a` and `a` stay two commands, and the whitespace inside a shell string is significant. There is no glob, no regexp, no prefix and no case folding. `{"a":1,"b":2}` and `{ "b": 2, "a": 1 }` are one call and one entry.
+
+### The question
+
+The gate asks through the same question float as the round cap, with the header `Gate`:
+
+```
+Allow bash? {"command":"mise run list-something"}
+```
+
+| option | what it does |
+| --- | --- |
+| `Allow once` | run this call now, ask again next time, write nothing |
+| `Allow this exact call` | run it and append it to this repository's allowlist |
+
+The question shows the canonical call text, so you read the bytes the match compares. A store that changed on disk adds one line: `The allowlist changed on disk since this session read it, so no stored entry is trusted.` Anything else is a no: a decline, a timeout, a typed answer and a failed ask all refuse, and the model reads `gate: the operator did not allow this call`. The gate waits five minutes for an answer. A session with no asker refuses every call rather than running one unattended.
+
+### What it protects, and what it does not
+
+The gate is a consent surface and not a boundary. It puts you in front of the call.
+
+It protects against the model composing a destructive command at runtime: `tofu apply -auto-approve`, `kubectl delete --force`, `helm uninstall`. No list of patterns over a command string holds that line, because the model writes the string. The gate compares whole calls and never parses one, so there is nothing to out-think.
+
+It does not make a destructive cloud call fail. The credential the command holds is what makes the call a refusal, and that is your IAM policy, not sin. The two work together: the gate asks you, the credential can still say no.
+
+It also does not close the self-grant hole. The bash tool runs as your uid, so the model can read and write the store from a tool call. The session hashes the store when it builds the gate and re-checks the hash at every call. A store that changed under the session trusts no entry, takes no write for the rest of the session, and asks again with the note above. That is detection. A store the model writes and never uses to allow a call is not caught. Closing it needs a separate uid for the agent, which is a different decision.
 
 ## The file picker
 
@@ -269,12 +324,13 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm` when `XDG_C
 | `sin-system.md` | the prompt that replaces the embedded one |
 | `sin-key` | the OpenRouter key, or a `!command` that prints it |
 | `sin-tools/` | your own `sin-tool-*` wrappers; sin reads this and never writes it |
+| `sin-allow/<name>.jsonl` | one repository's tool gate: the toggle, then one line per allowed call, named by the sha256 head of the normalized origin upstream |
 | `<state>/tools` | the wrappers dm ships, written by a registry build |
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and the timeline page beside it |
 | `<state>/scratch/<workspace>/<session>/` | the probe files the tools write, keyed by workspace and then by session |
 | `<cache>/sin/models.json` | the model catalog, which the model picker reads |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`. A run that took its key from the `keys` block adds a `key from` row reading `<config>/sin.kdl (keys:work)`. That row already answered for `sin-key` and for pi's store, so no row changed; only this value can.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`. A run that took its key from the `keys` block adds a `key from` row reading `<config>/sin.kdl (keys:work)`. That row already answered for `sin-key` and for pi's store, so no row changed; only this value can. The `gate` row names the tool gate: `gate off`, `gate on <repo>, <n> allowed`, or `gate refused: <why>`. It is not one of the six, because it reports a state and not whether a path exists.
 
 A scratch directory written under the old flat name, `<state>/scratch/<session>/`, is orphaned: the pruner walks the workspace-keyed shape and never sees it. Delete `<state>/scratch/*` by hand once.
 
