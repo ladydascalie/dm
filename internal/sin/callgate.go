@@ -10,8 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 // gateRefusal is the error the model reads when the operator did not allow the
@@ -332,21 +336,29 @@ type gateNotice struct {
 func (n gateNotice) any() bool { return n.store || n.repo }
 
 // gateQuestion is the one question the gate puts. It shows the tool name and
-// the exact call text and nothing else, so the operator sees the bytes they are
-// consenting to. A store that changed on disk, or an identity that moved under
-// the session, adds one line each.
+// then the call as a human reads it, one labelled line per argument, so the
+// operator sees what they are consenting to. A store that changed on disk, or
+// an identity that moved under the session, adds one line each.
+//
+// The display is only a display. Nothing here is parsed back: the match compares
+// the tool name and CanonicalArgs.
 func gateQuestion(tool string, args json.RawMessage, notice gateNotice) Question {
-	call := string(args)
-	if canon, err := CanonicalArgs(args); err == nil {
-		call = canon
+	notices := gateNoticeLines(notice)
+	head := "Allow " + gateOneLine(tool) + "?"
+	// The argument block gets what is left of the question cap after the Allow
+	// line and the notices, and no more than gateCallBudget. A tool name long
+	// enough to eat that block is cut the way a value is, with a marker naming
+	// its real length, so the question still opens and the operator still reads
+	// the call.
+	if gateQuestionCap-len(head)-len(notices)-1 < gateMinCallBlock {
+		head = "Allow " + gateClip(gateOneLine(tool), gateToolWidth) + "?"
 	}
-	text := "Allow " + tool + "? " + call
-	if notice.store {
-		text += "\nThe allowlist changed on disk since this session read it, so no stored entry is trusted."
+	budget := min(gateCallBudget, gateQuestionCap-len(head)-len(notices)-1)
+	text := head
+	if call := gateCallText(args, budget); call != "" {
+		text += "\n" + call
 	}
-	if notice.repo {
-		text += "\nThe repository identity changed under this session, so no stored entry is trusted."
-	}
+	text += notices
 	return Question{
 		Header:   "Gate",
 		Question: text,
@@ -355,6 +367,208 @@ func gateQuestion(tool string, args json.RawMessage, notice gateNotice) Question
 			{Label: gatePickForever, Description: "Run it and add it to this repository's allowlist."},
 		},
 	}
+}
+
+// The question's size limits, in bytes unless a comment says characters.
+//
+// gateQuestionCap is the most the whole question prints. The ask store refuses a
+// question over 8000 bytes (ask.MaxQuestion, internal/ask/ask.go), so this leaves
+// headroom, and the argument budget is computed from it at every question.
+// gateCallBudget is the most the argument block prints on its own, so an ordinary
+// call stays short even when the cap would allow more. gateMinCallBlock is the
+// least the argument block is worth drawing: a tool name that would leave less
+// than this is clipped. gateArgWidth and gateToolWidth are characters, the most
+// one value and one tool name print when they have to be cut.
+const (
+	gateQuestionCap  = 7800
+	gateCallBudget   = 6000
+	gateMinCallBlock = 2000
+	gateArgWidth     = 200
+	gateToolWidth    = 200
+)
+
+// The two notice lines, verbatim. They are constants because the question's
+// budget is measured against them.
+const (
+	gateStoreNotice = "The allowlist changed on disk since this session read it, so no stored entry is trusted."
+	gateRepoNotice  = "The repository identity changed under this session, so no stored entry is trusted."
+)
+
+// gateNoticeLines is the notice lines for one ask, each with its leading
+// newline, so the caller can measure them as part of the question.
+func gateNoticeLines(n gateNotice) string {
+	out := ""
+	if n.store {
+		out += "\n" + gateStoreNotice
+	}
+	if n.repo {
+		out += "\n" + gateRepoNotice
+	}
+	return out
+}
+
+// gateCallText is the argument object as the operator reads it:
+//
+//	command  uname -a && echo "---" && date
+//
+// One labelled line per argument, keys in the order the match sorts them. A
+// string value prints as written: only a line break folds, so no text the model
+// chose can split the question. Any other value prints its compact JSON. An
+// argument string that is not JSON, or is not an object, prints as it came: the
+// question must never fail to draw.
+//
+// The whole call prints whenever it fits under budget, because Allow this exact
+// call is a decision the operator has to read. Only a call too big for the ask
+// store is clipped, and then each cut names the size it really was.
+func gateCallText(args json.RawMessage, budget int) string {
+	v, err := decodeArgs(args)
+	if err != nil {
+		raw := gateDefang("  " + gateOneLine(string(args)))
+		return gateFit([]string{raw}, []string{gateClip(raw, gateArgWidth)}, len(args), budget)
+	}
+	obj, ok := v.(map[string]any)
+	if !ok {
+		s, encErr := encodeNoEscape(v)
+		if encErr != nil {
+			s = string(args)
+		}
+		line := gateDefang("  " + gateOneLine(s))
+		return gateFit([]string{line}, []string{gateClip(line, gateArgWidth)}, len(s), budget)
+	}
+	keys := make([]string, 0, len(obj))
+	width := 0
+	for k := range obj {
+		keys = append(keys, k)
+		width = max(width, utf8.RuneCountInString(gateOneLine(k)))
+	}
+	sort.Strings(keys)
+	full := make([]string, 0, len(keys))
+	clipped := make([]string, 0, len(keys))
+	clippedWidth := 0
+	for _, k := range keys {
+		clippedWidth = max(clippedWidth, utf8.RuneCountInString(gateClip(gateOneLine(k), gateArgWidth)))
+	}
+	for _, k := range keys {
+		head := "  " + gateOneLine(k)
+		pad := strings.Repeat(" ", width-utf8.RuneCountInString(gateOneLine(k))+2)
+		full = append(full, gateDefang(head+pad+gateValue(obj[k], 0)))
+		// The clipped set shortens both the label and the value, so the columns
+		// still line up after the cut.
+		label := gateClip(gateOneLine(k), gateArgWidth)
+		pad = strings.Repeat(" ", clippedWidth-utf8.RuneCountInString(label)+2)
+		clipped = append(clipped, gateDefang("  "+label+pad+gateValue(obj[k], gateArgWidth)))
+	}
+	canon, cerr := CanonicalArgs(args)
+	if cerr != nil {
+		canon = string(args)
+	}
+	return gateFit(full, clipped, len(canon), budget)
+}
+
+// gateValue is one argument's value as a display line: a string prints raw, and
+// anything else prints its compact JSON. Either way it is one line. A zero width
+// prints the whole value; a positive one clips it and names the size it was.
+func gateValue(v any, width int) string {
+	s, ok := v.(string)
+	if !ok {
+		encoded, err := encodeNoEscape(v)
+		if err != nil {
+			encoded = fmt.Sprint(v)
+		}
+		s = encoded
+	}
+	line := gateOneLine(s)
+	if width <= 0 {
+		return line
+	}
+	return gateClip(line, width)
+}
+
+// gateOneLine keeps a value, a key, a tool name or a raw argument on one line.
+//
+// Only a line break folds: a newline, a carriage return and a tab become one
+// space, and a run of them becomes one space. That is all the fold is for,
+// because a newline the model chose must not draw a second line of the question.
+//
+// Every other character is left exactly as written, a run of spaces and a
+// leading or trailing space included: the match compares the real bytes, so a
+// display that folded them would let the operator read one command and allow
+// another. A format or control character cannot be drawn, so it is replaced with
+// a middle dot, which is visible and one line.
+func gateOneLine(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	// pending is a fold waiting to be written: a run of line breaks draws one
+	// space wherever it sits, the ends of the string included, so the fold never
+	// silently drops a character the match compares.
+	pending := false
+	for _, r := range s {
+		switch r {
+		case '\n', '\r', '\t':
+			pending = true
+			continue
+		}
+		if pending {
+			b.WriteByte(' ')
+			pending = false
+		}
+		if unicode.IsControl(r) {
+			b.WriteString("·")
+			continue
+		}
+		b.WriteRune(r)
+	}
+	if pending {
+		b.WriteByte(' ')
+	}
+	return b.String()
+}
+
+// gateClip cuts s to at most n characters. A cut value ends with an ellipsis and
+// a marker naming the size it really was, so the operator reads how much of the
+// call they are not seeing. The whole call is on disk either way: Allow this
+// exact call stores the canonical bytes in the allowlist.
+func gateClip(s string, n int) string {
+	total := utf8.RuneCountInString(s)
+	if total <= n {
+		return s
+	}
+	marker := fmt.Sprintf("… (%d chars)", total)
+	keep := max(1, n-utf8.RuneCountInString(marker)-1)
+	return string([]rune(s)[:keep]) + " " + marker
+}
+
+// gateDefang keeps a display line from reading as a pick. The answer echoes the
+// question, and a pick is read only from a line that starts with the marker, so
+// an argument name the model chose must never become one. The rare line that
+// would is quoted, which no longer starts with the marker.
+func gateDefang(line string) string {
+	if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, pickedLine) {
+		return "  " + strconv.Quote(trimmed)
+	}
+	return line
+}
+
+// gateFit picks the display the question carries: the whole call when it fits
+// under budget, and the clipped set with a marker naming the size of the argument
+// string otherwise. The marker is the last line, so the operator reads a line
+// saying what they are not seeing.
+func gateFit(full, clipped []string, size, budget int) string {
+	if joined := strings.Join(full, "\n"); len(joined) <= budget {
+		return joined
+	}
+	marker := fmt.Sprintf("  … %d bytes of arguments, shown in part", size)
+	room := budget - len(marker) - 1
+	used := 0
+	kept := make([]string, 0, len(clipped))
+	for _, line := range clipped {
+		if used+len(line)+1 > room {
+			break
+		}
+		kept = append(kept, line)
+		used += len(line) + 1
+	}
+	return strings.Join(append(kept, marker), "\n")
 }
 
 // pickedLine is the marker the host writes before the labels the operator
