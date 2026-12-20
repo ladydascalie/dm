@@ -31,8 +31,8 @@ import (
 // alloc per frame, and passed again once the injection was removed.
 func TestOffPathAllocatesNothing(t *testing.T) {
 	srv, cli := net.Pipe()
-	defer srv.Close()
-	defer cli.Close()
+	t.Cleanup(func() { _ = srv.Close() })
+	t.Cleanup(func() { _ = cli.Close() })
 	cl := newClient(srv)
 	cl.closed = false
 	cl.cond = sync.NewCond(&cl.mu)
@@ -60,8 +60,8 @@ func TestOffPathAllocatesNothing(t *testing.T) {
 // allocate on the path it takes.
 func TestStampedStripAllocatesNothing(t *testing.T) {
 	srv, cli := net.Pipe()
-	defer srv.Close()
-	defer cli.Close()
+	t.Cleanup(func() { _ = srv.Close() })
+	t.Cleanup(func() { _ = cli.Close() })
 	cl := newClient(srv)
 	cl.closed = false
 	cl.cond = sync.NewCond(&cl.mu)
@@ -84,8 +84,8 @@ func TestStampedStripAllocatesNothing(t *testing.T) {
 // opted in pays: a nil check and the queue push it always did.
 func BenchmarkUnstampedEnqueue(b *testing.B) {
 	srv, cli := net.Pipe()
-	defer srv.Close()
-	defer cli.Close()
+	b.Cleanup(func() { _ = srv.Close() })
+	b.Cleanup(func() { _ = cli.Close() })
 	cl := newClient(srv)
 	cl.cond = sync.NewCond(&cl.mu)
 	m := wire.Msg{Type: "bytes", Target: "w1p1", Seq: 1, Data: []byte("a chunk of pane output")}
@@ -105,8 +105,8 @@ func BenchmarkUnstampedEnqueue(b *testing.B) {
 // the measurement itself adds is a number rather than a claim.
 func BenchmarkStampedEnqueue(b *testing.B) {
 	srv, cli := net.Pipe()
-	defer srv.Close()
-	defer cli.Close()
+	b.Cleanup(func() { _ = srv.Close() })
+	b.Cleanup(func() { _ = cli.Close() })
 	cl := newClient(srv)
 	cl.cond = sync.NewCond(&cl.mu)
 	cl.wantsStats = true

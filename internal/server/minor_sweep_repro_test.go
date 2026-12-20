@@ -219,14 +219,7 @@ func TestClosePaneRemovesPidFile(t *testing.T) {
 		t.Fatalf("closePane: %v", err)
 	}
 	s.paneExited(gone)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(sock + ".pid"); errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("pid file %s still exists after the close", sock+".pid")
+	waitPaneFilesGone(t, "the close", []string{sock + ".pid"})
 }
 
 // paneFileSet plants the three files a pane owns in the session dir and returns
