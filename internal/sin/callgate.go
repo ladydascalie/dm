@@ -33,10 +33,11 @@ const (
 // file, and Changed compares against it, so a session never accuses itself of
 // its own grant.
 //
-// Two locks, and the rule both obey: no lock is held while Status, Ask or a
-// hook runs. The painter takes stateMu through the header (GateOn, AllowCount,
-// GateRepo) while it holds its own frame mutex, and Status wants that same
-// frame mutex, so a gate that held stateMu across Status deadlocked the pane.
+// stateMu guards the store and the three flags, and it is the one the painter
+// takes through the header (GateOn, AllowCount, GateRepo): it is never held
+// across Status, Ask or a hook, which is what keeps a frame from waiting on a
+// question. askMu is a private question lock, held across the status calls and
+// the ask, and no accessor takes it.
 type callGate struct {
 	// stateMu guards the store and the three flags. It is held only for the
 	// short reads and writes: onLocked, count, repo, the Changed and
@@ -148,10 +149,9 @@ func (g *callGate) repo() string {
 // trusting, so the call asks and the question says why. Anything else asks, and
 // only the two picks allow the call.
 //
-// No lock is held while Status, Ask or a hook runs. stateMu is let go before the
-// question, and askMu covers only the question itself, so the frame that paints
-// the header never waits on a gate: not for a status write, not for a five
-// minute ask.
+// stateMu is let go before the question, so the frame that paints the header
+// never waits on a gate: not for a status write, not for a five minute ask.
+// askMu is held across the status calls and the ask, and no accessor takes it.
 func (g *callGate) check(ctx context.Context, tool string, args json.RawMessage) error {
 	if g == nil {
 		return nil
@@ -246,6 +246,11 @@ func (g *callGate) decide(tool string, args json.RawMessage) (on bool, notices g
 // repository whose identity moved, take no write: a line added to a file nobody
 // can trust would be a grant nothing reads, and a line added after the origin
 // moved would land in another repository's allowlist.
+//
+// An entry the store already holds is not written again. decide and append are
+// two steps, so a second door that asked the same call before the first entry
+// landed would add the same line twice. The duplicate is already a grant, so
+// the answer is no error.
 func (g *callGate) appendEntry(tool string, args json.RawMessage) error {
 	g.stateMu.Lock()
 	defer g.stateMu.Unlock()
@@ -260,6 +265,9 @@ func (g *callGate) appendEntry(tool string, args json.RawMessage) error {
 	}
 	if g.store == nil {
 		return errors.New("the gate has no allow store")
+	}
+	if g.store.Allows(tool, args) {
+		return nil
 	}
 	return g.store.Append(tool, args)
 }

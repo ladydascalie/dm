@@ -1094,3 +1094,48 @@ func TestGateSerializesTwoQuestionsUnderAsk(t *testing.T) {
 		}
 	}
 }
+
+// TestGateAppendEntryWritesNoDuplicate: decide and append are two steps, so a
+// second door can reach appendEntry before the first entry lands. The store is
+// asked whether it already holds the call, so the same grant twice writes one
+// line and reports no error.
+func TestGateAppendEntryWritesNoDuplicate(t *testing.T) {
+	ask := &stubAsker{}
+	f := newGateFixture(t, true, ask)
+
+	if err := f.g.appendEntry("read", readArgs); err != nil {
+		t.Fatalf("first appendEntry = %v", err)
+	}
+	if err := f.g.appendEntry("read", readArgs); err != nil {
+		t.Fatalf("second appendEntry = %v, want no error", err)
+	}
+	b, err := os.ReadFile(f.store.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("file has %d lines, want the toggle and one entry:\n%s", len(lines), b)
+	}
+	if !strings.Contains(lines[0], `"gate":"on"`) {
+		t.Fatalf("first line is not the toggle: %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `{"tool":"read","args":{"path":"a.txt"}}`) {
+		t.Fatalf("second line is not the entry: %s", lines[1])
+	}
+	if n := len(f.reloaded().Entries); n != 1 {
+		t.Fatalf("entries = %d, want 1", n)
+	}
+
+	// The same call with the keys in another order is the same entry, so it is
+	// not a second line either. A different call still is.
+	if err := f.g.appendEntry("read", json.RawMessage(`{ "path" : "a.txt" }`)); err != nil {
+		t.Fatalf("appendEntry on a reordered duplicate = %v", err)
+	}
+	if err := f.g.appendEntry("bash", json.RawMessage(`{"command":"ls"}`)); err != nil {
+		t.Fatalf("appendEntry on a new call = %v", err)
+	}
+	if n := len(f.reloaded().Entries); n != 2 {
+		t.Fatalf("entries = %d, want the two distinct calls", n)
+	}
+}
