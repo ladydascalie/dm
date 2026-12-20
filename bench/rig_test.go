@@ -22,6 +22,10 @@ import (
 func TestMain(m *testing.M) {
 	if ran, err := ProduceMain(os.Args[1:]); ran {
 		if err != nil {
+			// The display-write exception the golangci config documents for
+			// fmt.Fprint: the error says the screen did not take a line, never
+			// that a result is lost, so the operator cannot act on it. The exit
+			// code below still reports the failure.
 			_, _ = os.Stderr.WriteString(err.Error() + "\n")
 			os.Exit(1)
 		}

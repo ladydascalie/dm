@@ -188,7 +188,11 @@ func TestOpenForWiresTheReloader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = o.log.Close() })
+	t.Cleanup(func() {
+		if err := o.log.Close(); err != nil {
+			t.Errorf("close the log: %v", err)
+		}
+	})
 	if o.release != nil {
 		t.Cleanup(o.release)
 	}
@@ -246,7 +250,9 @@ esac
 		if err != nil {
 			t.Fatalf("open %s: %v", id, err)
 		}
-		_ = o.log.Close()
+		if err := o.log.Close(); err != nil {
+			t.Fatalf("close %s: %v", id, err)
+		}
 	}
 
 	b, err := os.ReadFile(filepath.Join(dir, "hits"))
