@@ -59,7 +59,7 @@ func NewClient(name, sock string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", sock, err)
 	}
-	c.SetDeadline(time.Time{})
+	_ = c.SetDeadline(time.Time{})
 	return &Client{
 		name:    name,
 		conn:    c,

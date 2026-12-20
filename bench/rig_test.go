@@ -22,7 +22,7 @@ import (
 func TestMain(m *testing.M) {
 	if ran, err := ProduceMain(os.Args[1:]); ran {
 		if err != nil {
-			os.Stderr.WriteString(err.Error() + "\n")
+			_, _ = os.Stderr.WriteString(err.Error() + "\n")
 			os.Exit(1)
 		}
 		os.Exit(0)

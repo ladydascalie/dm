@@ -760,7 +760,7 @@ func (r *Rig) writeLayout(cfg, work string) ([]string, error) {
 // it live rather than at the end.
 func (r *Rig) loop() ([]Sample, error) {
 	out := bufio.NewWriter(r.opts.out())
-	defer out.Flush()
+	defer func() { _ = out.Flush() }()
 	// The two baselines are taken BEFORE the ticker starts, not after. The
 	// producer baseline parses every status file, which costs hundreds of
 	// milliseconds on a grown file; a ticker started first would spend that
@@ -973,10 +973,10 @@ func (r *Rig) takeProcess(s *Sample) {
 	if !anyRSS {
 		s.PaneRSSMax = Unmeasured
 	}
-	switch {
-	case measured == asked:
+	switch measured {
+	case asked:
 		s.ProcSource = procSource
-	case measured == 0:
+	case 0:
 		s.ProcSource = procNone
 	default:
 		s.ProcSource = procPartial
@@ -1245,7 +1245,7 @@ func killPIDs(dir string) {
 			return nil
 		}
 		name := info.Name()
-		if name != "server.pid" && !(len(name) > 9 && name[len(name)-9:] == ".sock.pid") {
+		if name != "server.pid" && !strings.HasSuffix(name, ".sock.pid") {
 			return nil
 		}
 		if pid := readPID(p); pid > 0 {
