@@ -22,6 +22,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"dm/internal/cells"
 	"dm/internal/sin"
@@ -939,6 +940,37 @@ func askPayload(questions []sin.Question) ([]byte, error) {
 	return json.Marshal(map[string]any{"questions": out})
 }
 
+// oneLine folds a block of answer text onto one line. The answer is prose the
+// gate and the model both read, and a pick is one line: the gate reads a pick
+// from a line whose trimmed text is the marker and a label exactly. So a
+// newline inside any echoed field would draw a second answer line, and the
+// fields that reach here are not all the operator's: the question carries the
+// model's own argument JSON, and the model can post an answer itself through
+// `dm ask answer`, which the daemon accepts with a newline in the text or the
+// note. A line break or a tab becomes one space and every other control rune
+// goes, the way the client's own prompt paste folds a pasted block. Nothing a
+// reader needs is lost: the words stay, on one line.
+func oneLine(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	gap := false
+	for _, r := range s {
+		if r == '\n' || r == '\r' || r == '\t' {
+			gap = true
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		if gap && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		gap = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // formatAnswer renders the reply as prose the model can act on, naming the
 // label rather than the index the store carries.
 func formatAnswer(questions []sin.Question, reply dmAwaitReply) string {
@@ -955,7 +987,12 @@ func formatAnswer(questions []sin.Question, reply dmAwaitReply) string {
 		if item.QuestionIndex >= 0 && item.QuestionIndex < len(questions) {
 			q = questions[item.QuestionIndex].Question
 		}
-		fmt.Fprintf(&b, "Q: %s\n", q)
+		// The question is folded for the reason the free-text fields are: the
+		// gate's question carries the model's own argument JSON, and a line break
+		// in it would draw a second answer line. The canonical call text already
+		// escapes one, so this keeps the host's promise for every ask and not
+		// only a gated one.
+		fmt.Fprintf(&b, "Q: %s\n", oneLine(q))
 
 		var picked []string
 		for _, idx := range item.OptionIndexes {
@@ -972,14 +1009,14 @@ func formatAnswer(questions []sin.Question, reply dmAwaitReply) string {
 			fmt.Fprintf(&b, "  picked: %s\n", strings.Join(picked, ", "))
 		}
 		if item.Text != "" {
-			fmt.Fprintf(&b, "  text: %s\n", item.Text)
+			fmt.Fprintf(&b, "  text: %s\n", oneLine(item.Text))
 		}
 		if item.Notes != "" {
-			fmt.Fprintf(&b, "  note: %s\n", item.Notes)
+			fmt.Fprintf(&b, "  note: %s\n", oneLine(item.Notes))
 		}
 	}
 	if reply.Answer.Note != "" {
-		fmt.Fprintf(&b, "note: %s\n", reply.Answer.Note)
+		fmt.Fprintf(&b, "note: %s\n", oneLine(reply.Answer.Note))
 	}
 	if b.Len() == 0 {
 		return "answered: the operator replied with nothing."

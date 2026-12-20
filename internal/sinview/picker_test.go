@@ -479,7 +479,7 @@ func TestPickerRowsFitThePane(t *testing.T) {
 // the air.
 func TestPickerPaintUsesTheFocusGround(t *testing.T) {
 	log := fakeLog(t, "main", userRecord("draw the view"), assistantRecord("an answer"))
-	m := modelFor(t, log, 60, 20)
+	m := modelFor(t, log, 60, 22)
 	typeLine(m, "/")
 	l := m.layoutOf()
 	body := bodyLines(m)
@@ -524,7 +524,7 @@ func TestPickerPaintUsesTheFocusGround(t *testing.T) {
 // transcript's tail above the air and the rule below it.
 func TestPickerBlockHasAirAboveAndBelowTheList(t *testing.T) {
 	log := fakeLog(t, "main", userRecord("draw the view"), assistantRecord("an answer"))
-	m := modelFor(t, log, 60, 20)
+	m := modelFor(t, log, 60, 22)
 	typeLine(m, "/")
 	l := m.layoutOf()
 	body := bodyLines(m)
