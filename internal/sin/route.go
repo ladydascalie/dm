@@ -1,14 +1,5 @@
 package sin
 
-// The router reads one model's OpenRouter endpoint list, turns every endpoint
-// into a row, and ranks the rows the way the openrouter-discount-guard extension
-// does: context and uptime are hard floors, throughput relaxes in stages, and
-// the survivors compete on the blended cost this account pays.
-//
-// It is a port, so the constants and every comparison are the extension's. What
-// it does not carry is the extension's fail-open choice: a failed lookup is
-// returned to the caller, and the caller decides what that costs a turn.
-
 import (
 	"cmp"
 	"context"
@@ -88,9 +79,16 @@ type RouteHost struct {
 	Latency *float64 `json:"latency,omitempty"`
 }
 
-// Router ranks the hosts of one model. It caches one endpoint list per model,
-// 15 minutes after a success and 2 after a failure, and shares one in-flight
-// fetch between the callers that arrive while it runs.
+// Router ranks the hosts of one model the way the openrouter-discount-guard
+// extension does: context and uptime are hard floors, throughput relaxes in
+// stages, and the survivors compete on the blended cost this account pays. It
+// is a port, so the constants and every comparison are the extension's. What it
+// does not carry is the extension's fail-open choice: a failed lookup is
+// returned to the caller, and the caller decides what that costs a turn.
+//
+// It caches one endpoint list per model, 15 minutes after a success and 2 after
+// a failure, and shares one in-flight fetch between the callers that arrive
+// while it runs.
 type Router struct {
 	// Key is the provider key a lookup carries. A named key switch moves it
 	// while a turn runs, so it is read through keyValue and written through

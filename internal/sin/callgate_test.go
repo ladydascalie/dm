@@ -931,14 +931,13 @@ func newGatePaintProbe(g *callGate) *gatePaintProbe {
 	return &gatePaintProbe{gate: g, inStatus: make(chan struct{}, 1), releaseStatus: make(chan struct{})}
 }
 
-// Status is dmHooks.Status: it wants the frame mutex the painter holds.
+// Status is dmHooks.Status: it signals that the gate reached it, and holds the
+// blocked call until the test has read the gate through the frame mutex.
 func (p *gatePaintProbe) Status(state, msg string) {
 	select {
 	case p.inStatus <- struct{}{}:
 	default:
 	}
-	p.frame.Lock()
-	p.frame.Unlock()
 	// The first call waits for the painter's header read, which is the lock the
 	// old gate held across this call.
 	if state == StateBlocked {

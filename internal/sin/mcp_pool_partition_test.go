@@ -323,7 +323,10 @@ func TestMCPPartitionLiveChrome(t *testing.T) {
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-ran:
+		// The stop is what the deadline below proves; the pool's own return is
+		// not an assertion this live test makes, so it is discarded on purpose.
+		case err := <-ran:
+			_ = err
 		case <-time.After(30 * time.Second):
 			t.Error("the live pool did not stop")
 		}

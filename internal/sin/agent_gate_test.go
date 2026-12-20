@@ -4,6 +4,7 @@ package sin
 // store keyed by the repository's origin upstream.
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -155,8 +156,10 @@ func TestAgentGateIsOffByDefault(t *testing.T) {
 	if a.gate == nil {
 		t.Fatal("a prepared agent built no gate for its config dir")
 	}
-	// The gate is off, so a call the store does not hold runs with no ask.
-	if err := a.gate.check(nil, "bash", []byte(`{"command":"ls"}`)); err != nil {
+	// The gate is off, so a call the store does not hold runs with no ask. A
+	// real context, because the gate off returns on the state read alone: a
+	// nil one would prove nothing and hide a path that used it.
+	if err := a.gate.check(context.Background(), "bash", []byte(`{"command":"ls"}`)); err != nil {
 		t.Fatalf("a call ran through a gate that is off: %v", err)
 	}
 }
