@@ -371,27 +371,37 @@ func (s *AllowStore) Append(tool string, args json.RawMessage) error {
 	}
 	info, err := f.Stat()
 	if err != nil {
-		_ = f.Close()
+		if cerr := f.Close(); cerr != nil {
+			fmt.Fprintf(os.Stderr, "sin: allow: close after stat: %v\n", cerr)
+		}
 		return err
 	}
 	if info.Size() == 0 {
 		toggle, err := recordLine(allowEntryLine{Repo: s.Repo, Gate: gateWord(s.Gate)})
 		if err != nil {
-			_ = f.Close()
+			if cerr := f.Close(); cerr != nil {
+				fmt.Fprintf(os.Stderr, "sin: allow: close after toggle record: %v\n", cerr)
+			}
 			return err
 		}
 		if _, err := f.WriteString(toggle); err != nil {
-			_ = f.Close()
+			if cerr := f.Close(); cerr != nil {
+				fmt.Fprintf(os.Stderr, "sin: allow: close after toggle write: %v\n", cerr)
+			}
 			return err
 		}
 	}
 	entry, err := recordLine(allowEntryLine{Tool: tool, Args: json.RawMessage(canon)})
 	if err != nil {
-		_ = f.Close()
+		if cerr := f.Close(); cerr != nil {
+			fmt.Fprintf(os.Stderr, "sin: allow: close after entry record: %v\n", cerr)
+		}
 		return err
 	}
 	if _, err := f.WriteString(lead + entry); err != nil {
-		_ = f.Close()
+		if cerr := f.Close(); cerr != nil {
+			fmt.Fprintf(os.Stderr, "sin: allow: close after entry write: %v\n", cerr)
+		}
 		return err
 	}
 	if err := f.Close(); err != nil {
@@ -439,16 +449,24 @@ func (s *AllowStore) SetGate(on bool) error {
 	// CreateTemp already makes the file 0600, and a failure leaves no temp
 	// behind for the next load to read.
 	if _, err := tmp.Write(next); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(name)
+		if cerr := tmp.Close(); cerr != nil {
+			fmt.Fprintf(os.Stderr, "sin: allow: close temp after write: %v\n", cerr)
+		}
+		if rerr := os.Remove(name); rerr != nil {
+			fmt.Fprintf(os.Stderr, "sin: allow: remove temp after write: %v\n", rerr)
+		}
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
+		if rerr := os.Remove(name); rerr != nil {
+			fmt.Fprintf(os.Stderr, "sin: allow: remove temp after close: %v\n", rerr)
+		}
 		return err
 	}
 	if err := os.Rename(name, s.Path); err != nil {
-		_ = os.Remove(name)
+		if rerr := os.Remove(name); rerr != nil {
+			fmt.Fprintf(os.Stderr, "sin: allow: remove temp after rename: %v\n", rerr)
+		}
 		return err
 	}
 	s.Gate = on
