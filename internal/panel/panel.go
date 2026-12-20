@@ -264,9 +264,10 @@ func panelNumber(p []byte) int {
 	return n
 }
 
-// DrawPaneBox draws the border of one pane. The active pane is bright cyan; a
-// pane that reported a kind on OSC 7501 is amber; the rest are dim, so the
-// active one reads at a glance. kind is the pane's kind word, empty for none.
+// DrawPaneBox draws the border of one pane. A pane that reported a kind on
+// OSC 7501 is amber, focused or not; the active pane with no kind is bright
+// cyan; the rest are dim, so the active one reads at a glance. kind is the
+// pane's kind word, empty for none.
 func DrawPaneBox(buf *bytes.Buffer, th theme.Theme, content layout.Rect, active bool, kind string) {
 	DrawPaneBoxRows(buf, th, content, active, kind, false)
 }
@@ -322,13 +323,15 @@ func DrawPaneBoxRows(buf *bytes.Buffer, th theme.Theme, content layout.Rect, act
 
 // drawPaneBoxRows writes the border through put. See DrawPaneBoxRows.
 //
-// The border's colour is the pane's state at a glance: the focused pane wins
-// bright cyan, a pane that reported a kind on OSC 7501 takes the theme's warning
-// amber, and every other pane is dim grey. The amber is th.Palette.RailWorking,
-// the theme's own amber (10.87:1 against RailBG), not the blocked red: a gated
-// pane is a warning, not a failure, and the amber is the colour the theme
-// already uses for a pane that will ask. It moves with the theme where a
-// hard-coded SGR would not.
+// The border's colour is the pane's state at a glance: a pane that reported a
+// kind on OSC 7501 takes the theme's warning amber, focused or not; the focused
+// pane with no kind is bright cyan; and every other pane is dim grey. A kind
+// wins over focus because the gate colour is the fact the operator needs first,
+// and focus still reads in the bar's focus chip and the rail row's own ground.
+// The amber is th.Palette.RailWorking, the theme's own amber (10.87:1 against
+// RailBG), not the blocked red: a gated pane is a warning, not a failure, and
+// the amber is the colour the theme already uses for a pane that will ask. It
+// moves with the theme where a hard-coded SGR would not.
 func drawPaneBoxRows(buf *bytes.Buffer, th theme.Theme, content layout.Rect, active bool, kind string, skipTop bool, put func(x, y int, s string)) {
 	g := th.Glyphs
 	x0, y0 := content.X-1, content.Y-1
@@ -337,10 +340,16 @@ func drawPaneBoxRows(buf *bytes.Buffer, th theme.Theme, content layout.Rect, act
 		return
 	}
 	switch {
+	case kind != "" && active:
+		// A gated pane keeps the warning amber whether or not it is focused:
+		// the gate colour is the fact the operator needs first. Bold is the
+		// focus cue here, beside the bar's focus chip and the rail row's own
+		// focus ground.
+		buf.WriteString("\x1b[0m\x1b[1m" + th.Palette.RailWorking.FG())
+	case kind != "":
+		buf.WriteString("\x1b[0m" + th.Palette.RailWorking.FG())
 	case active:
 		buf.WriteString("\x1b[0m\x1b[1;96m")
-	case kind != "":
-		buf.WriteString("\x1b[0m" + th.Palette.RailWorking.FG() + "\x1b[1m")
 	default:
 		buf.WriteString("\x1b[0m\x1b[90m")
 	}

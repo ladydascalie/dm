@@ -145,8 +145,11 @@ its sidebar row. The other read surfaces keep their own shape: `dm status`
 prints the state and the message, the `dm list` table prints the state and no
 message, and `dm list --json` prints the snapshot verbatim with the kind in it.
 The web dashboard carries no kind, so the mark is the terminal's. The border
-is amber, `#f5be50` from the theme's `RailWorking`, unless the pane is the focus:
-the focus keeps its bright cyan. The sidebar pane row carries a one-cell badge
+is amber, `#f5be50` from the theme's `RailWorking`, focused or not: the gate
+colour is the fact the operator needs first, and a focused kind-bearing pane
+keeps its amber in bold. The focus still reads elsewhere too, in the status
+bar's focus chip and in the sidebar row's own focus ground. A focused pane with
+no kind keeps its bright cyan. The sidebar pane row carries a one-cell badge
 beside its state mark, the flag `⚑`, or `G` on an ASCII terminal, in the same
 amber. A pane that both lists a question and carries a kind paints both badges,
 the question mark first and the flag after it. On the thin rail the one badge

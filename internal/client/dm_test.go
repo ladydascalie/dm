@@ -3676,6 +3676,19 @@ func TestFramePaintsAKindPaneBorder(t *testing.T) {
 		t.Fatalf("a kind-bearing pane painted no amber border: %q", f.box.String())
 	}
 
+	// Focused and gated: the amber stays. The operator hit this: with the gated
+	// pane focused the border went back to the focus cyan, so the gate colour
+	// vanished exactly when the pane was in use.
+	focused := *snap
+	focused.Focus = "a"
+	f = tui.renderFrame(&focused, th, marked)
+	if !strings.Contains(f.box.String(), amber) {
+		t.Fatalf("a focused kind-bearing pane lost its amber border: %q", f.box.String())
+	}
+	if strings.Contains(f.box.String(), "\x1b[1;96m") {
+		t.Fatalf("a focused kind-bearing pane painted the focus cyan: %q", f.box.String())
+	}
+
 	plain := snap.Panes
 	plain[0].Kind = ""
 	f = tui.renderFrame(snap, th, plain)

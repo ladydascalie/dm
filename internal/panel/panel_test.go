@@ -366,9 +366,10 @@ func TestDrawPanePaddingOnGridClips(t *testing.T) {
 	}
 }
 
-// TestDrawPaneBoxKindColours proves the border's three colours: the focused
-// pane is bright cyan whatever its kind, a kind-bearing pane that is not focused
-// takes the theme's amber (th.Palette.RailWorking, not a hard-coded SGR), and a
+// TestDrawPaneBoxKindColours proves the border's precedence: a kind-bearing
+// pane keeps the theme's amber (th.Palette.RailWorking, not a hard-coded SGR)
+// whether or not it is focused, because the gate colour is the fact the
+// operator needs first; the focused pane with no kind is bright cyan; and a
 // pane with no kind and no focus keeps the dim grey. The amber is compared
 // against the theme's own FG escape, so the test holds at any colour depth.
 func TestDrawPaneBoxKindColours(t *testing.T) {
@@ -378,8 +379,16 @@ func TestDrawPaneBoxKindColours(t *testing.T) {
 
 	var focused bytes.Buffer
 	DrawPaneBox(&focused, th, rect, true, "gate")
-	if !strings.Contains(focused.String(), "\x1b[1;96m") || strings.Contains(focused.String(), amber) {
-		t.Fatalf("focused kind-bearing box is not bright cyan: %q", focused.String())
+	if !strings.Contains(focused.String(), amber) {
+		t.Fatalf("focused kind-bearing box is not amber %q: %q", amber, focused.String())
+	}
+	if strings.Contains(focused.String(), "\x1b[1;96m") || strings.Contains(focused.String(), "\x1b[90m") {
+		t.Fatalf("focused kind-bearing box kept another colour: %q", focused.String())
+	}
+	// Focus on a kind-bearing pane is the bold weight: the amber alone cannot
+	// say which of two gated panes is focused.
+	if !strings.Contains(focused.String(), "\x1b[0m\x1b[1m"+amber) {
+		t.Fatalf("focused kind-bearing box is not the bold amber: %q", focused.String())
 	}
 
 	var marked bytes.Buffer
@@ -389,6 +398,15 @@ func TestDrawPaneBoxKindColours(t *testing.T) {
 	}
 	if strings.Contains(marked.String(), "\x1b[1;96m") || strings.Contains(marked.String(), "\x1b[90m") {
 		t.Fatalf("kind-bearing box kept another colour: %q", marked.String())
+	}
+	if strings.Contains(marked.String(), "\x1b[0m\x1b[1m") {
+		t.Fatalf("an unfocused kind-bearing box is bold: %q", marked.String())
+	}
+
+	var focusedPlain bytes.Buffer
+	DrawPaneBox(&focusedPlain, th, rect, true, "")
+	if !strings.Contains(focusedPlain.String(), "\x1b[1;96m") {
+		t.Fatalf("focused box with no kind is not bright cyan: %q", focusedPlain.String())
 	}
 
 	var plain bytes.Buffer
