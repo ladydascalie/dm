@@ -83,6 +83,10 @@ type RailItem struct {
 	// paints the badge, so a question in a window the reader is not looking at
 	// still says so without stealing the desk.
 	Ask bool
+	// Gate is true when the pane reported a kind on OSC 7501: the pane is
+	// more than a shell or an agent, and one that gates every tool call says
+	// so here. The rail paints a badge beside the ask badge.
+	Gate bool
 	// PaneMark is true when a pane row carries a git mark of its own: the pane
 	// sits in a repository the window row does not speak for, so the row says
 	// which repo it is in. The thin rail has no window row to hoist the facts
@@ -570,6 +574,7 @@ func ShelfRow(p wire.PaneInfo) RailItem {
 		Kind: Shelf, Text: label, Pane: p.ID, PaneName: p.Name,
 		Status: p.Status,
 		Agent:  p.Status != "" && p.Status != "unknown",
+		Gate:   p.Kind != "",
 	}
 }
 
@@ -590,6 +595,7 @@ func RailPaneRow(p wire.AllPane) RailItem {
 		Kind: Pane, Text: label, Pane: p.ID, PaneName: p.Name,
 		Window: p.Window, WindowName: p.WindowName, Workspace: p.Workspace,
 		Status: p.Status, Agent: p.Agent, Focus: p.Focus, App: p.App,
+		Gate:   p.Kind != "",
 		Folder: RailFolder(p.Cwd, p.Root), Cwd: p.Cwd,
 		Branch: p.Branch, Worktree: p.Worktree, InRepo: p.InRepo,
 		Dirty: p.Dirty, Added: p.Added, Deleted: p.Deleted,

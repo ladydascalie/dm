@@ -75,9 +75,9 @@ func PaintPanel(buf *bytes.Buffer, b Box, paint func(*bytes.Buffer, layout.Rect)
 		panelClip(buf, rect, inside.Bytes())
 	}
 	if titled {
-		DrawPaneBoxRows(buf, th, rect, b.Active, true)
+		DrawPaneBoxRows(buf, th, rect, b.Active, "", true)
 	} else {
-		DrawPaneBox(buf, th, rect, b.Active)
+		DrawPaneBox(buf, th, rect, b.Active, "")
 		paintBorderText(buf, rect, rect.Y-1, b.Title.Text, b.Title.Style)
 	}
 	paintBorderBar(buf, th, rect, rect.Y+rect.H, b.Hint)
@@ -264,17 +264,18 @@ func panelNumber(p []byte) int {
 	return n
 }
 
-// DrawPaneBox draws the border of one pane. The active pane is bright cyan;
-// the rest are dim, so the active one reads at a glance.
-func DrawPaneBox(buf *bytes.Buffer, th theme.Theme, content layout.Rect, active bool) {
-	DrawPaneBoxRows(buf, th, content, active, false)
+// DrawPaneBox draws the border of one pane. The active pane is bright cyan; a
+// pane that reported a kind on OSC 7501 is amber; the rest are dim, so the
+// active one reads at a glance. kind is the pane's kind word, empty for none.
+func DrawPaneBox(buf *bytes.Buffer, th theme.Theme, content layout.Rect, active bool, kind string) {
+	DrawPaneBoxRows(buf, th, content, active, kind, false)
 }
 
 // DrawPaneBoxOnGrid draws the border of one pane and keeps only the cells that
 // land inside a cols x rows grid. A pane that overlaps the grid paints its
 // on-screen border cells and nothing past the edge.
-func DrawPaneBoxOnGrid(buf *bytes.Buffer, th theme.Theme, content layout.Rect, active bool, cols, rows int) {
-	drawPaneBoxRows(buf, th, content, active, false, gridPut(buf, cols, rows))
+func DrawPaneBoxOnGrid(buf *bytes.Buffer, th theme.Theme, content layout.Rect, active bool, kind string, cols, rows int) {
+	drawPaneBoxRows(buf, th, content, active, kind, false, gridPut(buf, cols, rows))
 }
 
 // DrawPanePadding blanks the ring between a pane's border and its content. The
@@ -314,22 +315,33 @@ func drawPanePadding(buf *bytes.Buffer, box, content layout.Rect, put func(x, y 
 
 // DrawPaneBoxRows draws the border of one pane. skipTop leaves the top row
 // alone, for a caller that writes it itself as one row, so no cell of it lands
-// twice.
-func DrawPaneBoxRows(buf *bytes.Buffer, th theme.Theme, content layout.Rect, active bool, skipTop bool) {
-	drawPaneBoxRows(buf, th, content, active, skipTop, gridPut(buf, 0, 0))
+// twice. kind is the pane's kind word, empty for none.
+func DrawPaneBoxRows(buf *bytes.Buffer, th theme.Theme, content layout.Rect, active bool, kind string, skipTop bool) {
+	drawPaneBoxRows(buf, th, content, active, kind, skipTop, gridPut(buf, 0, 0))
 }
 
 // drawPaneBoxRows writes the border through put. See DrawPaneBoxRows.
-func drawPaneBoxRows(buf *bytes.Buffer, th theme.Theme, content layout.Rect, active bool, skipTop bool, put func(x, y int, s string)) {
+//
+// The border's colour is the pane's state at a glance: the focused pane wins
+// bright cyan, a pane that reported a kind on OSC 7501 takes the theme's warning
+// amber, and every other pane is dim grey. The amber is th.Palette.RailWorking,
+// the theme's own amber (10.87:1 against RailBG), not the blocked red: a gated
+// pane is a warning, not a failure, and the amber is the colour the theme
+// already uses for a pane that will ask. It moves with the theme where a
+// hard-coded SGR would not.
+func drawPaneBoxRows(buf *bytes.Buffer, th theme.Theme, content layout.Rect, active bool, kind string, skipTop bool, put func(x, y int, s string)) {
 	g := th.Glyphs
 	x0, y0 := content.X-1, content.Y-1
 	x1, y1 := content.X+content.W, content.Y+content.H
 	if content.W <= 0 || content.H <= 0 || x0 < 0 || y0 < 0 {
 		return
 	}
-	if active {
+	switch {
+	case active:
 		buf.WriteString("\x1b[0m\x1b[1;96m")
-	} else {
+	case kind != "":
+		buf.WriteString("\x1b[0m" + th.Palette.RailWorking.FG() + "\x1b[1m")
+	default:
 		buf.WriteString("\x1b[0m\x1b[90m")
 	}
 	if !skipTop {

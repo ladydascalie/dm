@@ -46,7 +46,7 @@ func (t *tui) renderFrame(win *wire.Snapshot, th theme.Theme, panes []wire.PaneI
 	f := &frame{}
 	for _, p := range panes {
 		boxRect := layout.BoxRect(p.Rect, t.pad())
-		panel.DrawPaneBoxOnGrid(&f.box, th, boxRect, p.ID == win.Focus, win.Cols, win.Rows)
+		panel.DrawPaneBoxOnGrid(&f.box, th, boxRect, p.ID == win.Focus, p.Kind, win.Cols, win.Rows)
 		panel.DrawPanePaddingOnGrid(&f.box, boxRect, p.Rect, win.Cols, win.Rows)
 	}
 	drawGrips(&f.grip, th, win)

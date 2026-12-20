@@ -116,11 +116,15 @@ func railWindowTail(th theme.Theme, it RailItem, w int, set theme.GlyphSet) ([]s
 }
 
 // railPaneMarkCells is the right run of a pane row beside its own mark: the
-// state at the margin, and the badge and the air after it when the pane has a
-// question on it. The mark stands in the cell before the state either way.
+// state at the margin, and each badge with the air after it: the ask badge when
+// the pane carries a question and the gate badge when it reported a kind. The
+// mark stands in the cell before the state either way.
 func railPaneMarkCells(it RailItem) int {
 	n := 1
 	if it.Ask {
+		n += 2
+	}
+	if it.Gate {
 		n += 2
 	}
 	return n
@@ -135,10 +139,10 @@ func railPaneMarkFits(it RailItem, w int) bool {
 }
 
 // railPaneTail composes the right run of a pane row: the ask badge when the
-// pane carries one, the pane's own git mark when the row sits in a repository
-// the window line does not speak for, and the state at the margin. It returns
-// the run and the index of the mark cell in it, -1 when the row carries none or
-// the ladder dropped it.
+// pane carries one, the gate badge when it reported a kind, the pane's own git
+// mark when the row sits in a repository the window line does not speak for,
+// and the state at the margin. It returns the run and the index of the mark
+// cell in it, -1 when the row carries none or the ladder dropped it.
 func railPaneTail(th theme.Theme, it RailItem, w int, set theme.GlyphSet) ([]segment.Seg, int) {
 	p := th.Palette
 	var right []segment.Seg
@@ -147,6 +151,15 @@ func railPaneTail(th theme.Theme, it RailItem, w int, set theme.GlyphSet) ([]seg
 		// and a question never pushes a pane's name out.
 		right = append(right,
 			segment.Seg{Text: "?", FG: p.BarAccent, Bold: true},
+			segment.Seg{Text: " ", FG: p.RailDim})
+	}
+	if it.Gate {
+		// The gate badge takes the ask badge's shape one cell further left, so
+		// a pane that both asks and gates paints both and the state still owns
+		// the margin. Its colour is the border's amber, so the row and the box
+		// agree.
+		right = append(right,
+			segment.Seg{Text: GateMark(set), FG: p.RailWorking, Bold: true},
 			segment.Seg{Text: " ", FG: p.RailDim})
 	}
 	markAt := -1
@@ -227,8 +240,11 @@ func thinRowSegs(th theme.Theme, it RailItem, set theme.GlyphSet, w int) []segme
 		git.Text = g.GitMark
 	}
 	badge := segment.Seg{Text: " ", FG: p.RailDim}
-	if it.Ask {
+	switch {
+	case it.Ask:
 		badge = segment.Seg{Text: "?", FG: p.BarAccent, Bold: true}
+	case it.Gate:
+		badge = segment.Seg{Text: GateMark(set), FG: p.RailWorking, Bold: true}
 	}
 	cells := thinCells(w)
 	out := make([]segment.Seg, 0, len(cells))
@@ -476,6 +492,12 @@ func railRowShelf(th theme.Theme, it RailItem, w int, compact bool, set theme.Gl
 		{Text: it.Text, FG: base},
 	}
 	right = []segment.Seg{railStateSeg(th, it.Status, set)}
+	if it.Gate {
+		right = append([]segment.Seg{
+			{Text: GateMark(set), FG: p.RailWorking, Bold: true},
+			{Text: " ", FG: p.RailDim},
+		}, right...)
+	}
 	if it.Ask {
 		right = append([]segment.Seg{
 			{Text: "?", FG: p.BarAccent, Bold: true},

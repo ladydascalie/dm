@@ -1519,7 +1519,7 @@ func TestRailDragUsesOffset(t *testing.T) {
 func TestDrawPaneBox(t *testing.T) {
 	t.Parallel()
 	var b bytes.Buffer
-	panel.DrawPaneBox(&b, theme.DefaultTheme(), layout.Rect{X: 10, Y: 5, W: 20, H: 8}, true)
+	panel.DrawPaneBox(&b, theme.DefaultTheme(), layout.Rect{X: 10, Y: 5, W: 20, H: 8}, true, "")
 	out := b.String()
 	for _, want := range []string{"╭", "╮", "╰", "╯", "│", "─", "\x1b[1;96m"} {
 		if !strings.Contains(out, want) {
@@ -1530,7 +1530,7 @@ func TestDrawPaneBox(t *testing.T) {
 		t.Fatalf("box corners are at the wrong cells: %q", out)
 	}
 	var dim bytes.Buffer
-	panel.DrawPaneBox(&dim, theme.DefaultTheme(), layout.Rect{X: 10, Y: 5, W: 20, H: 8}, false)
+	panel.DrawPaneBox(&dim, theme.DefaultTheme(), layout.Rect{X: 10, Y: 5, W: 20, H: 8}, false, "")
 	if strings.Contains(dim.String(), "\x1b[1;96m") || !strings.Contains(dim.String(), "\x1b[90m") {
 		t.Fatalf("inactive box is not dim: %q", dim.String())
 	}
@@ -3655,4 +3655,34 @@ func TestZoomExecReachesTheHandler(t *testing.T) {
 	}
 	// The server side of this action is TestZoomExecReachesTheServer in the
 	// blackbox package, which needs the built binary.
+}
+
+// TestFramePaintsAKindPaneBorder loops the frame's own path: a pane that
+// reported a kind on OSC 7501 has its border painted in the theme's amber, and
+// a pane with no kind keeps the dim grey. The kind arrives on PaneInfo, so the
+// test drives renderFrame rather than the panel call.
+func TestFramePaintsAKindPaneBorder(t *testing.T) {
+	t.Parallel()
+	row := &layout.Node{Pane: "a"}
+	snap := testutil.TestSnapshot(row, 100, 30, nil)
+	th := theme.DefaultTheme()
+	tui := &tui{snap: snap, vts: map[string]*vt.Term{}}
+
+	marked := snap.Panes
+	marked[0].Kind = "gate"
+	f := tui.renderFrame(snap, th, marked)
+	amber := th.Palette.RailWorking.FG()
+	if !strings.Contains(f.box.String(), amber) {
+		t.Fatalf("a kind-bearing pane painted no amber border: %q", f.box.String())
+	}
+
+	plain := snap.Panes
+	plain[0].Kind = ""
+	f = tui.renderFrame(snap, th, plain)
+	if strings.Contains(f.box.String(), amber) {
+		t.Fatalf("a pane with no kind painted an amber border: %q", f.box.String())
+	}
+	if !strings.Contains(f.box.String(), "\x1b[90m") {
+		t.Fatalf("a pane with no kind lost its dim border: %q", f.box.String())
+	}
 }

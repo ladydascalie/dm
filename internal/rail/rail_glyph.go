@@ -147,6 +147,20 @@ func RailMark(agent bool, app string, set theme.GlyphSet) string {
 	}
 }
 
+// GateMark is the badge glyph for a kind-bearing pane: one cell, so the row
+// keeps its width. It is a flag, which no other rail glyph is: the ask badge is
+// a question mark, the state marks are circles, a triangle, a tick and a cross,
+// the git mark is a branch, the sync mark two squares and the web mark a dot. So
+// a gate badge never reads as a question, and a pane can carry both. The ASCII
+// set substitutes G, the way ShelfMark substitutes #.
+func GateMark(set theme.GlyphSet) string {
+	switch set {
+	case theme.GlyphASCII:
+		return "G"
+	}
+	return "\u2691"
+}
+
 // railStateSeg is the one state cell of a row: the theme's mark for the state
 // word and its colour, or one blank cell when the row has nothing to say. An
 // unknown state and a shell that never reported both paint the blank, so no
