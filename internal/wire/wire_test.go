@@ -777,3 +777,55 @@ func TestChunkStampTakesRefusesAZeroStage(t *testing.T) {
 		}
 	}
 }
+
+// TestKindRoundTrip proves the optional kind a pane reports on OSC 7501 rides
+// the wire on all three shapes that carry it: the status, the pane info and the
+// all-pane row. An empty kind leaves the key out, so a pane that never reported
+// one sends the frame it always did.
+func TestKindRoundTrip(t *testing.T) {
+	b, err := json.Marshal(wire.Status{State: "working", Kind: "gate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(b, []byte(`"kind":"gate"`)) {
+		t.Fatalf("status %s carries no kind", b)
+	}
+	var st wire.Status
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.State != "working" || st.Kind != "gate" {
+		t.Fatalf("status read back as %+v", st)
+	}
+	for _, m := range []any{
+		wire.PaneInfo{ID: "w1p1", Kind: "gate"},
+		wire.AllPane{ID: "w1p1", Kind: "gate"},
+	} {
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Kind != "gate" {
+			t.Fatalf("%T round trip = %s", m, b)
+		}
+	}
+	for _, m := range []any{
+		wire.Status{State: "working"},
+		wire.PaneInfo{ID: "w1p1"},
+		wire.AllPane{ID: "w1p1"},
+	} {
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(b, []byte("kind")) {
+			t.Fatalf("%T grew a kind key: %s", m, b)
+		}
+	}
+}

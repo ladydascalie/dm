@@ -287,6 +287,34 @@ func normaliseState(s string) string {
 	return "unknown"
 }
 
+// knownKind reports whether s is a legal kind word: one lowercase letter
+// followed by up to 31 lowercase letters, digits or hyphens. A kind is a wire
+// token, not text: the CLI and the rail draw it, so a report may not put a
+// sentence there.
+func knownKind(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for i, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z':
+		case i > 0 && (c >= '0' && c <= '9' || c == '-'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// normaliseKind maps a reported kind to the wire word: a legal kind survives,
+// anything else is dropped, so no report can invent a kind.
+func normaliseKind(s string) string {
+	if knownKind(s) {
+		return s
+	}
+	return ""
+}
+
 // Session is the decoded OSC 7502 frame: the file a pane's agent writes its
 // structured session to, and the id that session holds. The file is the path
 // itself, decoded, not the base64 the frame carries.
@@ -354,12 +382,15 @@ func ParseSession(s string) (Session, SessionOutcome) {
 // ParseStatus accepts the OSC 7501 wire format, `state=working:app=pi:msg=<b64>`,
 // plus the JSON and bare-state forms dm accepted before. The state is validated
 // against the protocol's set: every read verb prints it, and a state is never a
-// place for free text.
+// place for free text. The optional kind is validated to the wire shape
+// [a-z][a-z0-9-]{0,31} and dropped otherwise, so a report cannot put free text
+// where the CLI and the rail draw. The bare-state form carries no kind.
 func ParseStatus(s string) wire.Status {
 	s = strings.TrimSpace(s)
 	var st wire.Status
 	if strings.HasPrefix(s, "{") && json.Unmarshal([]byte(s), &st) == nil {
 		st.State = normaliseState(st.State)
+		st.Kind = normaliseKind(st.Kind)
 		return st
 	}
 	if strings.Contains(s, "=") {
@@ -373,12 +404,17 @@ func ParseStatus(s string) wire.Status {
 				st.State = v
 			case "app":
 				st.App = v
+			case "kind":
+				st.Kind = v
 			case "msg":
 				if b, err := base64.StdEncoding.DecodeString(v); err == nil {
 					st.Message = string(b)
 				}
 			}
 		}
+		// The kind is validated before the clear return: a clear keeps the
+		// keyed words the report carried, and none of them may be free text.
+		st.Kind = normaliseKind(st.Kind)
 		if st.State == "" || st.State == "clear" {
 			// clear is the protocol's removal: nothing is left of the
 			// report, the message included. An empty state is the same

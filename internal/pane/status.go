@@ -31,8 +31,9 @@ func formatStatusQuery(st wire.Status) string {
 }
 
 // formatStatus renders a status in the OSC 7501 wire format:
-// state=working:app=pi:msg=<b64>. A stateless status reports unknown, the
-// state a pane no program has named yet displays.
+// state=working:app=pi:kind=gate:msg=<b64>. A stateless status reports unknown,
+// the state a pane no program has named yet displays. kind= rides only when the
+// status carries one, so a pane with no kind answers the probe it always did.
 func formatStatus(st wire.Status) string {
 	state := st.State
 	if state == "" {
@@ -41,6 +42,9 @@ func formatStatus(st wire.Status) string {
 	s := "state=" + state
 	if st.App != "" {
 		s += ":app=" + st.App
+	}
+	if st.Kind != "" {
+		s += ":kind=" + st.Kind
 	}
 	if st.Message != "" {
 		s += ":msg=" + base64.StdEncoding.EncodeToString([]byte(st.Message))
