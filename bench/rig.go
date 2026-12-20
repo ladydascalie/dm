@@ -758,9 +758,17 @@ func (r *Rig) writeLayout(cfg, work string) ([]string, error) {
 // loop emits one sample per second until the scenario's duration is spent. Each
 // line is written and flushed as it is taken, so a reader watching the run sees
 // it live rather than at the end.
-func (r *Rig) loop() ([]Sample, error) {
+func (r *Rig) loop() (samples []Sample, err error) {
 	out := bufio.NewWriter(r.opts.out())
-	defer func() { _ = out.Flush() }()
+	// Every line is flushed as it is taken, so the buffer is empty at each
+	// return below unless a write landed unflushed. A deferred Flush cannot
+	// change the return value on its own, so it feeds the error back through
+	// the named result instead of dropping it.
+	defer func() {
+		if ferr := out.Flush(); ferr != nil && err == nil {
+			err = fmt.Errorf("bench: flush sample output: %w", ferr)
+		}
+	}()
 	// The two baselines are taken BEFORE the ticker starts, not after. The
 	// producer baseline parses every status file, which costs hundreds of
 	// milliseconds on a grown file; a ticker started first would spend that
@@ -779,7 +787,6 @@ func (r *Rig) loop() ([]Sample, error) {
 
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	var samples []Sample
 	var deliveredTotal int64
 	for i := 1; i <= r.sc.Seconds(); i++ {
 		<-tick.C
@@ -794,15 +801,15 @@ func (r *Rig) loop() ([]Sample, error) {
 		// the line before, so an early stall cannot hide in a later average.
 		s.DriftPct = pct(s.ProducedBytes-int64(r.sc.BytesPerSecond), int64(r.sc.BytesPerSecond))
 		samples = append(samples, s)
-		line, err := json.Marshal(s)
-		if err != nil {
-			return samples, err
+		line, merr := json.Marshal(s)
+		if merr != nil {
+			return samples, merr
 		}
-		if _, err := out.Write(append(line, '\n')); err != nil {
-			return samples, err
+		if _, werr := out.Write(append(line, '\n')); werr != nil {
+			return samples, werr
 		}
-		if err := out.Flush(); err != nil {
-			return samples, err
+		if ferr := out.Flush(); ferr != nil {
+			return samples, ferr
 		}
 	}
 	return samples, nil
