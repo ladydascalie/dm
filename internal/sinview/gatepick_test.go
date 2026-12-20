@@ -5,11 +5,14 @@ package sinview
 // nothing here reads a real allowlist and no test needs a repository.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 
 	"dm/internal/sin"
@@ -454,4 +457,169 @@ func quoteJSON(t *testing.T, s string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// TestGateToggleReportsTheKind pins the immediate report: /gate on sends the
+// pane status at once, carrying kind=gate, and /gate off sends it again with no
+// kind, so dm learns the mark the moment the toggle lands and not at the next
+// turn boundary. The frame goes through the view's own status channel, bound to
+// the same gate the toggle wrote.
+func TestGateToggleReportsTheKind(t *testing.T) {
+	t.Setenv("DM_SESSION", "s1")
+	m, stub := gatePicker(t)
+	var out bytes.Buffer
+	hooks := newHooks(&out, &sync.Mutex{})
+	hooks.watchGate(stub)
+	m.statusHooks = hooks
+
+	if cmds := m.command("/gate on"); len(cmds) != 0 {
+		t.Fatalf("/gate on asked for %d commands, want none", len(cmds))
+	}
+	on := out.String()
+	if !strings.Contains(on, "state=idle:app=sin:kind=gate") {
+		t.Fatalf("the toggle reported %q, want an idle frame carrying kind=gate", on)
+	}
+	if !strings.HasSuffix(on, ":kind=gate\x07") {
+		t.Fatalf("the frame does not end in the kind: %q", on)
+	}
+
+	out.Reset()
+	if cmds := m.command("/gate off"); len(cmds) != 0 {
+		t.Fatalf("/gate off asked for %d commands, want none", len(cmds))
+	}
+	off := out.String()
+	if !strings.Contains(off, "state=idle:app=sin") {
+		t.Fatalf("the off toggle reported nothing: %q", off)
+	}
+	if strings.Contains(off, "kind=") {
+		t.Fatalf("the off toggle still carries a kind: %q", off)
+	}
+	// The off frame is the frame it always was, byte for byte.
+	if off != "\x1b]7501;state=idle:app=sin\x07" {
+		t.Fatalf("the off frame is %q, want the unchanged idle frame", off)
+	}
+}
+
+// TestGateReportOnlyWritesNothing pins the read: a bare /gate sends no status,
+// because a report is not news and a frame per report would blink the mark. A
+// refused toggle sends none either.
+func TestGateReportOnlyWritesNothing(t *testing.T) {
+	t.Setenv("DM_SESSION", "s1")
+	m, stub := gatePicker(t)
+	var out bytes.Buffer
+	hooks := newHooks(&out, &sync.Mutex{})
+	hooks.watchGate(stub)
+	m.statusHooks = hooks
+
+	m.command("/gate")
+	if out.Len() != 0 {
+		t.Fatalf("a bare /gate reported %q, want nothing", out.String())
+	}
+	m.busy = true
+	m.command("/gate on")
+	if out.Len() != 0 {
+		t.Fatalf("a refused toggle reported %q, want nothing", out.String())
+	}
+}
+
+// TestGateKindOnATurnStatus pins the third door: a turn's own status report
+// carries the kind while the gate is on, so a later StateWorking, StateBlocked,
+// StateIdle, StateDone or StateError does not silently clear the border dm
+// painted. Every state is driven through the one hook value the loop writes to.
+func TestGateKindOnATurnStatus(t *testing.T) {
+	t.Setenv("DM_SESSION", "s1")
+	stub := &gateStub{on: true, count: 3, repo: "github.com/b/dm"}
+	var out bytes.Buffer
+	hooks := newHooks(&out, &sync.Mutex{})
+	hooks.watchGate(stub)
+	for _, state := range []string{
+		sin.StateWorking, sin.StateBlocked, sin.StateIdle, sin.StateDone, sin.StateError,
+	} {
+		out.Reset()
+		hooks.Status(state, "a message")
+		frame := out.String()
+		if !strings.Contains(frame, ":kind=gate") {
+			t.Fatalf("the %s report dropped the kind: %q", state, frame)
+		}
+		if !strings.HasPrefix(frame, "\x1b]7501;state="+state+":app=sin") {
+			t.Fatalf("the %s report is %q, want the wire format", state, frame)
+		}
+	}
+	// The kind is gone the moment the gate is off, with no second binding.
+	stub.on = false
+	out.Reset()
+	hooks.Status(sin.StateWorking, "a message")
+	if strings.Contains(out.String(), "kind=") {
+		t.Fatalf("the ungated report still carries a kind: %q", out.String())
+	}
+}
+
+// TestGateKindWithoutABinding pins the default: a hooks value with no gate
+// bound reports the frame it always reported, so a run with no gate, and every
+// test that builds hooks by hand, stays byte for byte unchanged.
+func TestGateKindWithoutABinding(t *testing.T) {
+	t.Setenv("DM_SESSION", "s1")
+	var out bytes.Buffer
+	newHooks(&out, &sync.Mutex{}).Status(sin.StateWorking, "")
+	if out.String() != "\x1b]7501;state=working:app=sin\x07" {
+		t.Fatalf("an unbound hook wrote %q, want the unchanged frame", out.String())
+	}
+}
+
+// TestGateToggleMarksTheRealLoop drives the whole seam with no stub: a real
+// repository with an origin, a real allow store, the loop openFor builds, and
+// the view's own /gate command. /gate on makes the very next status frame carry
+// kind=gate, and /gate off makes the next one carry none, so the mark follows
+// the store and not a stub's flag.
+func TestGateToggleMarksTheRealLoop(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	t.Setenv("DM_SESSION", "s1")
+	t.Setenv("DM_PANE", "w1p1")
+	t.Setenv("SIN_BOX", "0")
+
+	repo := t.TempDir()
+	gitAt(t, repo, "init", "-q", "-b", "main")
+	gitAt(t, repo, "config", "user.email", "test@example.com")
+	gitAt(t, repo, "config", "user.name", "test")
+	gitAt(t, repo, "commit", "-q", "--allow-empty", "-m", "one")
+	gitAt(t, repo, "remote", "add", "origin", "git@github.com:b/dm.git")
+
+	cfg := sin.Config{Workspace: repo, Dir: t.TempDir(), State: t.TempDir()}
+	sessions, err := sin.SessionRoot(cfg.State, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	w := agentWiring{buf: &streamBuffer{}, mu: &sync.Mutex{}}
+	o, err := openFor(cfg, sessions, Options{Out: &out}, "gate-mark-real", w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = o.log.Close() })
+
+	m := newModel("gate-mark-real")
+	m.cols, m.rows = 120, 24
+	m.sessionOpened(o)
+
+	out.Reset()
+	m.command("/gate on")
+	if !m.agent.(gater).GateOn() {
+		t.Fatalf("/gate on did not turn the gate on: %q", m.notice)
+	}
+	on := out.String()
+	if !strings.Contains(on, "state=idle:app=sin:kind=gate") {
+		t.Fatalf("/gate on reported %q, want an idle frame carrying kind=gate", on)
+	}
+
+	out.Reset()
+	m.command("/gate off")
+	off := out.String()
+	if strings.Contains(off, "kind=") {
+		t.Fatalf("/gate off still carries a kind: %q", off)
+	}
+	if off != "\x1b]7501;state=idle:app=sin\x07" {
+		t.Fatalf("/gate off reported %q, want the unchanged idle frame", off)
+	}
 }

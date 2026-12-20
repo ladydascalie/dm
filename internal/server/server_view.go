@@ -152,6 +152,7 @@ func (s *server) snapshotLocked() *wire.Snapshot {
 			st := pc.status()
 			info.Status = st.State
 			info.Message = st.Message
+			info.Kind = st.Kind
 			info.Alt = pc.alt
 			info.Mouse = pc.mouse
 			info.Paste = pc.paste
@@ -266,6 +267,7 @@ func (s *server) fillPaneFactsLocked(info *wire.AllPane) {
 		pst := pc.status()
 		info.Status = pst.State
 		info.Message = pst.Message
+		info.Kind = pst.Kind
 		info.Title = pc.title
 		info.SessionFile, info.SessionID = pc.session()
 		info.StatusChangedAt = s.statusChangedAt[info.ID]

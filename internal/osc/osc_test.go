@@ -187,6 +187,58 @@ func TestParseStatusUnknownStateKeepsTheMessage(t *testing.T) {
 	}
 }
 
+// TestParseStatusKindRead proves the optional kind= word reaches Status.Kind,
+// in the keyed and the JSON form, and that a bare state has no kind.
+func TestParseStatusKindRead(t *testing.T) {
+	st := ParseStatus("state=working:kind=gate")
+	if st.Kind != "gate" || st.State != "working" {
+		t.Fatalf("ParseStatus kind = %+v, want state working and kind gate", st)
+	}
+	msg := base64.StdEncoding.EncodeToString([]byte("held"))
+	st = ParseStatus("state=blocked:app=pi:kind=gate-2:msg=" + msg)
+	if st.Kind != "gate-2" || st.State != "blocked" || st.App != "pi" || st.Message != "held" {
+		t.Fatalf("ParseStatus = %+v, want every pair kept", st)
+	}
+	if st := ParseStatus(`{"state":"blocked","kind":"gate"}`); st.Kind != "gate" {
+		t.Fatalf("JSON kind = %+v, want gate", st)
+	}
+	if st := ParseStatus("gate"); st.Kind != "" {
+		t.Fatalf("bare state kept a kind: %+v", st)
+	}
+}
+
+// TestParseStatusDropsAnInvalidKind proves a kind is a wire token and not free
+// text. A character outside [a-z][a-z0-9-]{0,31}, an empty word and an
+// over-long word each drop the field, in the keyed and the JSON form.
+func TestParseStatusDropsAnInvalidKind(t *testing.T) {
+	for _, bad := range []string{
+		"Gate",                  // uppercase
+		"gate me",               // a space
+		"gate;rm -rf",           // a separator
+		"1gate",                 // a leading digit
+		"-gate",                 // a leading hyphen
+		"",                      // an empty value
+		strings.Repeat("a", 33), // one past the 32 byte cap
+	} {
+		for _, in := range []string{
+			"state=working:kind=" + bad,
+			`{"state":"working","kind":"` + bad + `"}`,
+		} {
+			st := ParseStatus(in)
+			if st.Kind != "" {
+				t.Fatalf("ParseStatus(%q).Kind = %q, want it dropped", in, st.Kind)
+			}
+			if st.State != "working" {
+				t.Fatalf("ParseStatus(%q).State = %q: the kind rule touched the state", in, st.State)
+			}
+		}
+	}
+	// The cap is the last legal length, so 32 bytes of shape survives.
+	if st := ParseStatus("state=working:kind=" + strings.Repeat("a", 32)); st.Kind != strings.Repeat("a", 32) {
+		t.Fatalf("a 32 byte kind was dropped: %+v", st)
+	}
+}
+
 func TestParseStatusClearNormalised(t *testing.T) {
 	// One state, one render: the bare form normalises like the keyed form.
 	for _, in := range []string{"clear", "state=clear"} {

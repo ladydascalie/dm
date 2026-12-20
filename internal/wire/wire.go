@@ -270,6 +270,10 @@ type Status struct {
 	// App is the reporting program from app= in the wire format. It is display
 	// only: the rail uses it as a label when the pane has no recorded name.
 	App string `json:"app,omitempty"`
+	// Kind is the optional kind= word from OSC 7501: a short wire token that
+	// names what sort of pane this is, such as gate. It is never free text;
+	// ParseStatus drops a value that is not one.
+	Kind string `json:"kind,omitempty"`
 }
 
 type PaneInfo struct {
@@ -308,6 +312,10 @@ type PaneInfo struct {
 	// Owner is inherited from the pane's state. The value is free-form and
 	// sin owns its vocabulary: dm carries it and knows nothing about it.
 	Owner string `json:"owner,omitempty"`
+	// Kind is the pane's optional kind= word from OSC 7501: a short wire token
+	// the server copies from the pane status, never free text. Empty means the
+	// pane reported none.
+	Kind string `json:"kind,omitempty"`
 }
 
 // CloseRestart is the Msg a close frame carries when the server is leaving on
@@ -449,6 +457,10 @@ type AllPane struct {
 	// Owner is inherited from the pane's state. The value is free-form and
 	// sin owns its vocabulary: dm carries it and knows nothing about it.
 	Owner string `json:"owner,omitempty"`
+	// Kind is the pane's optional kind= word from OSC 7501: a short wire token
+	// the server copies from the pane status, never free text. Empty means the
+	// pane reported none.
+	Kind string `json:"kind,omitempty"`
 }
 
 // WindowInfo is one window in the active workspace: its id, its name, whether

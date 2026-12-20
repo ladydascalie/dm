@@ -318,6 +318,26 @@ func TestReplyQueryAnswersTheProbe(t *testing.T) {
 	}
 }
 
+// TestReplyQueryAnswersWithKind proves the probe reply carries the pane's kind
+// the way it carries the app and the message: formatStatus emits kind= when the
+// status holds one, and formatStatusQuery inherits it. ParseStatus reads the
+// reply back, so a program that enables posting learns the kind too.
+func TestReplyQueryAnswersWithKind(t *testing.T) {
+	t.Parallel()
+	r, w := ptyPipe(t)
+	p := &paneProc{ptmx: testPty{w}, st: wire.Status{State: "working", App: "pi", Kind: "gate"}}
+	p.replyQuery()
+	want := "\x1b]7501;?state=working:app=pi:kind=gate\x1b\\"
+	got := readReply(t, r, len(want))
+	if string(got) != want {
+		t.Fatalf("pty received %q, want the status reply %q", got, want)
+	}
+	payload := strings.TrimSuffix(strings.TrimPrefix(string(got), "\x1b]7501;?"), "\x1b\\")
+	if st := osc.ParseStatus(payload); st.Kind != "gate" || st.State != "working" {
+		t.Fatalf("ParseStatus(%q) = %+v, want the kind back", payload, st)
+	}
+}
+
 // TestReplyQueryAnswersWithUnknown proves a pane no program has named yet
 // still answers the probe with a state, the one the rail displays, echoing
 // the probe's ? so status-aware programs enable posting.

@@ -21,7 +21,7 @@ Every dm process reaches another over a unix socket. Read this page to see what 
 | VT screen | a pane's emulated terminal: its visible text and its modes. |
 | snapshot | the session's layout and pane facts, plus the questions the store lists. |
 | tree | the layout tree of the active window. |
-| status | `{state, message, app}`, a status word, a note and the reporting program. |
+| status | `{state, message, app, kind}`, a status word, a note, the reporting program and an optional kind token. |
 
 The state directory is `$DM_STATE`, else `$XDG_STATE_HOME/dm`, else `~/.local/state/dm` (`internal/paths/paths.go#StateDir`). The pane id shape comes from `internal/session/state.go#State`.
 

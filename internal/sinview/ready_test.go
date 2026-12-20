@@ -216,3 +216,65 @@ func TestOpenForHandsTheViewItsHooks(t *testing.T) {
 		t.Fatal("the view claims it already reported before the first frame")
 	}
 }
+
+// TestReadyReportCarriesTheKind proves the startup report takes the kind the
+// same way a turn status does: a view whose hooks are bound to a gate that is on
+// reports idle with kind=gate, so the pane is marked from its first frame and
+// not only after the first turn.
+func TestReadyReportCarriesTheKind(t *testing.T) {
+	t.Setenv("DM_SESSION", "s1")
+	stub := &gateStub{on: true, count: 1, repo: "github.com/b/dm"}
+	var buf bytes.Buffer
+	dm := newHooks(&buf, &sync.Mutex{})
+	dm.watchGate(stub)
+	m := newModel("main")
+	m.cols, m.rows = 40, 12
+	m.statusHooks = dm
+
+	m.announceReady()
+
+	got := buf.String()
+	if !strings.HasPrefix(got, "\x1b]7501;") || !strings.Contains(got, "state=idle:app=sin:kind=gate") {
+		t.Fatalf("the ready report is %q, want an idle frame carrying kind=gate", got)
+	}
+	// The gate off leaves the ready report byte for byte what it was.
+	stub.on = false
+	buf.Reset()
+	m.ready = false
+	m.announceReady()
+	if got := buf.String(); got != "\x1b]7501;state=idle:app=sin\x07" {
+		t.Fatalf("the ungated ready report is %q, want the unchanged idle frame", got)
+	}
+}
+
+// TestOpenForBindsTheGateToTheHooks proves the wiring: openFor hands the view a
+// hooks value bound to the session's gate, so the frame a lane's pane reports
+// carries the kind read from the gate the /gate toggle writes. The gate is read
+// through the loop's own surface here, not a stub, so a binding that pointed at
+// a second value would report the wrong kind.
+func TestOpenForBindsTheGateToTheHooks(t *testing.T) {
+	cfg := sin.Config{Workspace: t.TempDir(), State: t.TempDir()}
+	sessions, err := sin.SessionRoot(cfg.State, cfg.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := agentWiring{buf: &streamBuffer{}, mu: &sync.Mutex{}}
+	o, err := openFor(cfg, sessions, Options{}, "gate-kind", w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = o.log.Close() })
+
+	dm, ok := o.hooks.(*dmHooks)
+	if !ok {
+		t.Fatalf("openFor returned hooks of type %T, want *dmHooks", o.hooks)
+	}
+	if dm.kind == nil {
+		t.Fatal("openFor left the hooks unbound, so no frame can carry a kind")
+	}
+	// A workspace with no git origin has no gate to turn on, so the bound kind
+	// is the empty word and the frame is the one it always was.
+	if got := dm.kindWord(); got != "" {
+		t.Fatalf("a session with no gate reported kind %q, want none", got)
+	}
+}

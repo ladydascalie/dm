@@ -338,7 +338,7 @@ func panelHas(moves [][2]int, row, col int) bool {
 func TestDrawPaneBoxOnGridClips(t *testing.T) {
 	content := layout.Rect{X: 2, Y: 15, W: 10, H: 10}
 	var b bytes.Buffer
-	DrawPaneBoxOnGrid(&b, theme.DefaultTheme(), content, false, 100, 20)
+	DrawPaneBoxOnGrid(&b, theme.DefaultTheme(), content, false, "", 100, 20)
 	if b.Len() == 0 {
 		t.Fatal("a partially visible box wrote nothing")
 	}
@@ -363,5 +363,37 @@ func TestDrawPanePaddingOnGridClips(t *testing.T) {
 	moves := panelMovesInGrid(t, b.Bytes(), 100, 20)
 	if !panelHas(moves, 20, 2) {
 		t.Fatalf("the on-screen ring cell at row 20, col 2 was dropped: %v", moves)
+	}
+}
+
+// TestDrawPaneBoxKindColours proves the border's three colours: the focused
+// pane is bright cyan whatever its kind, a kind-bearing pane that is not focused
+// takes the theme's amber (th.Palette.RailWorking, not a hard-coded SGR), and a
+// pane with no kind and no focus keeps the dim grey. The amber is compared
+// against the theme's own FG escape, so the test holds at any colour depth.
+func TestDrawPaneBoxKindColours(t *testing.T) {
+	th := theme.DefaultTheme()
+	amber := th.Palette.RailWorking.FG()
+	rect := layout.Rect{X: 10, Y: 5, W: 20, H: 8}
+
+	var focused bytes.Buffer
+	DrawPaneBox(&focused, th, rect, true, "gate")
+	if !strings.Contains(focused.String(), "\x1b[1;96m") || strings.Contains(focused.String(), amber) {
+		t.Fatalf("focused kind-bearing box is not bright cyan: %q", focused.String())
+	}
+
+	var marked bytes.Buffer
+	DrawPaneBox(&marked, th, rect, false, "gate")
+	if !strings.Contains(marked.String(), amber) {
+		t.Fatalf("kind-bearing box is not amber %q: %q", amber, marked.String())
+	}
+	if strings.Contains(marked.String(), "\x1b[1;96m") || strings.Contains(marked.String(), "\x1b[90m") {
+		t.Fatalf("kind-bearing box kept another colour: %q", marked.String())
+	}
+
+	var plain bytes.Buffer
+	DrawPaneBox(&plain, th, rect, false, "")
+	if !strings.Contains(plain.String(), "\x1b[90m") || strings.Contains(plain.String(), amber) {
+		t.Fatalf("a pane with no kind is not dim: %q", plain.String())
 	}
 }

@@ -592,14 +592,15 @@ func TestStatusAndPostAreInertWithoutAPane(t *testing.T) {
 }
 
 // TestStatusSequence pins the OSC 7501 frame: the state, the app, and a base64
-// message so free text cannot forge the frame.
+// message so free text cannot forge the frame. With no kind the frame is byte
+// for byte the frame it always was, so an ungated pane reports nothing new.
 func TestStatusSequence(t *testing.T) {
 	msg := base64.StdEncoding.EncodeToString([]byte("go test"))
 	want := "\x1b]7501;state=working:app=sin:msg=" + msg + "\x07"
-	if got := statusSequence("working", "go test"); got != want {
+	if got := statusSequence("working", "go test", ""); got != want {
 		t.Fatalf("status sequence is %q, want %q", got, want)
 	}
-	if got := statusSequence("idle", ""); got != "\x1b]7501;state=idle:app=sin\x07" {
+	if got := statusSequence("idle", "", ""); got != "\x1b]7501;state=idle:app=sin\x07" {
 		t.Fatalf("an empty message still carries msg: %q", got)
 	}
 
@@ -608,6 +609,25 @@ func TestStatusSequence(t *testing.T) {
 	newHooks(&buf, &sync.Mutex{}).Status("blocked", "which base?")
 	if !strings.Contains(buf.String(), "state=blocked:app=sin:msg=") {
 		t.Fatalf("the hook wrote %q", buf.String())
+	}
+}
+
+// TestStatusSequenceKind pins the kind: a gated pane's frame carries kind=gate
+// between app= and msg=, in the order dm's parser reads pairs, and the frame
+// still ends in the message when there is one.
+func TestStatusSequenceKind(t *testing.T) {
+	msg := base64.StdEncoding.EncodeToString([]byte("go test"))
+	want := "\x1b]7501;state=working:app=sin:kind=gate:msg=" + msg + "\x07"
+	if got := statusSequence("working", "go test", "gate"); got != want {
+		t.Fatalf("status sequence is %q, want %q", got, want)
+	}
+	// No message still carries the kind, and the frame ends where it did.
+	if got := statusSequence("idle", "", "gate"); got != "\x1b]7501;state=idle:app=sin:kind=gate\x07" {
+		t.Fatalf("an empty message dropped the kind: %q", got)
+	}
+	// The kind is the last field before the terminator when there is no msg.
+	if !strings.HasSuffix(statusSequence("working", "", "gate"), ":kind=gate\x07") {
+		t.Fatalf("the frame does not end in the kind: %q", statusSequence("working", "", "gate"))
 	}
 }
 

@@ -415,6 +415,11 @@ func openFor(cfg sin.Config, sessions string, o Options, id string, w agentWirin
 	// One value, one owner, two writers, and no second pair.
 	hooks := newHooks(o.Out, w.mu)
 	a := openAgent(cfg, log, o, w, runner, hooks)
+	// The pane's kind follows the tool gate: while the gate is on, every status
+	// frame this session writes carries kind=gate, so dm paints the border and
+	// the rail badge. The binding sits here, before the first frame and before
+	// any turn, because both the loop and the view write through this one value.
+	hooks.watchGate(a)
 	beginResume(o.ErrOut, a, cfg.Workspace)
 	// The loop the view drives re-reads the settings a turn reads before each
 	// turn, so a raised allowance reaches a running lane without a respawn.

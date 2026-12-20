@@ -116,6 +116,12 @@ The identity is the repository's git origin upstream: `remote.origin.url`, norma
 
 `/gate off` writes the toggle and keeps every entry, and a repository left off keeps its entries for the next time you turn it on. A store that did not load refuses the toggle, and so does an origin that moved: the toggle reads the file again and writes nothing rather than dropping the records it could not parse.
 
+### The mark in dm
+
+A gated pane is marked in dm, so you can see which pane will ask before it does. sin reports `kind=gate` on its OSC 7501 status frame while the gate is on, and dm paints that pane's border amber and gives its sidebar row a flag badge. `kind=` is absent while the gate is off, so an ungated pane looks as it always did. [Status](status.md) describes the field and the mark.
+
+The frame is re-sent when the gate changes and at start, so the mark follows `/gate on` and `/gate off` at once and not at the next turn boundary. A turn's own status frame carries the same kind, so a later `working`, `blocked`, `done` or `error` never clears the mark.
+
 ### The store
 
 One JSONL file per repository, beside `sin.kdl`: `<config>/sin-allow/<name>.jsonl`. The name is the first 16 hex characters of the sha256 of the normalized upstream. The first record is the toggle, and every other record is one allowed call:

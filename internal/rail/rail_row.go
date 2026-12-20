@@ -116,11 +116,15 @@ func railWindowTail(th theme.Theme, it RailItem, w int, set theme.GlyphSet) ([]s
 }
 
 // railPaneMarkCells is the right run of a pane row beside its own mark: the
-// state at the margin, and the badge and the air after it when the pane has a
-// question on it. The mark stands in the cell before the state either way.
+// state at the margin, and each badge with the air after it: the ask badge when
+// the pane carries a question and the gate badge when it reported a kind. The
+// mark stands in the cell before the state either way.
 func railPaneMarkCells(it RailItem) int {
 	n := 1
 	if it.Ask {
+		n += 2
+	}
+	if it.Gate {
 		n += 2
 	}
 	return n
@@ -135,10 +139,10 @@ func railPaneMarkFits(it RailItem, w int) bool {
 }
 
 // railPaneTail composes the right run of a pane row: the ask badge when the
-// pane carries one, the pane's own git mark when the row sits in a repository
-// the window line does not speak for, and the state at the margin. It returns
-// the run and the index of the mark cell in it, -1 when the row carries none or
-// the ladder dropped it.
+// pane carries one, the gate badge when it reported a kind, the pane's own git
+// mark when the row sits in a repository the window line does not speak for,
+// and the state at the margin. It returns the run and the index of the mark
+// cell in it, -1 when the row carries none or the ladder dropped it.
 func railPaneTail(th theme.Theme, it RailItem, w int, set theme.GlyphSet) ([]segment.Seg, int) {
 	p := th.Palette
 	var right []segment.Seg
@@ -147,6 +151,15 @@ func railPaneTail(th theme.Theme, it RailItem, w int, set theme.GlyphSet) ([]seg
 		// and a question never pushes a pane's name out.
 		right = append(right,
 			segment.Seg{Text: "?", FG: p.BarAccent, Bold: true},
+			segment.Seg{Text: " ", FG: p.RailDim})
+	}
+	if it.Gate {
+		// The gate badge takes the ask badge's shape one cell further left, so
+		// a pane that both asks and gates paints both and the state still owns
+		// the margin. Its colour is the border's amber, so the row and the box
+		// agree.
+		right = append(right,
+			segment.Seg{Text: GateMark(set), FG: p.RailWorking, Bold: true},
 			segment.Seg{Text: " ", FG: p.RailDim})
 	}
 	markAt := -1
@@ -173,12 +186,14 @@ const (
 )
 
 // thinCells is the composition of a thin row that has w cells to paint, in paint
-// order: the project bar, the agent mark, the git cell, the state and the
-// question badge. The row gives up cells as the rail narrows, the badge first,
-// then the git cell, then the agent mark, and the bar after them: the state is
-// the one cell a row keeps while it has any, so a narrow rail still says how the
-// pane is doing. A rail of four cells paints the bar, the agent mark and the
-// state, five adds the git cell and six adds the badge.
+// order: the project bar, the agent mark, the git cell, the state and the badge
+// cell. The row gives up cells as the rail narrows, the badge first, then the
+// git cell, then the agent mark, and the bar after them: the state is the one
+// cell a row keeps while it has any, so a narrow rail still says how the pane is
+// doing. A rail of four cells paints the bar, the agent mark and the state, five
+// adds the git cell and six adds the badge. The badge cell shows the question
+// mark for a pane with an ask, and the gate flag for a kind-bearing pane that has
+// no ask.
 func thinCells(w int) []thinCell {
 	var out []thinCell
 	if w >= 2 {
@@ -212,10 +227,12 @@ func thinGitCol(w int) int {
 }
 
 // thinRowSegs composes a thin rail row of w content cells. The agent mark takes
-// the rail's dim tone, so the state is the one coloured cell that says how the
-// pane is doing. A pane that never reported and a shell leave the state cell
-// blank, the same silence the full rail keeps, and a shell keeps its terminal
-// mark: the mark says what runs in the pane, never how it is.
+// the rail's dim tone, so the state is the coloured cell that says how the pane
+// is doing. The badge cell is the other coloured cell: the question mark for a
+// pane with an ask, and the gate flag in amber for a kind-bearing pane that has
+// no ask. A pane that never reported and a shell leave the state cell blank, the
+// same silence the full rail keeps, and a shell keeps its terminal mark: the mark
+// says what runs in the pane, never how it is.
 func thinRowSegs(th theme.Theme, it RailItem, set theme.GlyphSet, w int) []segment.Seg {
 	p, g := th.Palette, th.Glyphs
 	// The mark takes its first cell: an agent's icon, or a shell's terminal,
@@ -227,8 +244,11 @@ func thinRowSegs(th theme.Theme, it RailItem, set theme.GlyphSet, w int) []segme
 		git.Text = g.GitMark
 	}
 	badge := segment.Seg{Text: " ", FG: p.RailDim}
-	if it.Ask {
+	switch {
+	case it.Ask:
 		badge = segment.Seg{Text: "?", FG: p.BarAccent, Bold: true}
+	case it.Gate:
+		badge = segment.Seg{Text: GateMark(set), FG: p.RailWorking, Bold: true}
 	}
 	cells := thinCells(w)
 	out := make([]segment.Seg, 0, len(cells))
@@ -476,6 +496,12 @@ func railRowShelf(th theme.Theme, it RailItem, w int, compact bool, set theme.Gl
 		{Text: it.Text, FG: base},
 	}
 	right = []segment.Seg{railStateSeg(th, it.Status, set)}
+	if it.Gate {
+		right = append([]segment.Seg{
+			{Text: GateMark(set), FG: p.RailWorking, Bold: true},
+			{Text: " ", FG: p.RailDim},
+		}, right...)
+	}
 	if it.Ask {
 		right = append([]segment.Seg{
 			{Text: "?", FG: p.BarAccent, Bold: true},

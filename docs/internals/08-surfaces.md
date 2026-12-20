@@ -210,7 +210,9 @@ conforming program then switches reporting on.
 report (`internal/osc/osc.go#knownState`). `normaliseState` maps `clear` and any
 unknown word to `unknown` (`internal/osc/osc.go#normaliseState`). A report can
 never put free text into a word the sidebar prints. `clear` is the protocol's
-removal word: nothing is left of the report, so the pane shows `unknown`.
+removal word: it drops the state and the message, and the app and the kind the
+report carried stay, so the pane shows `unknown`
+(`internal/osc/osc.go#ParseStatus`).
 
 Four sets sit close together and differ on purpose:
 
@@ -272,8 +274,10 @@ a pane with no agent. Every state has a Nerd Font form except
 
 The thin sidebar is six columns ([Layout](07-layout.md#the-sidebar-column)).
 Its five content cells are the project bar, the agent mark, the git cell, the
-state glyph and the question badge. The agent mark takes the dim tone, so the
-state glyph is the one coloured cell on the row. A
+state glyph and the badge cell. The agent mark takes the dim tone. The state
+glyph is the coloured cell that says how the pane is doing, and the badge cell
+is the other coloured cell: the question mark for a pane with an ask, and the
+gate flag in amber for a kind-bearing pane that has no ask. A
 sidebar the screen caps below the thin width gives up cells in one order. The
 badge goes first, then the git cell, then the agent mark and the bar. The state
 goes last. A sidebar of two cells still says how the pane is doing. A sidebar
