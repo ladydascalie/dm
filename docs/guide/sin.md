@@ -335,6 +335,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm` when `XDG_C
 | `<state>/tools` | the wrappers dm ships, written by a registry build |
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and the timeline page beside it |
 | `<state>/scratch/<workspace>/<session>/` | the probe files the tools write, keyed by workspace and then by session |
+| `<state>/mcp-auth.json` | the MCP OAuth credential and pending sign-ins, one entry per server, at mode 0600 |
 | `<cache>/sin/models.json` | the model catalog, which the model picker reads |
 
 A workspace directory under the sessions tree writes the workspace path with its separators as dashes. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`. A run that took its key from the `keys` block adds a `key from` row reading `<config>/sin.kdl (keys:work)`. That row already answered for `sin-key` and for pi's store, so no row changed; only this value can. The `gate` row names the tool gate: `gate off`, `gate on <repo>, <n> allowed`, or `gate refused: <why>`. It is not one of the six, because it reports a state and not whether a path exists.
@@ -352,6 +353,37 @@ A pane starts the host in the background through `dm mcp ensure`. A host that do
 `sin-mcp.json` takes the shape every MCP client uses, so a block pasted from a client's README works unchanged. sin adds four keys: `exposure`, `toolExposure`, `timeout` and `description`. A `command` selects stdio and a `url` selects streamable HTTP. A server that names both is refused.
 
 `dm sin --mcp` redacts an `env` or header value that starts with `!`, and prints any other value in clear. A literal secret in that file therefore reaches the report.
+
+A server that signs in with OAuth carries an `oauth` object. OAuth is HTTP only, so an `oauth` on a server with a `command` is refused. A server that sets both `oauth` and an `Authorization` header is refused as well: that is one credential from two sources, and the file keeps one.
+
+| key | value | what it means |
+| --- | --- | --- |
+| `clientId` | string | a pre-registered client id; absent means dynamic registration at login |
+| `clientSecret` | string, maybe `${VAR}` or `!command` | the pre-registered secret, resolved the way an `env` or header value is, and never printed |
+| `callbackPort` | integer 1 to 65535 | the loopback callback port |
+| `callbackUrl` | http URL on `localhost`, `127.0.0.1` or `[::1]`, no query and no fragment | the redirect URI registered for `clientId` |
+| `scope` | space separated string | what to ask for; the default is the scope the server advertises |
+| `clientName` | string | the `client_name` sent with a dynamic registration, default `sin` |
+| `clientRegistration` | `auto` or `dcr`, default `auto` | how sin identifies itself without a `clientId` |
+| `authServerMetadataUrl` | https URL, or http on loopback | the metadata document to read instead of discovering one through the server |
+
+`cimd` is refused: sin publishes no Client ID Metadata Document, and a document URL works as a plain `clientId`. A `callbackUrl` and a `callbackPort` that name different ports are refused. Any URL field must be https, except http on loopback, and a `callbackUrl` on another host is refused.
+
+`dm sin --mcp` prints the `oauth` block as sources, not values. The client reads `client dynamic` or `client <id>`, the callback reads the URL or the port it binds, and a `!command` secret prints as its redaction marker. Any other secret prints in clear, the same way a literal `env` or header value does: a literal secret in that file therefore reaches the report. The resolved secret never reaches the report.
+
+Two verbs sign a server in and out: `dm mcp login <server>` and `dm mcp logout <server>`. A login discovers the authorization server, registers sin as a client when the server allows it and the block names no `clientId`, prints the authorization URL, opens the browser unless `--no-browser` is given, and waits for the redirect on a loopback listener. The wait is bounded by `--timeout`, five minutes by default. A browser that cannot open is not an error: the printed URL is the fallback, and the flow keeps waiting. A registration is reused while its callback URI is the same, so a changed `callbackPort` registers again. A server with no `registration_endpoint` and no `clientId` is refused, and the refusal names the `clientId` key.
+
+The credential lives in `<state>/mcp-auth.json` at mode 0600, keyed by server name and URL, so two names for one URL sign in separately and one name for a changed URL starts clean. A store file that does not parse is an error naming the path and the remedy, never a silent reset: losing a refresh token with no message is worse than refusing. `dm mcp login <server>` is the way out: it moves the damaged file aside to `<state>/mcp-auth.json.corrupt-<UTC time>` rather than deleting it, then signs in and writes a fresh store. Every other door reports the error and leaves the file alone.
+
+`dm mcp logout <server>` removes one server's stored credential and says so. A server with no credential is a success with a message, because a logout has nothing to undo.
+
+A signed-in server sends `Authorization: Bearer <token>` on every request. The token is read from the store each time, so a login in another pane applies to the next call without restarting the pool host. A token within 60 seconds of its expiry is refreshed before the request, and a 401 from the server refreshes once and retries that request once. A second 401, or a refresh that cannot succeed, is the login prompt and nothing else: a server with no stored credential fails its dial with `mcp: server "<name>": needs sign-in: run dm mcp login <name>`. The pool host, `--mcp-call` and the tool registry all reach a server through this transport, so that one message covers them. It means the server refused the credential and needs a sign-in: run the command it names, and the next call uses the new credential with nothing restarted.
+
+A 403 whose `WWW-Authenticate` names a `scope` is a different thing: the token is good and too narrow, so sin names the scope and starts no second sign-in. A redirect on an MCP POST is refused rather than followed: a JSON-RPC POST has no redirect reply, and following one could carry the bearer to another host.
+
+`dm sin --mcp` adds an `auth` row for an `oauth` server, read from the store: `auth     signed in, expires in 2h`, `auth     expired: run dm mcp login <server>`, or `auth     signed out: run dm mcp login <server>`. The time is rounded to hours, minutes or seconds, so the row never prints an expiry timestamp. Never a token.
+
+The access token and the refresh token reach no report, no log line, no span attribute and no error string: an error names the server, the method and the status, and a scope refusal names the scope. A resolved `clientSecret` never reaches the report either. The source of a `clientSecret` follows the rule every other value in the file follows: a `!command` prints as its redaction marker, and any other value prints in clear, so write it as a `!command` or a `${VAR}` whose variable holds it.
 
 Each server's tools reach the model in one of four ways.
 
