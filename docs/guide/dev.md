@@ -395,6 +395,13 @@ how to wait. The wait is bounded at ten minutes, and a holder that dies has its
 lock dropped by the kernel, so a killed run cannot wedge the box. A script that
 runs the suite takes the same lock with `scripts/test-lock.sh <command>`.
 
+The wrapper runs your command as a child so its daemons do not inherit the
+lock. That means a `kill -9` on the wrapper's own pid frees the lock while the
+command keeps running, so the wrapper records the child's pid and start time in
+the holder line and the next run refuses, naming the orphan to kill, until it
+is gone. A `kill -TERM` or a Ctrl-C forwards to the command, so use that
+instead of `kill -9`.
+
 `make test` is also capped at `TEST_PARALLEL` (2 by default): `go test -p
 $(TEST_PARALLEL) -parallel $(TEST_PARALLEL)`, so a run leaves the machine
 usable instead of taking every core. Raise it when you want speed over comfort,
