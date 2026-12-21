@@ -321,6 +321,21 @@ A `command` selects stdio and a `url` selects streamable HTTP. A server that nam
 
 A server that names no exposure gives its tools `codemode`. `toolExposure` sets one tool name or a pattern, and an exact name beats every pattern.
 
+A server that signs in with OAuth carries an `oauth` object. OAuth is HTTP only, so `oauth` on a server with a `command` is refused. A server that sets both `oauth` and an `Authorization` header is refused too: one credential, two sources.
+
+| key | value | what it means |
+| --- | --- | --- |
+| `clientId` | string | a pre-registered client id; absent means dynamic registration at login |
+| `clientSecret` | string, maybe `${VAR}` or `!command` | resolved like an env value, and never printed |
+| `callbackPort` | an integer from 1 to 65535 | the loopback callback port |
+| `callbackUrl` | http on `localhost`, `127.0.0.1` or `[::1]`, no query and no fragment | the redirect URI registered for `clientId` |
+| `scope` | space separated string | the default is the scope the server advertises |
+| `clientName` | string | the `client_name` sent with a dynamic registration, default `sin` |
+| `clientRegistration` | `auto` or `dcr`, default `auto` | how sin identifies itself without a `clientId` |
+| `authServerMetadataUrl` | https, or http on loopback | the metadata document to read instead of discovery |
+
+Registering with a Client ID Metadata Document is refused: sin publishes none, and a document URL works as a plain `clientId`. A `callbackUrl` and a `callbackPort` that name different ports are refused, a URL field that is not https is refused except on loopback, and a `callbackUrl` on another host is refused. `dm sin --mcp` prints the block as sources: the client row reads `dynamic` or the client id, the callback row reads the URL or the port, and a `!command` secret prints as its redaction marker. The resolved secret never reaches the report.
+
 ## Where the code is
 
 | file | what lives there |

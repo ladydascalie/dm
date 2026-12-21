@@ -63,12 +63,39 @@ func writeMCPServer(w io.Writer, s MCPServer) {
 	for _, k := range sortedMCPKeys(s.Headers) {
 		fmt.Fprintf(w, "  %-8s %s: %s\n", "header", k, listedMCPValue(k, s.Headers[k]))
 	}
+	if s.OAuth != nil {
+		writeMCPOAuth(w, s.OAuth)
+	}
 	if s.Description != "" {
 		fmt.Fprintf(w, "  %-8s %s\n", "about", s.Description)
 	}
 	fmt.Fprintf(w, "  %-8s %s\n", "exposure", s.Exposure)
 	for _, e := range s.Overrides {
 		fmt.Fprintf(w, "  %-8s %s %s\n", "override", e.Pattern, e.Exposure)
+	}
+}
+
+// writeMCPOAuth prints an oauth block as sources, never as values. The client
+// is dynamic or a pre-registered id, the callback is the URL or the port it
+// binds, and the secret prints the way a !command env or header value does.
+func writeMCPOAuth(w io.Writer, o *MCPOAuth) {
+	client := "dynamic"
+	if o.ClientID != "" {
+		client = o.ClientID
+	}
+	fmt.Fprintf(w, "  %-8s %s\n", "oauth", "client "+client)
+	if o.ClientSecret != "" {
+		fmt.Fprintf(w, "  %-8s %s\n", "secret", listedMCPValue("clientSecret", o.ClientSecret))
+	}
+	if callback := o.oauthCallback(); callback != "" {
+		fmt.Fprintf(w, "  %-8s %s\n", "callback", callback)
+	}
+	if o.Scope != "" {
+		fmt.Fprintf(w, "  %-8s %s\n", "scope", o.Scope)
+	}
+	fmt.Fprintf(w, "  %-8s %s\n", "register", o.registrationMode())
+	if o.AuthServerMetadataURL != "" {
+		fmt.Fprintf(w, "  %-8s %s\n", "metadata", o.AuthServerMetadataURL)
 	}
 }
 

@@ -83,8 +83,8 @@ type mcpDoc struct {
 	dec *json.Decoder
 }
 
-// server reads one mcpServers entry. Every field is a key; args, env, headers
-// and toolExposure carry the collections.
+// server reads one mcpServers entry. Every field is a key; args, env, headers,
+// oauth and toolExposure carry the collections.
 func (d *mcpDoc) server(name string) (MCPServer, error) {
 	s := MCPServer{Name: name, Enabled: true, Timeout: defaultMCPTimeout, Exposure: defaultExposure}
 	var kind string
@@ -105,6 +105,8 @@ func (d *mcpDoc) server(name string) (MCPServer, error) {
 			s.URL, err = d.str("url")
 		case "headers":
 			s.Headers, err = d.pairs("header")
+		case "oauth":
+			s.OAuth, err = d.oauth()
 		case "description":
 			s.Description, err = d.str("description")
 		case "enabled":
@@ -147,6 +149,11 @@ func (d *mcpDoc) server(name string) (MCPServer, error) {
 		return MCPServer{}, d.refuse("server %q is sse, which sin does not speak: give a streamable http url", name)
 	default:
 		return MCPServer{}, d.refuse("server %q: type %q is not stdio or http", name, kind)
+	}
+	if s.OAuth != nil {
+		if err := inServer(name, d.checkServerOAuth(s)); err != nil {
+			return MCPServer{}, err
+		}
 	}
 	return s, nil
 }

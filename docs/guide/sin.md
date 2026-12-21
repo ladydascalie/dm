@@ -353,6 +353,23 @@ A pane starts the host in the background through `dm mcp ensure`. A host that do
 
 `dm sin --mcp` redacts an `env` or header value that starts with `!`, and prints any other value in clear. A literal secret in that file therefore reaches the report.
 
+A server that signs in with OAuth carries an `oauth` object. OAuth is HTTP only, so an `oauth` on a server with a `command` is refused. A server that sets both `oauth` and an `Authorization` header is refused as well: that is one credential from two sources, and the file keeps one.
+
+| key | value | what it means |
+| --- | --- | --- |
+| `clientId` | string | a pre-registered client id; absent means dynamic registration at login |
+| `clientSecret` | string, maybe `${VAR}` or `!command` | the pre-registered secret, resolved the way an `env` or header value is, and never printed |
+| `callbackPort` | integer 1 to 65535 | the loopback callback port |
+| `callbackUrl` | http URL on `localhost`, `127.0.0.1` or `[::1]`, no query and no fragment | the redirect URI registered for `clientId` |
+| `scope` | space separated string | what to ask for; the default is the scope the server advertises |
+| `clientName` | string | the `client_name` sent with a dynamic registration, default `sin` |
+| `clientRegistration` | `auto` or `dcr`, default `auto` | how sin identifies itself without a `clientId` |
+| `authServerMetadataUrl` | https URL, or http on loopback | the metadata document to read instead of discovering one through the server |
+
+`cimd` is refused: sin publishes no Client ID Metadata Document, and a document URL works as a plain `clientId`. A `callbackUrl` and a `callbackPort` that name different ports are refused. Any URL field must be https, except http on loopback, and a `callbackUrl` on another host is refused.
+
+`dm sin --mcp` prints the `oauth` block as sources, not values. The client reads `client dynamic` or `client <id>`, the callback reads the URL or the port it binds, and the secret prints the way a `!command` header value does, as its redaction marker. The resolved secret never reaches the report.
+
 Each server's tools reach the model in one of four ways.
 
 | exposure | what it means |
