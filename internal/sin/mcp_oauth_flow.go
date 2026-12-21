@@ -44,22 +44,32 @@ const mcpOAuthCallbackPath = "/callback"
 
 // MCPOAuthLoginError is a sign-in sin will not finish: the message names the
 // server, and when a command fixes it, that command too. Every door that needs
-// a sign-in reports the same remedy.
+// a sign-in reports the same remedy, so the pool host, --mcp-call and the tool
+// registry all print one sentence.
 type MCPOAuthLoginError struct {
 	// Server is the server whose sign-in failed.
 	Server string
 	// Remedy is the command that fixes it, when there is one.
 	Remedy string
+	// Detail is why, kept in parentheses beside the remedy so the remedy stays
+	// the one string a reader can copy.
+	Detail string
 	// Err is the cause.
 	Err error
 }
 
-// Error names the server, the cause and the remedy, in that order.
+// Error names the server, the sign-in prompt and the remedy, in that order. The
+// prompt reads `needs sign-in: run dm mcp login <server>` so every door that
+// reaches a server through this transport says the same thing.
 func (e *MCPOAuthLoginError) Error() string {
-	if e.Remedy != "" {
-		return fmt.Sprintf("mcp: server %q: %v: run %s", e.Server, e.Err, e.Remedy)
+	switch {
+	case e.Remedy != "" && e.Detail != "":
+		return fmt.Sprintf("mcp: server %q: needs sign-in: run %s (%s)", e.Server, e.Remedy, e.Detail)
+	case e.Remedy != "":
+		return fmt.Sprintf("mcp: server %q: needs sign-in: run %s", e.Server, e.Remedy)
+	default:
+		return fmt.Sprintf("mcp: server %q: %v", e.Server, e.Err)
 	}
-	return fmt.Sprintf("mcp: server %q: %v", e.Server, e.Err)
 }
 
 // Unwrap keeps the cause reachable.
@@ -70,10 +80,17 @@ func mcpOAuthLoginRemedy(server string) string {
 	return "dm mcp login " + server
 }
 
-// mcpOAuthNeedsLogin is the error a refresh reports when the stored credential
-// is no good: the reason and the one command that fixes it.
+// mcpOAuthNeedsLogin is the error every door reports when a server needs a
+// sign-in: the login prompt and the one command that fixes it, with the reason
+// in parentheses. Err is the prompt itself, so a caller that wants the plain
+// sentence reads it there.
 func mcpOAuthNeedsLogin(server, reason string) error {
-	return &MCPOAuthLoginError{Server: server, Remedy: mcpOAuthLoginRemedy(server), Err: errors.New(reason)}
+	return &MCPOAuthLoginError{
+		Server: server,
+		Remedy: mcpOAuthLoginRemedy(server),
+		Detail: reason,
+		Err:    errors.New("needs sign-in"),
+	}
 }
 
 // MCPLoginOptions are the flow's hooks and its bound. A nil Out discards the
@@ -751,8 +768,34 @@ func writeMCPOAuthPage(w http.ResponseWriter, status int, heading, line string) 
 // second sees what the first stored and returns it. A token that is still valid
 // is returned without a POST.
 func mcpOAuthRefresh(ctx context.Context, s MCPServer, dis resolvedOAuth) (mcpOAuthToken, error) {
+	return mcpOAuthRefreshNow(ctx, s, dis, false)
+}
+
+// mcpOAuthRefreshForced refreshes even when the stored token still looks good:
+// a server that answered 401 has said the token is no good whatever its expiry.
+func mcpOAuthRefreshForced(ctx context.Context, s MCPServer, dis resolvedOAuth) (mcpOAuthToken, error) {
+	return mcpOAuthRefreshNow(ctx, s, dis, true)
+}
+
+// mcpOAuthRefreshNow is the refresh both doors use. force skips the still-good
+// shortcut, so a 401 the server already sent reaches the token endpoint.
+func mcpOAuthRefreshNow(ctx context.Context, s MCPServer, dis resolvedOAuth, force bool) (mcpOAuthToken, error) {
 	if s.URL == "" || s.Command != "" {
 		return mcpOAuthToken{}, &MCPOAuthLoginError{Server: s.Name, Err: errors.New("oauth is HTTP only: this server speaks stdio")}
+	}
+	// A token that is already good is returned before anything is resolved or
+	// locked. This is the path every request takes, so it stays cheap: a
+	// clientSecret written as a !command would otherwise spawn a shell per
+	// request. The locked path below re-reads the entry, so a fast answer here
+	// can never be the one that decides a refresh.
+	if !force {
+		f, err := loadMCPAuth()
+		if err != nil {
+			return mcpOAuthToken{}, &MCPOAuthLoginError{Server: s.Name, Err: err}
+		}
+		if e, ok := f.entry(s.Name, s.URL); ok && e.AccessToken != "" && mcpOAuthTokenGood(e, time.Now()) {
+			return mcpOAuthToken{AccessToken: e.AccessToken, TokenType: "Bearer", RefreshToken: e.RefreshToken, Scope: e.Scope}, nil
+		}
 	}
 	// The block's secret may be a !command or a ${VAR}: a refresh resolves it
 	// the way a login does.
@@ -773,7 +816,7 @@ func mcpOAuthRefresh(ctx context.Context, s MCPServer, dis resolvedOAuth) (mcpOA
 		}
 		// Another process may have refreshed while this one waited for the
 		// lock, so the entry read under it decides.
-		if e.AccessToken != "" && mcpOAuthTokenGood(e, time.Now()) {
+		if !force && e.AccessToken != "" && mcpOAuthTokenGood(e, time.Now()) {
 			out = mcpOAuthToken{AccessToken: e.AccessToken, TokenType: "Bearer", RefreshToken: e.RefreshToken, Scope: e.Scope}
 			return nil
 		}

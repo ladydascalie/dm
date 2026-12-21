@@ -65,6 +65,7 @@ func writeMCPServer(w io.Writer, s MCPServer) {
 	}
 	if s.OAuth != nil {
 		writeMCPOAuth(w, s.OAuth)
+		writeMCPOAuthState(w, s)
 	}
 	if s.Description != "" {
 		fmt.Fprintf(w, "  %-8s %s\n", "about", s.Description)
@@ -97,6 +98,51 @@ func writeMCPOAuth(w io.Writer, o *MCPOAuth) {
 	if o.AuthServerMetadataURL != "" {
 		fmt.Fprintf(w, "  %-8s %s\n", "metadata", o.AuthServerMetadataURL)
 	}
+}
+
+// writeMCPOAuthState prints where the server's sign-in stands, read from the
+// store: signed in with a rounded time left, expired with the login remedy, or
+// signed out with the same remedy. Never a token, and never an expiry timestamp
+// that could be mistaken for one.
+func writeMCPOAuthState(w io.Writer, s MCPServer) {
+	if mcpAuthSignedOut(s) {
+		fmt.Fprintf(w, "  %-8s %s\n", "auth", "signed out: run "+mcpOAuthLoginRemedy(s.Name))
+		return
+	}
+	e, _ := mcpAuthEntryFor(s)
+	// The row asks whether the token is good right now, not whether it is worth
+	// sending: the 60s refresh skew is the transport's rule, and a token with
+	// 30s left is signed in until it is not.
+	// The expiry is stored in whole Unix seconds, so the fraction a Save lost is
+	// added back: without it a token saved for two hours reads 1h.
+	left := time.Until(time.Unix(e.ExpiresAt, 0)) + time.Second
+	if e.AccessToken != "" && (e.ExpiresAt == 0 || left > 0) {
+		if e.ExpiresAt == 0 {
+			fmt.Fprintf(w, "  %-8s %s\n", "auth", "signed in")
+			return
+		}
+		fmt.Fprintf(w, "  %-8s %s\n", "auth", "signed in, expires in "+mcpOAuthLeftRounded(left))
+		return
+	}
+	fmt.Fprintf(w, "  %-8s %s\n", "auth", "expired: run "+mcpOAuthLoginRemedy(s.Name))
+}
+
+// mcpOAuthLeftRounded is the time a token has left, in the largest unit that
+// reads plainly, rounded down so it never claims more time than there is. A
+// rounded number cannot be mistaken for a timestamp, which is the point.
+func mcpOAuthLeftRounded(left time.Duration) string {
+	if left <= 0 {
+		return "0m"
+	}
+	for _, u := range []struct {
+		unit time.Duration
+		name string
+	}{{time.Hour, "h"}, {time.Minute, "m"}, {time.Second, "s"}} {
+		if left >= u.unit {
+			return fmt.Sprintf("%d%s", left/u.unit, u.name)
+		}
+	}
+	return "0m"
 }
 
 // mcpState says whether sin connects to this server.

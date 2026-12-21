@@ -42,6 +42,14 @@ type mcpHTTP struct {
 	timeout time.Duration
 	log     mcpLog
 	client  *http.Client
+	// server is the definition this connection came from, kept whole so a
+	// refresh reads its oauth block and its name.
+	server MCPServer
+	// authMu guards dis, the endpoints discovery resolved. Discovery runs once
+	// and is reused for the connection's life; a 401 whose challenge names a
+	// different resource metadata URL resolves again.
+	authMu sync.Mutex
+	dis    resolvedOAuth
 	// handshakeMu serialises the handshake, so two calls that find the server
 	// down do not both initialise.
 	handshakeMu sync.Mutex
@@ -77,7 +85,22 @@ func DialMCPHTTP(ctx context.Context, s MCPServer) (MCPClient, error) {
 		headers: resolved.Headers,
 		timeout: timeout,
 		log:     mcpLog{path: filepath.Join(stateHome(), "sin", "mcp.log")},
-		client:  &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()},
+		server:  resolved,
+		client:  &http.Client{Transport: mcpHTTPTransport()},
+	}
+	// A JSON-RPC POST has no redirect reply, and following one could carry the
+	// bearer to another host. The refusal is the client's own, so no attempt
+	// can ever follow a 301, 302, 307 or 308.
+	c.client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return fmt.Errorf("mcp: server %q: a POST was redirected to %s: a JSON-RPC POST has no redirect reply", c.name, req.URL.Redacted())
+	}
+	// A server with an oauth block proves it can get a token before the dial
+	// succeeds, so a server that needs a sign-in fails here with the login
+	// prompt rather than on the first call.
+	if resolved.OAuth != nil {
+		if _, err := c.authToken(ctx); err != nil {
+			return nil, err
+		}
 	}
 	connectTimeout := resolved.ConnectTimeout
 	if connectTimeout <= 0 {
@@ -262,14 +285,49 @@ func (c *mcpHTTP) post(ctx context.Context, m mcpMessage, key string) (json.RawM
 
 // attempt is one POST. retry reports a reply sin may try again.
 func (c *mcpHTTP) attempt(ctx context.Context, body []byte, method, key string) (json.RawMessage, bool, error) {
+	token, err := c.authToken(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	raw, retry, unauthorized, err := c.post1(ctx, body, method, key, token)
+	if err != nil || !unauthorized {
+		return raw, retry, err
+	}
+	// A 401 on an oauth server: refresh once and retry this request once. A
+	// second 401, or a refresh that cannot succeed, is the login prompt, not a
+	// raw status.
+	refreshed, err := c.refreshToken(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	raw, retry, unauthorized, err = c.post1(ctx, body, method, key, refreshed)
+	if err != nil {
+		return raw, retry, err
+	}
+	if unauthorized {
+		return nil, false, mcpOAuthNeedsLogin(c.name, "the server refused the token twice")
+	}
+	return raw, retry, nil
+}
+
+// post1 sends one POST with the bearer token, and reports a 401 separately so
+// the caller can refresh and retry. A server with no oauth block sends no
+// Authorization header and never takes the refresh path.
+func (c *mcpHTTP) post1(ctx context.Context, body []byte, method, key, token string) (raw json.RawMessage, retry, unauthorized bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
 	if err != nil {
-		return nil, false, fmt.Errorf("mcp: server %q: %s: %w", c.name, method, err)
+		return nil, false, false, fmt.Errorf("mcp: server %q: %s: %w", c.name, method, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
+	}
+	// The parser refused an oauth block beside an Authorization header, so a
+	// token never overwrites one the definition set. It is set here and not in
+	// the shared map, so a refresh replaces it on the next request.
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	// The session this request left with decides whether a 404 is a forgotten
 	// session or an address that never answered.
@@ -280,44 +338,57 @@ func (c *mcpHTTP) attempt(ctx context.Context, body []byte, method, key string) 
 
 	res, err := c.client.Do(req)
 	if err != nil {
-		return nil, false, c.transportError(ctx, method, err)
+		return nil, false, false, c.transportError(ctx, method, err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	if id := res.Header.Get("Mcp-Session-Id"); id != "" {
 		c.setSession(id)
 	}
 	switch {
+	case res.StatusCode == http.StatusUnauthorized && c.server.OAuth != nil:
+		// The caller refreshes and tries once more. Nothing of the body is read
+		// here: the retry is the whole answer.
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, mcpHTTPBodyLimit))
+		return nil, false, true, nil
+	case res.StatusCode == http.StatusUnauthorized:
+		return nil, false, false, c.statusError(res, method)
+	case res.StatusCode == http.StatusForbidden && c.server.OAuth != nil:
+		// A 403 whose challenge names a scope is the server saying the token is
+		// good but too narrow. sin reports the scope; it never starts a second
+		// flow on its own.
+		return nil, false, false, c.forbiddenScopeError(res, method)
 	case res.StatusCode == http.StatusRequestTimeout,
 		res.StatusCode == http.StatusTooManyRequests,
 		res.StatusCode >= 500:
-		return nil, true, c.statusError(res, method)
+		return nil, true, false, c.statusError(res, method)
 	case res.StatusCode == http.StatusNotFound && session != "":
 		// The server forgot the session. The next call initialises again.
 		c.markDown()
-		return nil, false, c.statusError(res, method)
+		return nil, false, false, c.statusError(res, method)
 	case res.StatusCode >= 400:
-		return nil, false, c.statusError(res, method)
+		return nil, false, false, c.statusError(res, method)
 	}
 	if key == "" {
 		// A notification's acknowledgement. Its body says nothing sin reads.
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, mcpHTTPBodyLimit))
-		return nil, false, nil
+		return nil, false, false, nil
 	}
 	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
 		raw, err := readMCPStream(res.Body, key, c)
 		if err != nil {
-			return nil, false, fmt.Errorf("mcp: server %q: %s: %w", c.name, method, err)
+			return nil, false, false, fmt.Errorf("mcp: server %q: %s: %w", c.name, method, err)
 		}
-		return raw, false, nil
+		return raw, false, false, nil
 	}
 	var m mcpMessage
 	if err := json.NewDecoder(res.Body).Decode(&m); err != nil {
-		return nil, false, fmt.Errorf("mcp: server %q: %s reply: %w", c.name, method, err)
+		return nil, false, false, fmt.Errorf("mcp: server %q: %s reply: %w", c.name, method, err)
 	}
 	if string(m.ID) != key {
-		return nil, false, fmt.Errorf("mcp: server %q: %s reply id %s, want %s", c.name, method, m.ID, key)
+		return nil, false, false, fmt.Errorf("mcp: server %q: %s reply id %s, want %s", c.name, method, m.ID, key)
 	}
-	return c.reply(m, method)
+	raw, retry, err = c.reply(m, method)
+	return raw, retry, false, err
 }
 
 // reply turns one decoded message into a result or an error.

@@ -302,14 +302,24 @@ func FindMCPServer(cfg MCPConfig, name string) (MCPServer, bool) {
 // MCPOAuthSignedIn reports whether the store holds a stored sign-in for one
 // server. It says nothing about whether the token is still good: a logout
 // removes what is there, valid or not.
-func MCPOAuthSignedIn(s MCPServer) bool {
+func MCPOAuthSignedIn(s MCPServer) bool { return !mcpAuthSignedOut(s) }
+
+// mcpAuthEntryFor returns one server's stored entry and whether the store holds
+// one. A store that does not parse is no answer: a report prints the signed-out
+// row rather than refusing the listing over a damaged credential file.
+func mcpAuthEntryFor(s MCPServer) (mcpAuthEntry, bool) {
 	if s.URL == "" {
-		return false
+		return mcpAuthEntry{}, false
 	}
 	f, err := loadMCPAuth()
 	if err != nil {
-		return false
+		return mcpAuthEntry{}, false
 	}
-	e, ok := f.entry(s.Name, s.URL)
-	return ok && (e.AccessToken != "" || e.RefreshToken != "")
+	return f.entry(s.Name, s.URL)
+}
+
+// mcpAuthSignedOut reports whether the store holds no sign-in for one server.
+func mcpAuthSignedOut(s MCPServer) bool {
+	e, ok := mcpAuthEntryFor(s)
+	return !ok || e.AccessToken == "" && e.RefreshToken == ""
 }

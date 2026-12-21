@@ -376,6 +376,12 @@ The credential lives in `<state>/sin/mcp-auth.json` at mode 0600, keyed by serve
 
 `dm mcp logout <server>` removes one server's stored credential and says so. A server with no credential is a success with a message, because a logout has nothing to undo.
 
+A signed-in server sends `Authorization: Bearer <token>` on every request. The token is read from the store each time, so a login in another pane applies to the next call without restarting the pool host. A token within 60 seconds of its expiry is refreshed before the request, and a 401 from the server refreshes once and retries that request once. A second 401, or a refresh that cannot succeed, is the login prompt and nothing else: a server with no stored credential fails its dial with `mcp: server "<name>": needs sign-in: run dm mcp login <name>`. The pool host, `--mcp-call` and the tool registry all reach a server through this transport, so that one message covers them.
+
+A 403 whose `WWW-Authenticate` names a `scope` is a different thing: the token is good and too narrow, so sin names the scope and starts no second sign-in. A redirect on an MCP POST is refused rather than followed: a JSON-RPC POST has no redirect reply, and following one could carry the bearer to another host.
+
+`dm sin --mcp` adds an `auth` row for an `oauth` server, read from the store: `auth     signed in, expires in 2h`, `auth     expired: run dm mcp login <server>`, or `auth     signed out: run dm mcp login <server>`. The time is rounded to hours, minutes or seconds, so the row never prints an expiry timestamp. Never a token.
+
 Each server's tools reach the model in one of four ways.
 
 | exposure | what it means |
