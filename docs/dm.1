@@ -209,7 +209,7 @@ focus the previous window
 .br
 \fB--s name\fP session name
 .TP
-\fBdm sin [--once] [--resume] [--rounds N] [-p text] [--prompt|--stats|--config|--tools|--skills|--mcp|--routes] [--mcp-call <server> <tool> <json>]\fP
+\fBdm sin [--once] [-r|--resume] [--rounds N] [-p text] [--prompt|--stats|--config|--tools|--skills|--mcp|--routes] [--mcp-call <server> <tool> <json>]\fP
 open a live conversation over a fresh sin session log, or answer one headless switch
 .br
 \fB--s name\fP session name; without it the run starts a fresh log
@@ -217,6 +217,8 @@ open a live conversation over a fresh sin session log, or answer one headless sw
 \fB--once\fP print one frame and exit
 .br
 \fB--resume\fP choose one of this workspace's logs before the frame, instead of starting one
+.br
+\fB--r\fP short for --resume
 .br
 \fB--rounds N\fP cap this turn at N rounds, so the gate asks whether to continue; off by default
 .br

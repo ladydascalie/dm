@@ -12,6 +12,7 @@ The loop reads a session log, calls a model and runs tools. The frame shows the 
 dm sin                       # a fresh log for this workspace
 dm sin -s refactor-api       # open that log, or continue it
 dm sin --resume              # pick one of this workspace's logs first
+dm sin -r                    # the same switch, short
 dm sin --once                # print one frame and exit
 dm sin -p 'what changed?'    # one turn, the answer on stdout
 ```
@@ -20,6 +21,7 @@ dm sin -p 'what changed?'    # one turn, the answer on stdout
 | --- | --- |
 | `-s name` | names the session log; without it a writing run starts a fresh one |
 | `--resume` | opens this workspace's session picker before the frame, and opens no log until you choose |
+| `-r` | short for `--resume` |
 | `--once` | prints one frame and exits |
 | `-p text` | sends one turn, streams the answer to stdout and exits |
 | `--rounds N` | caps this turn at N rounds, so sin asks whether to carry on |

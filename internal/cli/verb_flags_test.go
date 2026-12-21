@@ -140,7 +140,7 @@ var flagDefaults = map[string]string{
 	"p": "", "prompt": "false", "stats": "false", "config": "false",
 	"tools": "false", "skills": "false", "mcp": "false", "mcp-call": "false", "rounds": "",
 	"routes": "false",
-	"resume": "false",
+	"resume": "false", "r": "false",
 }
 
 // TestFlagDefaultsSurvivePerVerbRegistration proves the per-verb sets keep

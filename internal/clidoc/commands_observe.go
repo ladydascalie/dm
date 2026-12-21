@@ -6,12 +6,13 @@ var observeCommands = []cliCommand{
 	// Observe: read a pane or the tree without touching it.
 	{
 		name:    "sin",
-		args:    "[--once] [--resume] [--rounds N] [-p text] [--prompt|--stats|--config|--tools|--skills|--mcp|--routes] [--mcp-call <server> <tool> <json>]",
+		args:    "[--once] [-r|--resume] [--rounds N] [-p text] [--prompt|--stats|--config|--tools|--skills|--mcp|--routes] [--mcp-call <server> <tool> <json>]",
 		summary: "open a live conversation over a fresh sin session log, or answer one headless switch",
 		flags: []cliFlag{
 			{"s", "name", "session name; without it the run starts a fresh log"},
 			{"once", "", "print one frame and exit"},
 			{"resume", "", "choose one of this workspace's logs before the frame, instead of starting one"},
+			{"r", "", "short for --resume"},
 			{"rounds", "N", "cap this turn at N rounds, so the gate asks whether to continue; off by default"},
 			{"p", "text", "send one turn, stream the answer to stdout and exit"},
 			{"prompt", "", "print the preamble, the context, the skills, the system prompt and the fold prompt"},

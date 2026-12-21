@@ -472,6 +472,8 @@ func (c *cmdFlags) registerSin(name, desc string) bool {
 		c.fs.Var(roundsValue{&c.rounds}, "rounds", desc)
 	case "resume":
 		c.fs.BoolVar(&c.resume, "resume", false, desc)
+	case "r":
+		c.fs.BoolVar(&c.resume, "r", false, desc)
 	case "prompt":
 		c.fs.BoolVar(&c.promptReport, "prompt", false, desc)
 	case "stats":
