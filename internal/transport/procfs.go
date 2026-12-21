@@ -2,6 +2,7 @@ package transport
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -81,14 +82,16 @@ func childPIDs(pid int) []int {
 	return out
 }
 
-// readPID reads a pid file. A missing or malformed file is not a pid.
+// readPID reads a pid file. A missing or malformed file is not a pid, and
+// neither is a value above math.MaxInt32: the kernel reads a pid as a 32-bit
+// signed int, so 4294967295 would wrap to -1.
 func readPID(path string) (int, bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, false
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || pid <= 0 {
+	if err != nil || pid <= 0 || pid > math.MaxInt32 {
 		return 0, false
 	}
 	return pid, true

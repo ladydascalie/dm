@@ -46,9 +46,11 @@ func SignalGroup(pgid int, sig syscall.Signal) error {
 }
 
 // Alive reports whether pid names a live process. Only ESRCH means gone, so a
-// pid this user may not signal still counts as alive.
+// pid this user may not signal still counts as alive. A pid the kernel cannot
+// name answers false without a syscall: pid <= 0 is not a pid, and a value
+// above maxPid would wrap to another process's pid.
 func Alive(pid int) bool {
-	if pid <= 0 {
+	if pid <= 0 || pid > maxPid {
 		return false
 	}
 	err := syscall.Kill(pid, 0)

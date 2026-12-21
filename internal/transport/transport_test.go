@@ -1188,6 +1188,10 @@ func TestReadPID(t *testing.T) {
 		"not a number":  {content: "abc", pid: 0, ok: false},
 		"zero pid":      {content: "0", pid: 0, ok: false},
 		"negative pid":  {content: "-7", pid: 0, ok: false},
+		// A pid above math.MaxInt32 wraps at the syscall: 4294967295 is
+		// pid_t -1, which signals every process this user owns.
+		"pid above maxint32": {content: "4294967295", pid: 0, ok: false},
+		"pid 2^32":           {content: "4294967296", pid: 0, ok: false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
