@@ -29,14 +29,27 @@ die() {
 # all_steps is every step name, in the order the script runs them.
 all_steps="shape order tree page gate contracts artifacts install print"
 
-# want_step reports whether a named step is in RELEASE_STEPS. An empty list is
-# every step. A name RELEASE_STEPS does not know is refused before any step
-# runs, so a typo cannot skip a check silently.
-want_step() {
+# normalize_steps turns RELEASE_STEPS into one space-separated line. Any run of
+# whitespace counts as a separator, and an unset or empty RELEASE_STEPS is every
+# step. A value that is set but holds no name at all is refused: a blank list
+# must not read as "run nothing" and pass.
+# It sets selected in this shell rather than printing, so the refusal below ends
+# the run instead of leaving a subshell.
+normalize_steps() {
 	if [ -z "${RELEASE_STEPS:-}" ]; then
+		selected=$all_steps
 		return 0
 	fi
-	case " ${RELEASE_STEPS} " in
+	selected=$(printf '%s' "$RELEASE_STEPS" | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//')
+	if [ -z "$selected" ]; then
+		die "steps: RELEASE_STEPS is set and names no step. Leave it empty for every step, or name a subset of: $all_steps"
+	fi
+}
+
+# want_step reports whether a named step is selected. The selection is the
+# normalised list, so a newline or a double space reads the same as one space.
+want_step() {
+	case " $selected " in
 	*" $1 "*) return 0 ;;
 	esac
 	return 1
@@ -44,8 +57,7 @@ want_step() {
 
 check_steps() {
 	local step
-	[ -n "${RELEASE_STEPS:-}" ] || return 0
-	for step in $RELEASE_STEPS; do
+	for step in $selected; do
 		case " $all_steps " in
 		*" $step "*) ;;
 		*) die "steps: RELEASE_STEPS names '$step', which is not a step. The steps are: $all_steps" ;;
@@ -139,6 +151,16 @@ compare_versions() {
 # below one the remote already has.
 fetch_tags() {
 	local err
+	# A repository with no origin makes `git fetch` a silent success, so the
+	# remote is proven present first. Without it the tag order would be read
+	# from the local tags alone and an origin-only tag would be missed.
+	if ! err=$(git remote get-url origin 2>&1); then
+		die "tags: no origin remote is configured, so the tags origin holds cannot be read: ${err:-no output}"
+	fi
+	if ! err=$(git ls-remote --tags origin >/dev/null 2>&1); then
+		err=$(git ls-remote --tags origin 2>&1 >/dev/null || true)
+		die "tags: git ls-remote --tags origin failed: ${err:-no output}. The tag order would be read from the local tags alone"
+	fi
 	if ! err=$(git fetch --tags --force --quiet 2>&1); then
 		die "tags: git fetch --tags --force failed: ${err:-no output}. The tag order would be read from the local tags alone"
 	fi
@@ -211,29 +233,42 @@ page_step() {
 	if [ ! -f "$page" ]; then
 		printf 'release: page: %s is missing. This file is the body the operator reads on the release page, and the workflow publishes it verbatim. Write it, then run this again. The generated body the workflow would use without it:\n' "$page" >&2
 		# The tag does not exist yet, so the notes run over HEAD and the header
-		# names the tag the operator is about to cut. The previous tag is the
-		# newest one, which needs the comparator build.
-		cmp_build
-		newest_tag
-		bash scripts/release-notes.sh "$newest" HEAD 2>/dev/null | sed "1s/^## New in HEAD\$/## New in $tag/" >&2 || true
+		# names the tag the operator is about to cut. The previous release is
+		# the nearest tag behind HEAD, which is what the workflow resolves with
+		# "git describe --tags --abbrev=0 <tag>^". The highest tag anywhere in
+		# the repository is a different thing and would print the wrong range
+		# when a higher tag sits on a branch HEAD does not descend from.
+		prev_notes=$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)
+		bash scripts/release-notes.sh "$prev_notes" HEAD 2>/dev/null | sed "1s/^## New in HEAD\$/## New in $tag/" >&2 || true
 		exit 1
 	fi
 	say "page: $page exists"
 }
 
-# The repo gate runs capped. Each blackbox harness builds dm once, so an
-# uncapped ./... on a big machine starts dozens of go builds at once and pegs
-# every core. -p and -parallel hold it to two packages and two tests per
-# package; the gate asks whether the tree is green, not how fast it is.
+# The repo gate runs capped. -p and -parallel hold go test to two packages and
+# two tests per package, and they do not bound the go build processes a test
+# starts. A blackbox harness builds dm once, so an uncapped ./... on a big
+# machine starts dozens of builds at once and pegs every core.
+#
+# scripts/test-scope.sh is the bound the tree uses: a cgroup with a narrow
+# cpuset, because CPUQuota is a no-op under sched_ext on this kernel. When the
+# script is there the gate runs through it. A tree without it (an older
+# checkout, a fixture) runs the capped go test alone, and says so.
 gate_step() {
 	if ! want_step gate; then
 		return 0
 	fi
-	if ! go test -p "$gate_parallel" -parallel "$gate_parallel" ./... >"$tmp/gate.log" 2>&1; then
-		report_failures "$tmp/gate.log" "release: gate:"
-		die "gate: go test -p $gate_parallel -parallel $gate_parallel ./... failed: the packages above are not green"
+	local cmd=(go test -p "$gate_parallel" -parallel "$gate_parallel" ./...)
+	if [ -x scripts/test-scope.sh ]; then
+		cmd=(scripts/test-scope.sh "${cmd[@]}")
+	else
+		printf 'release: gate: scripts/test-scope.sh is absent, so this run is UNBOUNDED and may take every core\n' >&2
 	fi
-	say "gate: go test -p $gate_parallel -parallel $gate_parallel ./... passed"
+	if ! "${cmd[@]}" >"$tmp/gate.log" 2>&1; then
+		report_failures "$tmp/gate.log" "release: gate:"
+		die "gate: ${cmd[*]} failed: the packages above are not green"
+	fi
+	say "gate: ${cmd[*]} passed"
 }
 
 # report_failures names every package a go test log says failed, with the first
@@ -280,11 +315,15 @@ artifacts_step() {
 	fi
 	stamp=$("$tmp/artifact/dm" version 2>&1) || die "artifacts: the tarball's dm version failed: $stamp"
 	# The stamp is "dm <version> (<goos>/<goarch>)", or "dm <version>+<commit>
-	# (...)" when the build carried a commit. Match the version as a whole
-	# field, so 0.19 cannot pass for 0.19.0.
-	if ! printf '%s\n' "$stamp" | grep -qE "^dm ${version//./\\.}(\\+[^ ]+)? \\("; then
-		die "artifacts: the tarball's dm version printed '${stamp}', which does not name ${version}: the stamp did not reach the binary"
-	fi
+	# (...)" when the build carried a commit. The version is compared as a
+	# whole word, not by a regular expression: a version may carry "+build.7",
+	# where a bare + would be an ERE quantifier, and 0.19 must not pass for
+	# 0.19.0.
+	stamp_field=$(printf '%s\n' "$stamp" | awk 'NR == 1 { print $2 }')
+	case "$stamp_field" in
+	"$version" | "$version"+*) ;;
+	*) die "artifacts: the tarball's dm version printed '${stamp}', which does not name ${version}: the stamp did not reach the binary" ;;
+	esac
 	count=$(ls -1 out/dm_*.tar.gz | wc -l | tr -d ' ')
 	if [ "$count" -ne 4 ]; then
 		die "artifacts: out/ holds ${count} tarballs, want 4"
@@ -338,6 +377,8 @@ print_step() {
 	printf '    gh run watch\n'
 }
 
+selected=""
+normalize_steps
 check_steps
 
 version="${version#v}"
