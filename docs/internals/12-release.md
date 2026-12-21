@@ -98,8 +98,8 @@ The version string is two package-level strings in `internal/version`
 (`internal/version/version.go#Version`, `internal/version/version.go#Commit`). An
 unstamped build, the one `go build .` makes, reports `dev` and `none`
 (`internal/version/version.go#DevVersion`,
-`internal/version/version.go#DevCommit`). The release workflow and `make dist`
-write both with the linker:
+`internal/version/version.go#DevCommit`). The release workflow, `make dist` and
+`make install` write both with the linker:
 
 ```sh
 go build -ldflags "-X dm/internal/version.Version=0.4.0 \
@@ -150,9 +150,10 @@ running file resolved through every symlink
 
 A build with no release version reports `dev`, which has no version to compare.
 Only a release build can be current. `dm upgrade` treats a `dev` build as older
-than every release and replaces it (`internal/cli/upgrade.go#runUpgrade`). That
-rule keeps `go install` in a checkout from stranding the operator on a binary
-that will not move.
+than every release and replaces it (`internal/cli/upgrade.go#runUpgrade`). A
+checkout build is not that build: `make install` stamps it from `git describe`,
+so it names a real version and compares for real. Only a build with no stamp at
+all, the one a plain `go build .` makes, reports `dev` and is replaced.
 
 The verb reads the newest release from the releases base. `runUpgrade` strips
 the leading `v` from the tag (`internal/cli/upgrade.go#runUpgrade`,
