@@ -1,0 +1,225 @@
+package blackbox
+
+// The scrolling strip viewport end to end: five panes in one window, scroll
+// mode on, a real attach client under a pty, and the frame read back cell by
+// cell. A viewport change is not proven until the rows it drew have been read.
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"dm/internal/vt"
+)
+
+// scrollRows replays every byte the client wrote into a terminal of the pty's
+// own size and returns the screen it left, one row per line. The pty is 100x30,
+// the size startAttach pins, so the replay is the frame the operator saw.
+func scrollRows(a *attachTerm) []string {
+	a.mu.Lock()
+	raw := a.out.String()
+	a.mu.Unlock()
+	term := vt.NewTerm(100, 30)
+	term.Write([]byte(raw))
+	term.Flush()
+	out := make([]string, 30)
+	for y := range out {
+		out[y] = term.Grid().Text(y)
+	}
+	return out
+}
+
+// scrollClip trims every row to the pane area's columns. The sidebar prints the
+// focused pane's screen text in its own rows, so a marker read across the whole
+// screen would find the rail's copy and prove nothing about a column.
+func scrollClip(rows []string, area paneRect) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		rs := []rune(r)
+		from, to := area.X, area.X+area.W
+		if from > len(rs) {
+			from = len(rs)
+		}
+		if to > len(rs) {
+			to = len(rs)
+		}
+		out[i] = string(rs[from:to])
+	}
+	return out
+}
+
+// scrollRowOf returns the first row index that carries needle, -1 when none
+// does. A failure prints the whole screen, so the report can paste the rows.
+func scrollRowOf(rows []string, needle string) int {
+	for i, r := range rows {
+		if strings.Contains(r, needle) {
+			return i
+		}
+	}
+	return -1
+}
+
+// waitScroll polls the client's frame until cond holds, so a test waits on
+// what the frame carries rather than on a fixed sleep.
+func waitScroll(t *testing.T, a *attachTerm, area paneRect, what string, cond func(rows []string) bool) {
+	t.Helper()
+	deadline := time.Now().Add(waitBudget)
+	for {
+		rows := scrollClip(scrollRows(a), area)
+		if cond(rows) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the frame never %s within the %s wait budget; screen:\n%s",
+				what, waitBudget, numberedRows(scrollRows(a)))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// numberedRows prints the frame with row numbers, so a failure names the row
+// that was wrong.
+func numberedRows(rows []string) string {
+	var b strings.Builder
+	for i, r := range rows {
+		fmt.Fprintf(&b, "%02d |%s|\n", i, r)
+	}
+	return b.String()
+}
+
+// TestScrollViewport proves the scrolling strip with a real client: the first
+// column is on screen and the last is not, panning walks the camera and brings
+// the next column in, panning back returns the first, and turning the mode off
+// gives a layout where every pane is visible again.
+//
+// Every assertion reads the pane area alone. The sidebar prints the focused
+// pane's screen text in its own rows, so a marker matched across the whole
+// screen would find the rail's copy and prove nothing about a column.
+func TestScrollViewport(t *testing.T) {
+	t.Parallel()
+	started := time.Now()
+	h := newHarness(t)
+	const session = "scroll"
+	h.run("new", "-s", session)
+
+	// Five panes in two columns of stacked panes, so each leaf keeps room for
+	// its marker when the mode is off and the tree is drawn again. A single
+	// stack of five would leave each leaf five rows on a 30 row screen, too
+	// short for a prompt, an echo and its output.
+	root := h.focus(session)
+	right := h.split(session, root, "right")
+	downLeft := h.split(session, root, "down")
+	h.split(session, right, "down")
+	h.split(session, downLeft, "down")
+	h.waitPanes(session, 5)
+
+	// A marker in each pane, numbered in strip order. The strip follows tree
+	// order, so a marker names its column and no other.
+	order := h.panes(session)
+	if len(order) != 5 {
+		t.Fatalf("tree order holds %d panes, want 5", len(order))
+	}
+	for i, id := range order {
+		mark := fmt.Sprintf("COL-%d", i+1)
+		h.run("write-to", id, "-s", session, "--msg", "echo "+mark, "--enter")
+		h.waitFor(session, id, mark)
+	}
+
+	// Focus the first column, so the camera opens on the left end of the strip.
+	if res := h.rpc(session, map[string]any{"action": "focus", "target": order[0]}); res["error"] != nil {
+		t.Fatalf("focus: %v", res["error"])
+	}
+	if res := h.rpc(session, map[string]any{"action": "scroll-layout", "on": true}); res["error"] != nil {
+		t.Fatalf("scroll-layout on: %v", res["error"])
+	}
+	area := h.paneAreaOf(session)
+
+	a := startAttach(t, h, session)
+	a.waitContains(t, firstPaint)
+
+	// Step 1: the first column is on screen and the last is not.
+	waitScroll(t, a, area, "showed the first column", func(rows []string) bool {
+		return scrollRowOf(rows, "COL-1") >= 0
+	})
+	rows := scrollClip(scrollRows(a), area)
+	t.Logf("before the pan:\n%s", numberedRows(scrollRows(a)))
+	if scrollRowOf(rows, "COL-1") < 0 {
+		t.Fatalf("the first column is not on screen; pane area:\n%s", numberedRows(rows))
+	}
+	if scrollRowOf(rows, "COL-5") >= 0 {
+		t.Fatalf("the last column is already on screen, so the strip did not run off the edge; pane area:\n%s",
+			numberedRows(rows))
+	}
+	// The pane area holds two columns of a 66 column view, so the third is off
+	// screen too: the strip is wider than the view.
+	if scrollRowOf(rows, "COL-3") >= 0 {
+		t.Fatalf("the third column is on screen before any pan; pane area:\n%s", numberedRows(rows))
+	}
+
+	// Step 2: two pan-rights. The default keymap binds pan-right to J after the
+	// prefix, one column a notch.
+	for i := 2; i <= 3; i++ {
+		a.write(prefixKey + "J")
+		mark := fmt.Sprintf("COL-%d", i)
+		waitScroll(t, a, area, "showed "+mark, func(rows []string) bool {
+			return scrollRowOf(rows, mark) >= 0
+		})
+	}
+	rows = scrollClip(scrollRows(a), area)
+	t.Logf("after two pan-rights:\n%s", numberedRows(scrollRows(a)))
+	if scrollRowOf(rows, "COL-3") < 0 {
+		t.Fatalf("the third column is not on screen after two pan-rights; pane area:\n%s", numberedRows(rows))
+	}
+	if scrollRowOf(rows, "COL-1") >= 0 {
+		t.Fatalf("the first column is still on screen after two pan-rights; pane area:\n%s", numberedRows(rows))
+	}
+	// The status bar says where the camera stands.
+	if bar := scrollRows(a)[len(scrollRows(a))-1]; !strings.Contains(bar, "PAN") {
+		t.Fatalf("the status bar carries no PAN row in scroll mode: %q", bar)
+	}
+
+	// Pan-left twice: the first column comes back and the third leaves.
+	for i := 2; i >= 1; i-- {
+		a.write(prefixKey + "H")
+		mark := fmt.Sprintf("COL-%d", i)
+		waitScroll(t, a, area, "returned to "+mark, func(rows []string) bool {
+			return scrollRowOf(rows, mark) >= 0
+		})
+	}
+	rows = scrollClip(scrollRows(a), area)
+	t.Logf("after two pan-lefts:\n%s", numberedRows(scrollRows(a)))
+	if scrollRowOf(rows, "COL-1") < 0 {
+		t.Fatalf("the first column did not return after two pan-lefts; pane area:\n%s", numberedRows(rows))
+	}
+	if scrollRowOf(rows, "COL-3") >= 0 {
+		t.Fatalf("the third column is still on screen after panning back; pane area:\n%s", numberedRows(rows))
+	}
+
+	// Step 3: leaving scroll mode draws the split tree again, with all five
+	// panes visible.
+	if res := h.rpc(session, map[string]any{"action": "scroll-layout", "on": false}); res["error"] != nil {
+		t.Fatalf("scroll-layout off: %v", res["error"])
+	}
+	waitScroll(t, a, area, "showed every pane again", func(rows []string) bool {
+		for i := 1; i <= 5; i++ {
+			if scrollRowOf(rows, fmt.Sprintf("COL-%d", i)) < 0 {
+				return false
+			}
+		}
+		return true
+	})
+	rows = scrollClip(scrollRows(a), area)
+	t.Logf("after leaving scroll mode:\n%s", numberedRows(scrollRows(a)))
+	for i := 1; i <= 5; i++ {
+		mark := fmt.Sprintf("COL-%d", i)
+		if scrollRowOf(rows, mark) < 0 {
+			t.Fatalf("pane %s is not visible after leaving scroll mode; pane area:\n%s", mark, numberedRows(rows))
+		}
+	}
+	if bar := scrollRows(a)[len(scrollRows(a))-1]; strings.Contains(bar, "PAN") {
+		t.Fatalf("the status bar still carries a PAN row after leaving scroll mode: %q", bar)
+	}
+
+	t.Logf("TestScrollViewport took %s", time.Since(started).Round(time.Millisecond))
+}
