@@ -335,7 +335,7 @@ A server that signs in with OAuth carries an `oauth` object. OAuth is HTTP only,
 | `clientRegistration` | `auto` or `dcr`, default `auto` | how sin identifies itself without a `clientId` |
 | `authServerMetadataUrl` | https, or http on loopback | the metadata document to read instead of discovery |
 
-Registering with a Client ID Metadata Document is refused: sin publishes none, and a document URL works as a plain `clientId`. A `callbackUrl` and a `callbackPort` that name different ports are refused, a URL field that is not https is refused except on loopback, and a `callbackUrl` on another host is refused. `dm sin --mcp` prints the block as sources: the client row reads `dynamic` or the client id, the callback row reads the URL or the port, and a `!command` secret prints as its redaction marker. The resolved secret never reaches the report.
+Registering with a Client ID Metadata Document is refused: sin publishes none, and a document URL works as a plain `clientId`. A `callbackUrl` and a `callbackPort` that name different ports are refused, a URL field that is not https is refused except on loopback, and a `callbackUrl` on another host is refused. `dm sin --mcp` prints the block as sources: the client row reads `dynamic` or the client id, the callback row reads the URL or the port, and a `!command` secret prints as its redaction marker. Any other secret prints in clear, like a literal `env` or header value, so a literal secret in that file reaches the report. The resolved secret never reaches the report.
 
 Two verbs sign a server in and out.
 
@@ -344,13 +344,13 @@ Two verbs sign a server in and out.
 | `dm mcp login <server>` | discover, register or use the `clientId`, print the URL, open the browser, wait for the redirect, store the credential |
 | `dm mcp logout <server>` | remove one server's stored credential, or say there was none |
 
-A login takes `--timeout D`, five minutes by default, and `--no-browser`, which prints the URL and never opens one. The credential lives in `<state>/mcp-auth.json` at mode 0600, keyed by server name and URL. A server with no `registration_endpoint` and no `clientId` is refused, and the refusal names the `clientId` key.
+A login takes `--timeout D`, five minutes by default, and `--no-browser`, which prints the URL and never opens one. The credential lives in `<state>/mcp-auth.json` at mode 0600, keyed by server name and URL. A store that does not parse is moved aside to `mcp-auth.json.corrupt-<UTC time>` by `dm mcp login <server>`, never deleted, and every other door refuses with the path named. A server with no `registration_endpoint` and no `clientId` is refused, and the refusal names the `clientId` key.
 
 A signed-in server sends `Authorization: Bearer <token>`, read from the store on every request, so a login in another pane applies to the next call. A token within 60s of expiry is refreshed before the request; a 401 refreshes once and retries that request once. A second 401, or a refresh that cannot succeed, is one message: `mcp: server "<name>": needs sign-in: run dm mcp login <name>`. It means the server refused the credential: run the command it names, and the next call uses the new credential with nothing restarted. A 403 whose challenge names a `scope` names that scope and starts no sign-in. A redirect on an MCP POST is refused, so the bearer never follows one to another host.
 
 `dm sin --mcp` adds an `auth` row: `signed in, expires in 2h`, `expired: run dm mcp login <server>`, or `signed out: run dm mcp login <server>`. Never a token, and never an expiry timestamp.
 
-No door prints a credential: the access token, the refresh token and the client secret reach no report, log line, span or error string. A `!command` `clientSecret` prints as its redaction marker, like a `!command` header value, and the resolved value never appears.
+The access token and the refresh token reach no report, log line, span or error string, and a resolved `clientSecret` never reaches the report. The source of a `clientSecret` follows the file's rule: a `!command` prints as its redaction marker, any other value prints in clear.
 
 ## Where the code is
 

@@ -85,14 +85,20 @@ func DialMCPHTTP(ctx context.Context, s MCPServer) (MCPClient, error) {
 		headers: resolved.Headers,
 		timeout: timeout,
 		log:     mcpLog{path: filepath.Join(stateHome(), "sin", "mcp.log")},
-		server:  resolved,
-		client:  &http.Client{Transport: mcpHTTPTransport()},
+		// The definition as the file wrote it, not the resolved copy: a refresh
+		// resolves its own secret, and resolving an already-resolved value would
+		// run a ${VAR} secret that begins with ! as a shell command.
+		server: s,
+		client: &http.Client{Transport: mcpHTTPTransport()},
 	}
-	// A JSON-RPC POST has no redirect reply, and following one could carry the
-	// bearer to another host. The refusal is the client's own, so no attempt
-	// can ever follow a 301, 302, 307 or 308.
-	c.client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		return fmt.Errorf("mcp: server %q: a POST was redirected to %s: a JSON-RPC POST has no redirect reply", c.name, req.URL.Redacted())
+	// A server with an oauth block refuses every redirect: a JSON-RPC POST has
+	// no redirect reply, and following one could carry the bearer to another
+	// host. A server with no oauth block keeps the client's default policy, so
+	// its behaviour is the one it had before oauth existed.
+	if resolved.OAuth != nil {
+		c.client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			return fmt.Errorf("mcp: server %q: a POST was redirected to %s: a JSON-RPC POST has no redirect reply", c.name, req.URL.Redacted())
+		}
 	}
 	// A server with an oauth block proves it can get a token before the dial
 	// succeeds, so a server that needs a sign-in fails here with the login
@@ -265,13 +271,19 @@ func (c *mcpHTTP) post(ctx context.Context, m mcpMessage, key string) (json.RawM
 		return nil, fmt.Errorf("mcp: server %q: encode: %w", c.name, err)
 	}
 	var last error
+	// One refresh per request: a retried attempt that meets another 401 refreshes
+	// no second time, and returns the login prompt instead.
+	refreshed := false
 	for attempt := 0; attempt <= mcpHTTPRetries; attempt++ {
 		if attempt > 0 {
 			if err := sleepContext(ctx, mcpHTTPBackoff<<attempt); err != nil {
 				return nil, err
 			}
 		}
-		raw, retry, err := c.attempt(ctx, body, m.Method, key)
+		raw, retry, did, err := c.attempt(ctx, body, m.Method, key, !refreshed)
+		if did {
+			refreshed = true
+		}
 		if err == nil {
 			return raw, nil
 		}
@@ -283,31 +295,38 @@ func (c *mcpHTTP) post(ctx context.Context, m mcpMessage, key string) (json.RawM
 	return nil, last
 }
 
-// attempt is one POST. retry reports a reply sin may try again.
-func (c *mcpHTTP) attempt(ctx context.Context, body []byte, method, key string) (json.RawMessage, bool, error) {
+// attempt is one POST. retry reports a reply sin may try again, and did reports
+// that this attempt spent the request's one refresh, so the caller can refuse a
+// second.
+func (c *mcpHTTP) attempt(ctx context.Context, body []byte, method, key string, canRefresh bool) (json.RawMessage, bool, bool, error) {
 	token, err := c.authToken(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	raw, retry, unauthorized, err := c.post1(ctx, body, method, key, token)
 	if err != nil || !unauthorized {
-		return raw, retry, err
+		return raw, retry, false, err
 	}
-	// A 401 on an oauth server: refresh once and retry this request once. A
-	// second 401, or a refresh that cannot succeed, is the login prompt, not a
-	// raw status.
-	refreshed, err := c.refreshToken(ctx)
+	if !canRefresh {
+		// The request already refreshed once and met another 401: the stored
+		// credential is no good, and a second refresh cannot change that.
+		return nil, false, false, mcpOAuthNeedsLogin(c.name, "the server refused the refreshed token")
+	}
+	// A 401 on an oauth server: refresh once and retry this request once. The
+	// refresh is told which token was refused, so a token another process
+	// already replaced is reused instead of spending the refresh token again.
+	refreshed, err := c.refreshToken(ctx, token)
 	if err != nil {
-		return nil, false, err
+		return nil, false, true, err
 	}
 	raw, retry, unauthorized, err = c.post1(ctx, body, method, key, refreshed)
 	if err != nil {
-		return raw, retry, err
+		return raw, retry, true, err
 	}
 	if unauthorized {
-		return nil, false, mcpOAuthNeedsLogin(c.name, "the server refused the token twice")
+		return nil, false, true, mcpOAuthNeedsLogin(c.name, "the server refused the token twice")
 	}
-	return raw, retry, nil
+	return raw, retry, true, nil
 }
 
 // post1 sends one POST with the bearer token, and reports a 401 separately so

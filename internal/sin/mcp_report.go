@@ -102,9 +102,14 @@ func writeMCPOAuth(w io.Writer, o *MCPOAuth) {
 
 // writeMCPOAuthState prints where the server's sign-in stands, read from the
 // store: signed in with a rounded time left, expired with the login remedy, or
-// signed out with the same remedy. Never a token, and never an expiry timestamp
-// that could be mistaken for one.
+// signed out with the same remedy. A store that does not parse says so and names
+// its path, so a damaged file is never reported as a plain sign-out. Never a
+// token, and never an expiry timestamp that could be mistaken for one.
 func writeMCPOAuthState(w io.Writer, s MCPServer) {
+	if _, err := loadMCPAuth(); err != nil {
+		fmt.Fprintf(w, "  %-8s %s\n", "auth", "store unreadable: run "+mcpOAuthLoginRemedy(s.Name)+" ("+MCPAuthPath()+")")
+		return
+	}
 	if mcpAuthSignedOut(s) {
 		fmt.Fprintf(w, "  %-8s %s\n", "auth", "signed out: run "+mcpOAuthLoginRemedy(s.Name))
 		return

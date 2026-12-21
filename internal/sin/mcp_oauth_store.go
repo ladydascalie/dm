@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // mcpAuthFile is one server's stored credential: what a sign-in produced and
@@ -112,6 +113,25 @@ func mcpAuthLockPath() string {
 	return filepath.Join(stateHome(), "sin", "mcp-auth.lock")
 }
 
+// mcpAuthCorruptError is a credential store that does not parse. It names the
+// path, because the repair is a move of that file, and it never resets the file
+// itself: the bytes may hold a refresh token someone can recover by hand.
+type mcpAuthCorruptError struct {
+	// Path is the file that does not parse.
+	Path string
+	// Err is what the parse said. It carries no bytes of the file.
+	Err error
+}
+
+// Error names the path and the fault, and the repair that keeps the bytes: a
+// door that has a sign-in remedy of its own adds the login command beside it.
+func (e *mcpAuthCorruptError) Error() string {
+	return fmt.Sprintf("mcp auth: %s does not parse: %v (move that file aside)", e.Path, e.Err)
+}
+
+// Unwrap keeps the parse error reachable.
+func (e *mcpAuthCorruptError) Unwrap() error { return e.Err }
+
 // loadMCPAuth reads the store. A missing file is an empty store, not an error.
 // A file that does not parse is an error naming the path, never a silent reset:
 // losing a refresh token with no message would be worse than refusing. A file
@@ -133,7 +153,7 @@ func loadMCPAuth() (mcpAuthFile, error) {
 		return f, nil
 	}
 	if err := json.Unmarshal(raw, &f.entries); err != nil {
-		return mcpAuthFile{}, fmt.Errorf("mcp auth: %s does not parse: %w", path, err)
+		return mcpAuthFile{}, &mcpAuthCorruptError{Path: path, Err: err}
 	}
 	if f.entries == nil {
 		f.entries = map[string]mcpAuthEntry{}
@@ -322,4 +342,26 @@ func mcpAuthEntryFor(s MCPServer) (mcpAuthEntry, bool) {
 func mcpAuthSignedOut(s MCPServer) bool {
 	e, ok := mcpAuthEntryFor(s)
 	return !ok || e.AccessToken == "" && e.RefreshToken == ""
+}
+
+// quarantineMCPAuth moves a store that does not parse aside, so a login can
+// write a fresh one. It returns the path the damaged file was moved to, empty
+// when the file parsed. The bytes are moved, never deleted: the file may hold a
+// refresh token someone can recover by hand. Only a login calls this, because
+// only a login is an explicit request that overwrites a damaged file.
+func quarantineMCPAuth(now time.Time) (string, error) {
+	path := MCPAuthPath()
+	_, err := loadMCPAuth()
+	if err == nil {
+		return "", nil
+	}
+	var corrupt *mcpAuthCorruptError
+	if !errors.As(err, &corrupt) {
+		return "", err
+	}
+	aside := path + ".corrupt-" + now.UTC().Format("20060102T150405Z")
+	if err := os.Rename(path, aside); err != nil {
+		return "", fmt.Errorf("mcp auth: move %s aside: %w", path, err)
+	}
+	return aside, nil
 }

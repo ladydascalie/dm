@@ -71,6 +71,9 @@ type mcpRuntimeMCP struct {
 	scopeChallenge string
 	// always401 makes every request answer 401, whatever the bearer is.
 	always401 bool
+	// statusScript answers each POST in order with these statuses before
+	// resuming normal service, so a test can script a 401, a 503 and another 401.
+	statusScript []int
 }
 
 // newMCPRuntimeMCP starts the server and closes it with the test.
@@ -96,6 +99,19 @@ func newMCPRuntimeMCP(t *testing.T) *mcpRuntimeMCP {
 		if m.scopeChallenge != "" {
 			w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="`+m.scopeChallenge+`"`)
 			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if len(m.statusScript) > 0 {
+			status := m.statusScript[0]
+			m.mu.Lock()
+			if len(m.statusScript) > 0 {
+				m.statusScript = m.statusScript[1:]
+			}
+			m.mu.Unlock()
+			if status == http.StatusUnauthorized {
+				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+m.resourceMetadata()+`"`)
+			}
+			w.WriteHeader(status)
 			return
 		}
 		if m.always401 {

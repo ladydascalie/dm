@@ -369,11 +369,11 @@ A server that signs in with OAuth carries an `oauth` object. OAuth is HTTP only,
 
 `cimd` is refused: sin publishes no Client ID Metadata Document, and a document URL works as a plain `clientId`. A `callbackUrl` and a `callbackPort` that name different ports are refused. Any URL field must be https, except http on loopback, and a `callbackUrl` on another host is refused.
 
-`dm sin --mcp` prints the `oauth` block as sources, not values. The client reads `client dynamic` or `client <id>`, the callback reads the URL or the port it binds, and the secret prints the way a `!command` header value does, as its redaction marker. The resolved secret never reaches the report.
+`dm sin --mcp` prints the `oauth` block as sources, not values. The client reads `client dynamic` or `client <id>`, the callback reads the URL or the port it binds, and a `!command` secret prints as its redaction marker. Any other secret prints in clear, the same way a literal `env` or header value does: a literal secret in that file therefore reaches the report. The resolved secret never reaches the report.
 
 Two verbs sign a server in and out: `dm mcp login <server>` and `dm mcp logout <server>`. A login discovers the authorization server, registers sin as a client when the server allows it and the block names no `clientId`, prints the authorization URL, opens the browser unless `--no-browser` is given, and waits for the redirect on a loopback listener. The wait is bounded by `--timeout`, five minutes by default. A browser that cannot open is not an error: the printed URL is the fallback, and the flow keeps waiting. A registration is reused while its callback URI is the same, so a changed `callbackPort` registers again. A server with no `registration_endpoint` and no `clientId` is refused, and the refusal names the `clientId` key.
 
-The credential lives in `<state>/mcp-auth.json` at mode 0600, keyed by server name and URL, so two names for one URL sign in separately and one name for a changed URL starts clean. A store file that does not parse is an error naming the path, never a silent reset: losing a refresh token with no message is worse than refusing.
+The credential lives in `<state>/mcp-auth.json` at mode 0600, keyed by server name and URL, so two names for one URL sign in separately and one name for a changed URL starts clean. A store file that does not parse is an error naming the path and the remedy, never a silent reset: losing a refresh token with no message is worse than refusing. `dm mcp login <server>` is the way out: it moves the damaged file aside to `<state>/mcp-auth.json.corrupt-<UTC time>` rather than deleting it, then signs in and writes a fresh store. Every other door reports the error and leaves the file alone.
 
 `dm mcp logout <server>` removes one server's stored credential and says so. A server with no credential is a success with a message, because a logout has nothing to undo.
 
@@ -383,7 +383,7 @@ A 403 whose `WWW-Authenticate` names a `scope` is a different thing: the token i
 
 `dm sin --mcp` adds an `auth` row for an `oauth` server, read from the store: `auth     signed in, expires in 2h`, `auth     expired: run dm mcp login <server>`, or `auth     signed out: run dm mcp login <server>`. The time is rounded to hours, minutes or seconds, so the row never prints an expiry timestamp. Never a token.
 
-No door prints a credential. The access token, the refresh token and the client secret reach no report, no log line, no span attribute and no error string: an error names the server, the method and the status, and a scope refusal names the scope. A `clientSecret` written as a `!command` prints as its redaction marker, the same way a `!command` header value does, and the resolved value never appears anywhere.
+The access token and the refresh token reach no report, no log line, no span attribute and no error string: an error names the server, the method and the status, and a scope refusal names the scope. A resolved `clientSecret` never reaches the report either. The source of a `clientSecret` follows the rule every other value in the file follows: a `!command` prints as its redaction marker, and any other value prints in clear, so write it as a `!command` or a `${VAR}` whose variable holds it.
 
 Each server's tools reach the model in one of four ways.
 

@@ -123,6 +123,12 @@ func MCPOAuthLogin(ctx context.Context, s MCPServer, opts MCPLoginOptions) error
 	if timeout <= 0 {
 		timeout = defaultMCPLoginTimeout
 	}
+	// A damaged store is moved aside first, so a login the operator asked for is
+	// the way out of it: the error message names this command, and this command
+	// has to work. The damaged bytes are kept, never deleted.
+	if _, err := quarantineMCPAuth(time.Now()); err != nil {
+		return &MCPOAuthLoginError{Server: s.Name, Err: err}
+	}
 	// A login that ends for any reason clears the pending state it wrote, so a
 	// half-finished sign-in never sits in the store looking live.
 	defer func() { _ = clearMCPAuthPending(s.Name, s.URL) }()
@@ -548,16 +554,18 @@ func mcpOAuthScope(oauth *MCPOAuth, dis resolvedOAuth) string {
 	return strings.Join(dis.ScopesSupported, " ")
 }
 
-// mcpOAuthHTTPClient is the client a token or registration POST uses. A
-// redirect is refused unless it stays https or loopback: a token POST carries a
-// code or a secret and must never be forwarded to another host.
+// mcpOAuthHTTPClient is the client a token or registration POST uses. Every
+// redirect is refused, not only one to another host: a token POST carries a
+// code, a refresh token or a client secret in its body, and Go resends that
+// body to wherever a 307 or 308 points. A token endpoint has no redirect reply
+// to give, so a refusal costs nothing and a followed redirect could leak the
+// credential.
 func mcpOAuthHTTPClient() *http.Client {
 	return &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) > 1 {
-				return errors.New("stopped after 1 redirect")
-			}
-			return checkMCPOAuthEndpoint(req.URL.String())
+		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
+			// The scheme, host and path only: a redirect target may carry a
+			// query, and a refusal must print no part of one.
+			return fmt.Errorf("a credential POST was redirected to %s://%s: it is never forwarded", req.URL.Scheme, req.URL.Host)
 		},
 	}
 }
@@ -682,6 +690,16 @@ func (c *mcpOAuthCallback) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	// The state is checked first, before anything in the query is believed. A
+	// bare GET with ?error= and no state would otherwise end a waiting login,
+	// and any local process can send one.
+	if !c.matchesState(q.Get("state")) {
+		// A wrong state is answered with a page, and the wait goes on: a later
+		// request with the right state is still the login's.
+		writeMCPOAuthPage(w, http.StatusBadRequest, "Sign-in refused",
+			"That link carried the wrong state. Start the login again.")
+		return
+	}
 	if errCode := q.Get("error"); errCode != "" {
 		msg := errCode
 		if desc := q.Get("error_description"); desc != "" {
@@ -690,14 +708,7 @@ func (c *mcpOAuthCallback) serve(w http.ResponseWriter, r *http.Request) {
 		c.fail(w, fmt.Errorf("the authorization server refused: %s", msg))
 		return
 	}
-	if !c.matchesState(q.Get("state")) {
-		// A wrong state is answered with a page, and the wait goes on: a later
-		// request with the right state is still the login's.
-		writeMCPOAuthPage(w, http.StatusBadRequest, "Sign-in refused",
-			"That link carried the wrong state. Start the login again.")
-		return
-	}
-	if iss := q.Get("iss"); iss != "" && strings.TrimSuffix(iss, "/") != strings.TrimSuffix(c.issuer, "/") {
+	if iss := q.Get("iss"); iss != "" && !mcpOAuthIssuerSame(iss, c.issuer) {
 		c.fail(w, fmt.Errorf("the callback's iss %q does not match the authorization server %q", iss, c.issuer))
 		return
 	}
@@ -768,18 +779,25 @@ func writeMCPOAuthPage(w http.ResponseWriter, status int, heading, line string) 
 // second sees what the first stored and returns it. A token that is still valid
 // is returned without a POST.
 func mcpOAuthRefresh(ctx context.Context, s MCPServer, dis resolvedOAuth) (mcpOAuthToken, error) {
-	return mcpOAuthRefreshNow(ctx, s, dis, false)
+	return mcpOAuthRefreshNow(ctx, s, dis, "")
 }
 
-// mcpOAuthRefreshForced refreshes even when the stored token still looks good:
-// a server that answered 401 has said the token is no good whatever its expiry.
-func mcpOAuthRefreshForced(ctx context.Context, s MCPServer, dis resolvedOAuth) (mcpOAuthToken, error) {
-	return mcpOAuthRefreshNow(ctx, s, dis, true)
+// mcpOAuthRefreshForced refreshes after the server answered 401 with the token
+// the transport sent. It skips the still-good shortcut, because the server has
+// said the token is no good whatever its expiry. The refused token is read
+// under the lock: a token another process already replaced is returned instead
+// of spending the refresh token a second time.
+func mcpOAuthRefreshForced(ctx context.Context, s MCPServer, dis resolvedOAuth, refused string) (mcpOAuthToken, error) {
+	return mcpOAuthRefreshNow(ctx, s, dis, refused)
 }
 
-// mcpOAuthRefreshNow is the refresh both doors use. force skips the still-good
-// shortcut, so a 401 the server already sent reaches the token endpoint.
-func mcpOAuthRefreshNow(ctx context.Context, s MCPServer, dis resolvedOAuth, force bool) (mcpOAuthToken, error) {
+// mcpOAuthRefreshNow is the refresh both doors use. refused is the token the
+// server answered 401 with, empty when the caller has not sent one and wants a
+// usable token back. A non-empty refused token skips the still-good shortcut and
+// makes the re-read under the lock decide: a different stored token means
+// another process refreshed it already.
+func mcpOAuthRefreshNow(ctx context.Context, s MCPServer, dis resolvedOAuth, refused string) (mcpOAuthToken, error) {
+	force := refused != ""
 	if s.URL == "" || s.Command != "" {
 		return mcpOAuthToken{}, &MCPOAuthLoginError{Server: s.Name, Err: errors.New("oauth is HTTP only: this server speaks stdio")}
 	}
@@ -791,7 +809,7 @@ func mcpOAuthRefreshNow(ctx context.Context, s MCPServer, dis resolvedOAuth, for
 	if !force {
 		f, err := loadMCPAuth()
 		if err != nil {
-			return mcpOAuthToken{}, &MCPOAuthLoginError{Server: s.Name, Err: err}
+			return mcpOAuthToken{}, mcpAuthStoreFailure(s, err)
 		}
 		if e, ok := f.entry(s.Name, s.URL); ok && e.AccessToken != "" && mcpOAuthTokenGood(e, time.Now()) {
 			return mcpOAuthToken{AccessToken: e.AccessToken, TokenType: "Bearer", RefreshToken: e.RefreshToken, Scope: e.Scope}, nil
@@ -808,7 +826,7 @@ func mcpOAuthRefreshNow(ctx context.Context, s MCPServer, dis resolvedOAuth, for
 	err = withMCPAuthLock(func() error {
 		f, err := loadMCPAuth()
 		if err != nil {
-			return err
+			return mcpAuthStoreFailure(s, err)
 		}
 		e, ok := f.entry(s.Name, s.URL)
 		if !ok || e.AccessToken == "" && e.RefreshToken == "" {
@@ -820,8 +838,24 @@ func mcpOAuthRefreshNow(ctx context.Context, s MCPServer, dis resolvedOAuth, for
 			out = mcpOAuthToken{AccessToken: e.AccessToken, TokenType: "Bearer", RefreshToken: e.RefreshToken, Scope: e.Scope}
 			return nil
 		}
+		if force && e.AccessToken != "" && e.AccessToken != refused && mcpOAuthTokenGood(e, time.Now()) {
+			// Another process refreshed while this one waited for the lock: the
+			// stored token is not the one the server refused, and it is good.
+			out = mcpOAuthToken{AccessToken: e.AccessToken, TokenType: "Bearer", RefreshToken: e.RefreshToken, Scope: e.Scope}
+			return nil
+		}
 		if e.RefreshToken == "" {
 			return mcpOAuthNeedsLogin(s.Name, "the stored token expired and no refresh token was granted")
+		}
+		// A refresh token belongs to the authorization server that issued it. A
+		// metadata document that now names another issuer or another token
+		// endpoint means this credential is not for that server: spending it
+		// would hand one server's refresh token to another.
+		if e.Issuer != "" && dis.Issuer != "" && !mcpOAuthIssuerSame(e.Issuer, dis.Issuer) {
+			return mcpOAuthNeedsLogin(s.Name, fmt.Sprintf("the stored credential was issued by %s, and the authorization server is now %s", e.Issuer, dis.Issuer))
+		}
+		if e.TokenEndpoint != "" && dis.TokenEndpoint != "" && e.TokenEndpoint != dis.TokenEndpoint {
+			return mcpOAuthNeedsLogin(s.Name, fmt.Sprintf("the stored credential was issued for token endpoint %s, and it is now %s", e.TokenEndpoint, dis.TokenEndpoint))
 		}
 		client := mcpOAuthIdentity{id: e.ClientID, secret: e.ClientSecret}
 		if oauth != nil && oauth.ClientID != "" {
@@ -879,4 +913,29 @@ func mcpOAuthTokenGood(e mcpAuthEntry, now time.Time) bool {
 		return true
 	}
 	return time.Unix(e.ExpiresAt, 0).After(now.Add(mcpOAuthRefreshSkew))
+}
+
+// mcpOAuthIssuerSame compares two issuer values with trailing slashes trimmed,
+// because URL parsing adds one to a bare origin.
+func mcpOAuthIssuerSame(a, b string) bool {
+	return strings.TrimSuffix(a, "/") == strings.TrimSuffix(b, "/")
+}
+
+// mcpAuthStoreFailure wraps a store error with the sign-in remedy, so a door
+// that needs a sign-in says the same thing whatever went wrong, and the cause
+// stays readable beside it.
+func mcpAuthStoreFailure(s MCPServer, err error) error {
+	if err == nil {
+		return nil
+	}
+	var le *MCPOAuthLoginError
+	if errors.As(err, &le) {
+		return err
+	}
+	return &MCPOAuthLoginError{
+		Server: s.Name,
+		Remedy: mcpOAuthLoginRemedy(s.Name),
+		Detail: err.Error(),
+		Err:    errors.New("needs sign-in"),
+	}
 }

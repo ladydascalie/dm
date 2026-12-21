@@ -37,10 +37,11 @@ func (c *mcpHTTP) authToken(ctx context.Context) (string, error) {
 	return tok.AccessToken, nil
 }
 
-// refreshToken gets a fresh token after the server answered 401. It forces the
-// refresh: a token whose expiry still looks good has just been refused, so the
-// stored expiry is not the truth about it.
-func (c *mcpHTTP) refreshToken(ctx context.Context) (string, error) {
+// refreshToken gets a fresh token after the server answered 401 with refused. It
+// forces the refresh: a token whose expiry still looks good has just been
+// refused, so the stored expiry is not the truth about it. refused rides through
+// to the re-read under the lock, so a token another process replaced is reused.
+func (c *mcpHTTP) refreshToken(ctx context.Context, refused string) (string, error) {
 	if c.server.OAuth == nil {
 		return "", nil
 	}
@@ -48,7 +49,7 @@ func (c *mcpHTTP) refreshToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	tok, err := mcpOAuthRefreshForced(ctx, c.server, dis)
+	tok, err := mcpOAuthRefreshForced(ctx, c.server, dis, refused)
 	if err != nil {
 		return "", err
 	}
