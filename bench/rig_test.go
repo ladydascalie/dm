@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,7 +34,9 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	removeSharedDM()
+	os.Exit(code)
 }
 
 // TestRigJSONL is the rig's accept proof: a two-pane, ten-second soak emits ten
@@ -194,15 +199,89 @@ func TestProduceHoldsTheRate(t *testing.T) {
 	}
 }
 
-// buildDM builds the dm binary the rig starts its session with. The test runs
+// buildCount counts every `go build` this test binary runs, so a test can
+// prove a second caller adds none.
+var buildCount atomic.Int64
+
+// The shared build. The rig builds dm once per call site and the suite has ten
+// of them; one build per test binary, in one directory under the system temp
+// root, and each caller links to it.
+var (
+	sharedDMMu   sync.Mutex
+	sharedDMDir  string // created on the first build, removed by TestMain
+	sharedDMPath string // the one built binary, empty until built
+)
+
+// sharedDM builds dm once and returns the path of that one build. The test runs
 // in bench/, so the module root is one level up.
-func buildDM(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "dm")
+func sharedDM() (string, error) {
+	sharedDMMu.Lock()
+	defer sharedDMMu.Unlock()
+	if sharedDMPath != "" {
+		return sharedDMPath, nil
+	}
+	dir, err := os.MkdirTemp("", "dmbuild-bench-")
+	if err != nil {
+		return "", err
+	}
+	sharedDMDir = dir
+	bin := filepath.Join(dir, "dm")
 	cmd := exec.Command("go", "build", "-o", bin, ".")
 	cmd.Dir = ".."
+	buildCount.Add(1)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build dm: %v\n%s", err, out)
+		return "", fmt.Errorf("build dm: %v\n%s", err, out)
+	}
+	sharedDMPath = bin
+	return bin, nil
+}
+
+// removeSharedDM removes the shared build directory. TestMain calls it after
+// the last test, so a run leaves nothing under the temp root.
+func removeSharedDM() {
+	sharedDMMu.Lock()
+	dir := sharedDMDir
+	sharedDMMu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+}
+
+// linkDM gives a test its own path to the shared build, by hard link so the
+// 40 MB file is one inode rather than one copy per caller. A link fails only
+// when the test's temp dir sits on another filesystem, and a copy is the only
+// way across. Nothing writes through the link in place: a test that replaces
+// its own path swaps that directory entry and leaves the shared inode alone.
+func linkDM(shared, dir string) (string, error) {
+	dst := filepath.Join(dir, "dm")
+	if err := os.Link(shared, dst); err == nil {
+		return dst, nil
+	}
+	info, err := os.Stat(shared)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(shared)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dst, data, info.Mode().Perm()); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// buildDM builds the dm binary the rig starts its session with. The build runs
+// once per test binary; this returns a link to it in the test's own temp dir.
+func buildDM(t *testing.T) string {
+	t.Helper()
+	shared, err := sharedDM()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	bin, err := linkDM(shared, t.TempDir())
+	if err != nil {
+		t.Fatalf("link the shared build: %v", err)
 	}
 	return bin
 }

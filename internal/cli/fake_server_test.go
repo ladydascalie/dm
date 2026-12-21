@@ -163,5 +163,7 @@ func TestMain(m *testing.M) {
 			os.Exit(3)
 		}
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	removeSharedDM()
+	os.Exit(code)
 }

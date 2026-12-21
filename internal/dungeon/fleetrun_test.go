@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -1123,21 +1125,141 @@ func TestLandAllKeepsAllWithADispatchFlag(t *testing.T) {
 	}
 }
 
+// buildCount counts every `go build` this test binary runs, so a test can
+// prove a second caller adds none.
+var buildCount atomic.Int64
+
+// The shared build: one build per test binary, in one directory under the
+// system temp root, linked into each caller's own temp dir. The file is named
+// dungeon, because argv[0] is what makes dm answer the plan verbs.
+var (
+	sharedDungeonMu   sync.Mutex
+	sharedDungeonDir  string // created on the first build, removed by TestMain
+	sharedDungeonPath string // the one built binary, empty until built
+)
+
+// sharedDungeon builds the binary a signal test needs once and returns the path
+// of that one build. The in-process run() cannot be signalled, and the finding
+// is about what a real process does. The package is dm and the file is named
+// dungeon, because argv[0] is what makes dm answer the plan verbs: there is no
+// second main to build.
+func sharedDungeon() (string, error) {
+	sharedDungeonMu.Lock()
+	defer sharedDungeonMu.Unlock()
+	if sharedDungeonPath != "" {
+		return sharedDungeonPath, nil
+	}
+	dir, err := os.MkdirTemp("", "dmbuild-dungeon-")
+	if err != nil {
+		return "", err
+	}
+	sharedDungeonDir = dir
+	bin := filepath.Join(dir, "dungeon")
+	cmd := exec.Command("go", "build", "-o", bin, "dm")
+	buildCount.Add(1)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build: %v\n%s", err, out)
+	}
+	sharedDungeonPath = bin
+	return bin, nil
+}
+
+// removeSharedDungeon removes the shared build directory. TestMain calls it
+// after the last test, so a run leaves nothing under the temp root.
+func removeSharedDungeon() {
+	sharedDungeonMu.Lock()
+	dir := sharedDungeonDir
+	sharedDungeonMu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+}
+
+// linkDungeon gives a test its own path to the shared build, by hard link so
+// the 40 MB file is one inode rather than one copy per caller. A link fails
+// only when the test's temp dir sits on another filesystem, and a copy is the
+// only way across. Nothing writes through the link in place: a test that
+// replaces its own path swaps that directory entry and leaves the shared inode
+// alone.
+func linkDungeon(shared, dir string) (string, error) {
+	dst := filepath.Join(dir, "dungeon")
+	if err := os.Link(shared, dst); err == nil {
+		return dst, nil
+	}
+	info, err := os.Stat(shared)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(shared)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dst, data, info.Mode().Perm()); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
 // buildDungeon builds the binary a signal test needs: the in-process run()
 // cannot be signalled, and the finding is about what a real process does. The
-// package is dm and the file is named dungeon, because argv[0] is what makes dm
-// answer the plan verbs: there is no second main to build.
+// build runs once per test binary; this returns a link to it in the test's own
+// temp dir.
 func buildDungeon(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("the go tool is needed to build a binary a test can signal")
 	}
-	bin := filepath.Join(t.TempDir(), "dungeon")
-	cmd := exec.Command("go", "build", "-o", bin, "dm")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
+	shared, err := sharedDungeon()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	bin, err := linkDungeon(shared, t.TempDir())
+	if err != nil {
+		t.Fatalf("link the shared build: %v", err)
 	}
 	return bin
+}
+
+// TestBuildOnce is the regression the shared build answers: a second caller
+// builds nothing. It is sequential on purpose, so no other test moves
+// buildCount while this one reads it.
+func TestBuildOnce(t *testing.T) {
+	a := buildDungeon(t)
+	first := buildCount.Load()
+	if first < 1 {
+		t.Fatal("buildDungeon did not build: the count is 0")
+	}
+	b := buildDungeon(t)
+	if got := buildCount.Load(); got != first {
+		t.Fatalf("a second buildDungeon moved the count from %d to %d: it must build once per test binary", first, got)
+	}
+	shared, err := sharedDungeon()
+	if err != nil {
+		t.Fatalf("shared build: %v", err)
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		t.Fatalf("stat %s: %v", a, err)
+	}
+	fb, err := os.Stat(b)
+	if err != nil {
+		t.Fatalf("stat %s: %v", b, err)
+	}
+	fs, err := os.Stat(shared)
+	if err != nil {
+		t.Fatalf("stat %s: %v", shared, err)
+	}
+	if !os.SameFile(fa, fs) || !os.SameFile(fb, fs) {
+		t.Fatal("the caller's binary is not a link to the shared build")
+	}
+	if a == b {
+		t.Fatalf("two callers share one path %s", a)
+	}
+	// The file is named dungeon: argv[0] is what makes dm answer the plan
+	// verbs, so the name is part of the contract, not a detail.
+	if filepath.Base(a) != "dungeon" {
+		t.Fatalf("the built binary is named %q, want dungeon", filepath.Base(a))
+	}
 }
 
 // waitForPid waits for a file a gate writes when it starts.
