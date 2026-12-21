@@ -111,10 +111,14 @@ commit was stamped, otherwise `0.4.0+abc1234`
 (`internal/version/version.go#String`).
 
 `version.IsRelease` accepts a bare semantic version: three dot-separated
-integers, an optional `-prerelease` and an optional `+build`, with no leading
-`v` (`internal/version/version.go#IsRelease`). `version.Compare` orders two of
-them (`internal/version/version.go#Compare`). A prerelease sorts below the
-release it belongs to, and build metadata is ignored. Each numeric field
+integers, an optional `-prerelease` or git-describe stamp, and an optional
+`+build`, with no leading `v` (`internal/version/version.go#IsRelease`).
+`version.Compare` orders two of them (`internal/version/version.go#Compare`). A
+prerelease sorts below the release it belongs to, and build metadata is
+ignored. A git-describe suffix of the form `<digits>-g<hex>` is a distance past
+its base tag, not a prerelease, so it sorts above the release it was stamped
+from and above a prerelease of that same base; two stamps on one base order by
+distance (`internal/version/version.go#describeDistance`). Each numeric field
 compares as a number, so 0.2.0 is below 0.10.0. When either side does not parse,
 Compare falls back to string comparison rather than guess.
 
@@ -153,9 +157,13 @@ that will not move.
 The verb reads the newest release from the releases base. `runUpgrade` strips
 the leading `v` from the tag (`internal/cli/upgrade.go#runUpgrade`,
 `internal/release/release.go#Reader.Latest`). When the latest tag is not newer,
-it reports `dm <version> is current` and stops. `--force` reinstalls the same
-release instead of stopping. `--check` prints either `dm <version> is current`
-or `dm <version> to <to> is available`, and exits 0 without writing anything.
+it reports `dm <version> is current` and stops. A git-describe stamp names
+commits past its base tag, so it compares above that tag and `dm upgrade`
+reports a build one commit past `v0.19.0` as current rather than reinstalling
+0.19.0 over it (`internal/version/version.go#describeDistance`). `--force`
+reinstalls the same release instead of stopping. `--check` prints either `dm
+<version> is current` or `dm <version> to <to> is available`, and exits 0
+without writing anything.
 
 An install runs these steps in this order
 (`internal/cli/upgrade.go#installRelease`):
@@ -236,13 +244,19 @@ release read left `Latest` empty, stays fresh for one hour
 retry on every attach. `updateFresh` is the rule, and an absent `CheckedAt` is
 stale (`internal/client/update.go#updateFresh`).
 
-The notice is `dm <latest> is out, run dm upgrade`. It is quiet unless the
-cached latest is a newer release than the running version. It is also quiet
-when that version was announced within 24 hours
+The notice is `dm <latest> is out, run dm upgrade`. It prints on one condition
+and stays quiet on every other: the cached latest is a newer release than the
+running version, and that version was not announced within the day
 (`internal/client/update.go#updateNotice`,
 `internal/client/update.go#updateNoticeTTL`). Announcing records the version and
 the day in the cache. The line then lands once per version per day, not once per
 attach. A cache write that fails is ignored.
+
+| the notice | because |
+| --- | --- |
+| prints `dm <latest> is out, run dm upgrade` | the cached latest compares above the running version, past the day's record |
+| stays quiet for a describe stamp of the cached latest | `0.19.0-1-g306f7fa1` is one commit past the tag, so the build is newer than 0.19.0 (`internal/version/version.go#Compare`) |
+| stays quiet for a `dev` build, a missing cache, or a latest that is not a release | there is no pair of releases to compare |
 
 The refresh is skipped, and `update.json` is left alone, when any of these holds
 (`internal/client/update.go#shouldCheck`):
