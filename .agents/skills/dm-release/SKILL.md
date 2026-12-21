@@ -77,16 +77,23 @@ then `gh run watch`: `git push origin main`,
 The manual commands, for a reader who needs to run one at a time:
 
 ```sh
-make release-check                               # version + release tests, then the four builds
-go test -p 2 -parallel 2 ./...                   # the repo check, golden docs included
-(cd out && sha256sum -c checksums.txt)           # four OK
-VERSION=<next> make dist                         # the same four with the real stamp
-bash scripts/release-notes.sh "$prev" "v<next>"  # read the body before it is public
+make release-check                                     # version + release tests, then the four builds
+scripts/test-scope.sh go test -p 2 -parallel 2 ./...   # the repo check, golden docs included
+(cd out && sha256sum -c checksums.txt)                 # four OK
+VERSION=<next> make dist                               # the same four with the real stamp
+bash scripts/release-notes.sh "$prev" "v<next>"        # read the body before it is public
 ```
 
-Cap the repo test run at `-p 2 -parallel 2`, which is what `make release` does.
-Every blackbox harness builds dm once, so an uncapped `./...` on a big machine
-starts dozens of builds at once and pegs every core.
+Run the repo check through `scripts/test-scope.sh`, which is what `make release`
+does. `-p 2 -parallel 2` alone is not enough: it bounds the packages and the
+tests, not the `go build` processes a test spawns. A blackbox harness builds dm
+once, so an uncapped `./...` on a big machine starts dozens of builds at once.
+The wrapper puts the run in a cgroup with a narrow cpuset: `CPUQuota` is a
+no-op on this kernel (sched_ext), so `AllowedCPUs` is the knob that binds.
+
+`scripts/test-scope.sh` lands with the test-load encounter. On a branch without
+it, both the manual command and the `gate` step take the fallback: the gate
+prints that the run is UNBOUNDED and runs the capped `go test` alone.
 
 `make dist` writes `out/dm_<goos>_<goarch>.tar.gz` and `out/checksums.txt`, and
 removes `out/dm`. A refused pair means the matrix disagrees with

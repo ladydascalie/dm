@@ -16,8 +16,11 @@
 # that is not a step is refused before any step runs.
 #
 # GATE_PARALLEL caps the repo gate: go test -p and -parallel both take it, and
-# it defaults to 2. Each blackbox harness builds dm once, so an uncapped ./...
-# on a big machine pegs every core for minutes.
+# it defaults to 2. That cap does not bound the go build processes a test
+# spawns, so the gate runs under scripts/test-scope.sh when that script is
+# executable: a cgroup with a narrow cpuset. CPUQuota is a no-op on this kernel
+# (sched_ext), so AllowedCPUs is the knob that binds. A tree without the wrapper
+# says so and runs the capped go test alone.
 set -euo pipefail
 
 say() { printf 'release: %s\n' "$*"; }
@@ -233,13 +236,13 @@ page_step() {
 	if [ ! -f "$page" ]; then
 		printf 'release: page: %s is missing. This file is the body the operator reads on the release page, and the workflow publishes it verbatim. Write it, then run this again. The generated body the workflow would use without it:\n' "$page" >&2
 		# The tag does not exist yet, so the notes run over HEAD and the header
-		# names the tag the operator is about to cut. The previous release is
-		# the nearest tag behind HEAD, which is what the workflow resolves with
-		# "git describe --tags --abbrev=0 <tag>^". The highest tag anywhere in
-		# the repository is a different thing and would print the wrong range
-		# when a higher tag sits on a branch HEAD does not descend from.
-		prev_notes=$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)
-		bash scripts/release-notes.sh "$prev_notes" HEAD 2>/dev/null | sed "1s/^## New in HEAD\$/## New in $tag/" >&2 || true
+		# names the tag the operator is about to cut. prev is left for the
+		# notes script to derive: it resolves "git describe --tags --abbrev=0
+		# $tag^", which for a tag about to be cut at HEAD is HEAD^, the same
+		# rule the workflow applies. Passing prev in here would name HEAD's own
+		# tag when one sits there, and print an empty body where the workflow
+		# publishes the commits since the tag behind it.
+		bash scripts/release-notes.sh "" HEAD 2>/dev/null | sed "1s/^## New in HEAD\$/## New in $tag/" >&2 || true
 		exit 1
 	fi
 	say "page: $page exists"
