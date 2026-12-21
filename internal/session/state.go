@@ -32,6 +32,12 @@ type Window struct {
 	// Empty means manual edits own the tree; select-layout next starts at the
 	// first preset then. It survives a restart because state persists it.
 	Layout string `json:"layout,omitempty"`
+	// Scroll lays this window out as one horizontal strip of columns instead
+	// of the split tree: one column per pane, filled from the left, the strip
+	// running past the screen edge. It sits beside Layout because a preset
+	// rebuilds the tree over the same area and this does not. Zero (off) is
+	// the default for older state files.
+	Scroll bool `json:"scroll,omitempty"`
 }
 
 type Workspace struct {

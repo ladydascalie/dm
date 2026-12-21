@@ -437,8 +437,8 @@ func (s *server) setFocusLocked(id string) error {
 // fails and names the direction and the focused pane.
 func (s *server) activeNeighbor(dir string) (string, error) {
 	win := s.st.ActiveWindow()
-	rects := map[string]layout.Rect{}
-	layout.Layout(win.Root, layout.PaneAreaForWithTabBar(s.cols, s.rows, s.railLocked()), s.cfg.Padding(), rects)
+	area := layout.PaneAreaForWithTabBar(s.cols, s.rows, s.railLocked())
+	rects := s.windowRectsLocked(win, area)
 	n := layout.Neighbor(rects, win.Focus, dir)
 	if n == "" {
 		return "", fmt.Errorf("no pane %s of %s", dir, win.Focus)
