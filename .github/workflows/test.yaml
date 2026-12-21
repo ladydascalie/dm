@@ -61,6 +61,12 @@ jobs:
       # (`internal/testutil/suitelock.go`, <DM_STATE>/test.lock), and a runner
       # runs one job on a host of its own. Only two runs on one developer
       # machine can overlap, which is what the lock answers.
+      #
+      # No scripts/test-scope.sh here either, for the same reason: the wrapper
+      # puts the run in a systemd scope so its cpuset and memory are bounded on
+      # one shared desktop, where the go builds a test starts are what took the
+      # machine. A runner is already its own machine and has no operator on it,
+      # so the plain -p 4 -parallel 4 above is the bound it needs.
       - name: test
         run: go test -count=1 -p 4 -parallel 4 ./...
 
