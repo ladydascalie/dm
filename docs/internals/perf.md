@@ -240,6 +240,9 @@ A number from a loaded laptop is noise. These rules are part of the contract.
 - Gate on allocations and on the pass table. Never gate on wall time from a
   shared runner.
 - Never measure inside the session the operator is typing in.
+- A number taken while a test suite runs is noise: `make test` is capped at
+  `TEST_PARALLEL` and holds the machine-wide suite lock, so measure on a quiet
+  machine and not beside a run.
 
 ## Where the rest is
 

@@ -395,6 +395,13 @@ how to wait. The wait is bounded at ten minutes, and a holder that dies has its
 lock dropped by the kernel, so a killed run cannot wedge the box. A script that
 runs the suite takes the same lock with `scripts/test-lock.sh <command>`.
 
+`make test` is also capped at `TEST_PARALLEL` (2 by default): `go test -p
+$(TEST_PARALLEL) -parallel $(TEST_PARALLEL)`, so a run leaves the machine
+usable instead of taking every core. Raise it when you want speed over comfort,
+with `make test TEST_PARALLEL=16` to opt back out. The blackbox package builds
+dm once per run and hard links that one build into each harness, so 114
+harnesses cost one build and one 40 MB inode rather than 114 copies.
+
 ## Where the rest is
 
 - [Durability](durability.md) explains the state root and what survives in it.

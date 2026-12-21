@@ -52,12 +52,17 @@ jobs:
       # checked out. The suite builds its own dm binary and drives it over a
       # pty, so it needs no install step.
       #
+      # -p 4 -parallel 4 is a CI runner, not a desktop: it has its own cores and
+      # no operator typing on it, so a plain number fits here and it does not
+      # read the Makefile's TEST_PARALLEL. Two packages at once and four tests
+      # inside each keeps the runner quick without a memory cliff.
+      #
       # No suite lock here, on purpose: the lock is per machine
       # (`internal/testutil/suitelock.go`, <DM_STATE>/test.lock), and a runner
       # runs one job on a host of its own. Only two runs on one developer
       # machine can overlap, which is what the lock answers.
       - name: test
-        run: go test -count=1 ./...
+        run: go test -count=1 -p 4 -parallel 4 ./...
 
   # The release matrix cross-compiles four targets on a tag. This catches a
   # build that only fails off the runner's own platform, before a tag does.

@@ -14,6 +14,18 @@ GREMLINS_MANIFEST := $(GREMLINS_OUT)/manifest.txt
 
 GO_TEST_PKGS = $(shell go list ./... 2>/dev/null | wc -l)
 
+# TEST_PARALLEL caps one suite run: go test -p and -parallel both take it, so at
+# 2 a run is two packages at once and two tests inside each. A suite that builds
+# binaries must not own every core: the operator's machine is a desktop that
+# runs a game, and the last uncapped run put the load at 36 and stuttered audio.
+# At 4 the box was still at load 18 with two suites overlapping. `make test
+# TEST_PARALLEL=16` opts back out.
+#
+# This line is the one home of the number. A bash gate that cannot read a
+# Makefile variable parses it out of this line, so keep it one line with the
+# value after `?=`.
+TEST_PARALLEL ?= 2
+
 # The release matrix. `make dist` builds and tars every row; the workflow in
 # .github/workflows/release.yaml runs the same four. VERSION stamps the
 # version, and "git describe --tags --always" stands in when it is unset.
@@ -29,8 +41,9 @@ help:
 		note="fail unless the manifest records HEAD (absent: the stored results are the 2026-11-11/12 sweep, 28 of 44 packages, advisory until the next full run)"; \
 	fi; \
 	printf '%-16s %s\n' \
-		test "go test ./... under the suite lock; opt-in gates stay off because:" \
+		test "go test -p TEST_PARALLEL -parallel TEST_PARALLEL ./... under the suite lock; opt-in gates stay off because:" \
 		"" "one suite run at a time per machine: a second waits and is told who holds it; TEST_LOCK_WAIT=0 refuses" \
+		"" "capped at TEST_PARALLEL=$(TEST_PARALLEL) so a run leaves the machine usable; TEST_PARALLEL=16 opts back out" \
 		"" "DM_ESCTEST=1 runs the esctest2 baseline (GPL-2.0, fetched, minutes)" \
 		"" "DM_QRSCAN=1 runs TestQRArtScans, which shells out to zbarimg (not a build dependency)" \
 		"" "TestPaneDaemonHelper skips unless the pane daemon spawns it as its own child" \
@@ -58,10 +71,11 @@ help:
 
 .PHONY: test
 test:
-	@echo "test: go test $(if $(RACE),-race )./... over $(GO_TEST_PKGS) packages, under the machine-wide suite lock"
+	@echo "test: go test $(if $(RACE),-race )-p $(TEST_PARALLEL) -parallel $(TEST_PARALLEL) ./... over $(GO_TEST_PKGS) packages, under the machine-wide suite lock"
 	@echo "test: one suite runs at a time per machine: a second waits and is told who holds it, TEST_LOCK_WAIT=0 refuses instead"
+	@echo "test: capped at TEST_PARALLEL=$(TEST_PARALLEL) so a run leaves the machine usable: make test TEST_PARALLEL=16 opts back out"
 	@echo "test: off by default: DM_ESCTEST=1 (esctest2 baseline: GPL-2.0, fetched, slow), DM_QRSCAN=1 (QR art scan: shells out to zbarimg, not a build dependency), TestPaneDaemonHelper (skips unless the pane daemon spawns it)"
-	./scripts/test-lock.sh go test $(if $(RACE),-race )./...
+	./scripts/test-lock.sh go test $(if $(RACE),-race )-p $(TEST_PARALLEL) -parallel $(TEST_PARALLEL) ./...
 
 # The binary carries the kit with go:embed, and go:embed cannot reach a parent
 # directory, so internal/provision/kit holds a generated mirror of skills/.
