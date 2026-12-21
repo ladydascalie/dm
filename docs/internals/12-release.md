@@ -28,6 +28,10 @@ git tag -a v0.4.0 -m "dm v0.4.0"
 git push origin v0.4.0
 ```
 
+`make release VERSION=<next>` runs every proof before those two commands and
+prints them at the end. [Preparing a release](#preparing-a-release) has the
+steps.
+
 A pushed tag matching `v<major>.<minor>.<patch>` starts
 `.github/workflows/release.yaml`. A `workflow_dispatch` run builds the same four
 archives and publishes nothing: it leaves them on the run.
@@ -91,6 +95,47 @@ pipeline without GitHub. It stamps `VERSION` or `git describe --tags --always`,
 and writes the four tarballs and `checksums.txt` into `out/`.
 `make release-check` runs the release packages' tests first, then builds the
 same matrix.
+
+## Preparing a release
+
+`make release VERSION=<next>` prepares one release and checks mechanically that
+everything is right, so the operator's part is the three git commands it prints.
+It never tags, never pushes and never reaches GitHub. `VERSION` is the next tag,
+`0.20.0` or `v0.20.0`; an empty one is refused with the newest tag and the commit
+subjects since it, and the script never guesses a number. The work is in
+`scripts/release.sh`.
+
+The steps run in this order, each printing one line when it passes and stopping
+at the first refusal:
+
+| step | what it holds | refuses when |
+| --- | --- | --- |
+| shape | the tag against the workflow's tag grammar, and its absence | the tag does not match the shape, or exists locally or on origin |
+| order | the tag above every existing tag, through `version.Compare` | `dm __version-compare` says the new tag is not above the newest one |
+| tree | a clean checkout on `main`, level with `origin/main` | `git status --porcelain` prints a line, the branch is another, or `main` differs from `origin/main` |
+| page | `docs/releases/v<next>.md` exists | the body is missing. The refusal prints the generated body to write from |
+| gate | `go test -p 2 -parallel 2 ./...`, capped | any test fails. Each blackbox harness builds dm once, so an uncapped run pegs every core |
+| contracts | the release and version tests | the tag grammar, the matrix or the nav rows disagree |
+| artifacts | `make dist`, four checksum lines, the stamp inside the tarball | a digest, a count, or the version inside the linux tarball |
+| install | the workflow's stamp over `scripts/install.sh`, then `sh -n` | a stamp line is missing or the script does not parse |
+
+`version.Compare` is what decides the order, not a second semver in bash: the
+script asks the module through a hidden process role,
+`dm __version-compare <a> <b>` (`main.go#versionCompare`). It prints `-1`, `0`
+or `1` and exits 0. The role reads no file and touches no state.
+
+The last step prints the release body and then the commands the operator runs:
+`git push origin main`, `git tag -a v<next> -m "dm v<next>"`, `git push origin
+v<next>`, then `gh run watch`. The branch push comes first so the tag names a
+commit the remote already holds.
+
+`RELEASE_STEPS` names the subset to run, space separated. An empty value, the
+default, runs every step. A caller that already ran the repo gate passes the
+list without `gate`. `GATE_PARALLEL` caps the gate, `go test -p` and `-parallel`
+both take it, and it defaults to 2: each blackbox harness builds dm once, so an
+uncapped `./...` on a big machine starts dozens of builds at once. A refused
+gate names each failing package and the first assertion that failed, not the
+last lines of the log.
 
 ## The version string
 

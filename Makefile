@@ -48,6 +48,7 @@ help:
 		install "go install dm stamped from git describe, then link dungeon to it in the same bin directory" \
 		dist "build and tar $(DIST_PAIRS) into out/, then write out/checksums.txt" \
 		release-check "go test the release packages, then make dist" \
+		release "VERSION=<next>: check the release is ready and print the three git commands; never tags or pushes" \
 		provision-check "fail unless this checkout's extension and skill are linked into the harness" \
 		docs-site "stage the published markdown and build the GitHub Pages site into site/" \
 		hex-vendor "copy the pinned hex theme into docs/assets/hex" \
@@ -260,6 +261,17 @@ dist:
 release-check:
 	go test ./internal/version/ ./internal/release/
 	$(MAKE) dist
+
+# release prepares one release and checks mechanically that everything is right:
+# the tag shape, the version order, the tree, the release page, the repo gate,
+# the release contract tests, the four artifacts, and the installer the workflow
+# stamps. It never tags, never pushes and never reaches GitHub. It prints the
+# three commands the operator runs. VERSION is the next tag, 0.20.0 or v0.20.0.
+# RELEASE_STEPS names the subset to run, space separated; empty is all of them.
+# GATE_PARALLEL caps the repo gate, go test -p and -parallel, default 2.
+.PHONY: release
+release:
+	VERSION='$(VERSION)' RELEASE_STEPS='$(RELEASE_STEPS)' GATE_PARALLEL='$(GATE_PARALLEL)' bash scripts/release.sh
 
 # Local, never a gate: the links live in the operator's home, which CI does not
 # have. A symlink cannot go stale, so this catches a one-time setup state only.
