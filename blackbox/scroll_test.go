@@ -78,6 +78,27 @@ func waitScroll(t *testing.T, a *attachTerm, area paneRect, what string, cond fu
 	}
 }
 
+// waitSessionSize polls the session until its size is cols by rows, so a test
+// that reads the pane area reads it at the size the attach client set rather
+// than the 80x24 a fresh session opens at.
+func waitSessionSize(t *testing.T, h *harness, session string, cols, rows int) {
+	t.Helper()
+	deadline := time.Now().Add(waitBudget)
+	var gotC, gotR int
+	for {
+		snap := snapOf(t, h, session)
+		gotC, gotR = snapInt(snap, "cols"), snapInt(snap, "rows")
+		if gotC == cols && gotR == rows {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the session is %dx%d, never reached the %dx%d the attached client sets within the %s budget",
+				gotC, gotR, cols, rows, waitBudget)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // numberedRows prints the frame with row numbers, so a failure names the row
 // that was wrong.
 func numberedRows(rows []string) string {
@@ -133,10 +154,15 @@ func TestScrollViewport(t *testing.T) {
 	if res := h.rpc(session, map[string]any{"action": "scroll-layout", "on": true}); res["error"] != nil {
 		t.Fatalf("scroll-layout on: %v", res["error"])
 	}
-	area := h.paneAreaOf(session)
-
 	a := startAttach(t, h, session)
 	a.waitContains(t, firstPaint)
+
+	// The session opens at 80x24 and the attach client sizes it to the pty's
+	// 100x30. The pane area the clip window comes from is read after that, not
+	// before: a window read at the old size clips the wrong columns, and whether
+	// the read happened before or after the sizing was a race.
+	waitSessionSize(t, h, session, 100, 30)
+	area := h.paneAreaOf(session)
 
 	// Step 1: the first column is on screen and the last is not.
 	waitScroll(t, a, area, "showed the first column", func(rows []string) bool {
