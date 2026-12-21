@@ -85,6 +85,8 @@ keymap "main" {
     "rename-workspace" "r"
     "set-project" "P"
     "toggle-rail" "b"
+    "pan-left" "H" help "View"
+    "pan-right" "J" help "View"
     "message-box" "m"
     "notification-centre" "N"
     "web-url" "U"

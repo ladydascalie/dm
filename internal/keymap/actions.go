@@ -53,6 +53,8 @@ var builtinActions = map[string]bool{
 	"rename-workspace":    true,
 	"set-project":         true,
 	"toggle-rail":         true,
+	"pan-left":            true,
+	"pan-right":           true,
 	"message-box":         true,
 	"notification-centre": true,
 	"web-url":             true,

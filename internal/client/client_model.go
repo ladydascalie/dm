@@ -380,6 +380,22 @@ type tui struct {
 	// unread marks carry.
 	notifyRecent []box.Entry
 
+	// The camera over a scroll mode strip. pan is the drawn offset, panTo the
+	// target resting: one unit eases pan toward panTo, and until then the two
+	// are equal. strip holds the rects the server sent before translation, in
+	// strip order in stripOrder, with the gap between columns and the whole
+	// strip width. stripSnap is the snapshot those rects came from, so a
+	// snapshot applied twice keeps its first raw rects instead of translating
+	// over the translation. All of it is zero when the window is not in scroll
+	// mode: the rects the server sends are the whole story then.
+	pan        int
+	panTo      int
+	strip      map[string]layout.Rect
+	stripOrder []string
+	stripTotal int
+	stripGap   int
+	stripSnap  *wire.Snapshot
+
 	// rowsig holds one fingerprint per pane content row, so a steady frame
 	// repaints only the rows that moved. laysig is the shape of the picture:
 	// when it changes the next frame repaints whole. last is what the previous
