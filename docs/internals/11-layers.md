@@ -11,7 +11,7 @@ The model is the layer data in `internal/arch/arch.go#Layers`. Top to bottom:
 that reads the model and the package graph, and no package imports it.
 
 A layer may import itself and the layers below it, never upward. The tree holds
-73 packages, 68 of them under `internal/`, and 247 import edges between them.
+74 packages, 69 of them under `internal/`, and 247 import edges between them.
 
 ```mermaid
 flowchart TD
@@ -33,7 +33,7 @@ no edge, because the model lets a tool read domain types and no tool does.
 | services | services, presentation, domain, leaf | `internal/cli`, `internal/client`, `internal/dispatch`, `internal/dungeon`, `internal/fleet`, `internal/pane`, `internal/planweb`, `internal/proxy`, `internal/server`, `internal/transport`, `internal/viewer`, `internal/websession`, `internal/webui` |
 | presentation | presentation, domain, leaf | `internal/boxview`, `internal/clidoc`, `internal/configdoc`, `internal/devview`, `internal/esctest`, `internal/hintbar`, `internal/keymapview`, `internal/markdown`, `internal/palette`, `internal/panel`, `internal/planview`, `internal/rail`, `internal/segment`, `internal/shot`, `internal/sinview`, `internal/switcher`, `internal/testutil`, `internal/tui`, `internal/ui` |
 | domain | domain, leaf | `internal/ask`, `internal/box`, `internal/dev`, `internal/devenv`, `internal/form`, `internal/keymap`, `internal/layout`, `internal/layoutdoc`, `internal/notify`, `internal/osc`, `internal/plan`, `internal/provision`, `internal/secrets`, `internal/session`, `internal/sin`, `internal/theme`, `internal/vt`, `internal/wire` |
-| leaf | nothing | `blackbox`, `internal/browser`, `internal/cells`, `internal/configwrite`, `internal/kdl`, `internal/lesson`, `internal/paths`, `internal/prose`, `internal/provision/kit`, `internal/ptyspawn`, `internal/push`, `internal/redact`, `internal/release`, `internal/sinotel`, `internal/version`, `internal/webshell`, `internal/wlabel` |
+| leaf | nothing | `blackbox`, `internal/browser`, `internal/cells`, `internal/configwrite`, `internal/kdl`, `internal/lesson`, `internal/paths`, `internal/pidsig`, `internal/prose`, `internal/provision/kit`, `internal/ptyspawn`, `internal/push`, `internal/redact`, `internal/release`, `internal/sinotel`, `internal/version`, `internal/webshell`, `internal/wlabel` |
 | tooling | tooling, domain, leaf | `internal/arch`, `internal/archdoc` |
 
 The Packages column drops the `dm/` module prefix, so `blackbox` is
@@ -147,6 +147,12 @@ imports the SDK or an OTLP/HTTP exporter, so the loop holds a tracer and the SDK
 stays on this side of the seam. It is a leaf because it takes the build stamp as
 a value, and `dm/internal/version` is what the host reads to fill it. The gate
 is `SIN_OTEL_ENDPOINT`, and a process with no endpoint draws no spans.
+
+`internal/pidsig` is the one door every signal goes through. `Signal` refuses a
+pid that is not positive, `SignalGroup` forms the negative pid itself, and
+`Alive` asks without a signal. It is a leaf so every layer can import it, and
+its own `TestNoRawKillCall` fails the build on any raw `syscall.Kill` outside
+the package.
 
 The tooling layer is offline. `internal/arch` runs the Go toolchain and holds
 the model, and `internal/archdoc` renders the docs from it. Neither runs in
