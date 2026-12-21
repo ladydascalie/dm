@@ -111,9 +111,15 @@ func dragPress(snap *wire.Snapshot, x, y int) (dragStart, bool) {
 	}, true
 }
 
-// barInfo is the transient right side of the status bar: a scroll position, or
-// the divider hint while the pointer rests on one.
+// barInfo is the transient right side of the status bar: a scroll position, the
+// camera's place in a scroll mode strip, or the divider hint while the pointer
+// rests on one.
 func (t *tui) barInfo() string {
+	if t.snap != nil && t.snap.Scroll {
+		if info := t.panInfo(); info != "" {
+			return info
+		}
+	}
 	if t.scroll != "" {
 		info := fmt.Sprintf("SCROLL %s +%d/%d", t.scroll, t.offset, t.maxOff)
 		if t.search != nil && t.search.model != nil {

@@ -162,7 +162,7 @@ Under `--json`: `dm form open` {"id":"f1"}; `dm form list` {"forms":[{...}]}; `d
 | `group` | split: the shelf group the new pane joins, shown as a subheader in the sidebar |
 | `owner` | split: an owner mark on the new shelf pane, carried from PaneState; dm stores the string and reads no meaning into it |
 | `layout` | select-layout: even-horizontal, even-vertical, main-horizontal, main-vertical or tiled; next cycles the stored preset forward |
-| `on` | synchronize-panes: true or false; absent toggles |
+| `on` | synchronize-panes and scroll-layout: true or false; absent toggles |
 | `float` | float-open and float-close: the client-chosen float id |
 | `command` | float-open: the command to run instead of the diff command |
 | `label` | float-open: the float title, default the command's first word |
@@ -211,7 +211,7 @@ The action field names one of these. Each example is one JSON object, carrying o
 | `rename-window`, `rename-workspace`, `set-project` | `{"action":"rename-window","target":"w1","name":"build"}`, `{"action":"rename-workspace","target":"s1","name":"build"}`, `{"action":"set-project","target":"s1","name":"dm"}` |
 | `swap-panes`, `move-pane` | `{"action":"swap-panes","target":"w1p1","dir":"left"}`, `{"action":"move-pane","target":"w1p1","other":"w1p2","dir":"right"}` |
 | `move-window`, `move-workspace` | `{"action":"move-window","target":"w1","dir":"down"}`, `{"action":"move-workspace","target":"s1","dir":"down"}` |
-| `select-layout`, `layout`, `web-info`, `synchronize-panes` | `{"action":"select-layout","layout":"next"}`, `{"action":"layout"}`, `{"action":"web-info"}`, `{"action":"synchronize-panes","on":true}` |
+| `select-layout`, `layout`, `web-info`, `synchronize-panes`, `scroll-layout` | `{"action":"select-layout","layout":"next"}`, `{"action":"layout"}`, `{"action":"web-info"}`, `{"action":"synchronize-panes","on":true}`, `{"action":"scroll-layout","on":true}` |
 | `float-open`, `float-close`, `shelve-pane`, `pop-pane` | `{"action":"float-open","float":"f1","target":"w1p1","command":"tig"}`, `{"action":"float-close","float":"f1"}`, `{"action":"shelve-pane","target":"w1p1"}`, `{"action":"pop-pane","target":"w1p1"}` |
 | `msg-post` | `{"action":"msg-post","res":{"key":"build","state":"done","msg":"all green"}}` |
 | `msg-list` | `{"action":"msg-list","res":{"key":"build","limit":20}}` |
@@ -350,6 +350,8 @@ Each mode is a table of actions. The table lists the built-in binding; `dm exec`
 | `main` | `rename-workspace` | `r` |
 | `main` | `set-project` | `P` |
 | `main` | `toggle-rail` | `b` |
+| `main` | `pan-left` | `H` |
+| `main` | `pan-right` | `J` |
 | `main` | `message-box` | `m` |
 | `main` | `notification-centre` | `N` |
 | `main` | `web-url` | `U` |

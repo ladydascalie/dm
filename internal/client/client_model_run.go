@@ -250,6 +250,12 @@ func (s *frameSink) wrote() bool { return s.n > 0 }
 // tick, so a burst of changes still coalesces into one frame; a clean tick is
 // the idle tick and decays the interval.
 func (t *tui) tick(now time.Time, pace *pacer, sink *frameSink) {
+	// The pan ease runs on the clock, the way a toast drains: a tick that
+	// moved the drawn pan marks the frame dirty, and one inside the same step
+	// costs nothing because the eased offset did not move.
+	if t.stepPan(now) {
+		t.dirty = true
+	}
 	t.expireToasts(now)
 	t.expirePaste(now)
 	t.expireKitty(now)
@@ -274,10 +280,10 @@ func (t *tui) tick(now time.Time, pace *pacer, sink *frameSink) {
 	} else if len(t.toasts) == 0 {
 		pace.decay(now)
 	}
-	if len(t.toasts) > 0 {
-		// A live toast drains on its own clock, so the ticker stays at the
-		// floor while one is up: a frame that carried no band change, or one
-		// still owed, must not slow the band.
+	if len(t.toasts) > 0 || t.panEasing() {
+		// A live toast drains on its own clock and a pan ease walks on one, so
+		// the ticker stays at the floor while either is up: a frame that
+		// carried no band or pan change, or one still owed, must not slow it.
 		pace.floor()
 	}
 }

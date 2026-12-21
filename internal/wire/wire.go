@@ -473,6 +473,10 @@ type WindowInfo struct {
 	// even-horizontal, even-vertical, main-horizontal, main-vertical or
 	// tiled. Empty means manual edits own the tree.
 	Layout string `json:"layout,omitempty"`
+	// Scroll says the window is drawn as a horizontal strip of columns, one
+	// pane per column, rather than from its split tree. The rail and the
+	// switcher read it so a window can be labelled apart from its preset.
+	Scroll bool `json:"scroll,omitempty"`
 }
 
 type Snapshot struct {
@@ -514,6 +518,11 @@ type Snapshot struct {
 	// Sync is the active window's synchronize-panes flag, so the client can
 	// paint the focus chip's sync mark.
 	Sync bool `json:"sync,omitempty"`
+	// Scroll is the active window's scroll-layout flag: the window is drawn as
+	// a horizontal strip of columns, one pane per column, instead of from its
+	// split tree. The camera offset is the client's, so no other field rides
+	// the wire.
+	Scroll bool `json:"scroll,omitempty"`
 	// Web is true while the session daemon serves its web page. A client
 	// cannot read this from its own config: the listener belongs to the
 	// daemon, and a reload may have flipped web-auto after it started.

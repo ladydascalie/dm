@@ -194,7 +194,7 @@ var llmsActionGroups = [][]string{
 	{"focus-window", "focus-workspace"},
 	{"rename-window", "rename-workspace", "set-project"},
 	{"swap-panes", "move-pane"}, {"move-window", "move-workspace"},
-	{"select-layout", "layout", "web-info", "synchronize-panes"},
+	{"select-layout", "layout", "web-info", "synchronize-panes", "scroll-layout"},
 	{"float-open", "float-close", "shelve-pane", "pop-pane"},
 	{"msg-post"}, {"msg-list"}, {"msg-clear"}, {"msg-wait"}, {"msg-sub"},
 	{"msg-watchers", "msg-schema"},

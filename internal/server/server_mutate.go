@@ -442,6 +442,22 @@ func (s *server) synchronizePanes(on *bool) (bool, error) {
 	return win.Sync, nil
 }
 
+// scrollLayout toggles the active window's scroll flag, or sets it when on
+// names a value. It returns the new value. Scroll draws the window as one
+// horizontal strip of columns, one pane per column; other windows are
+// untouched.
+func (s *server) scrollLayout(on *bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	win := s.st.ActiveWindow()
+	if on == nil {
+		win.Scroll = !win.Scroll
+	} else {
+		win.Scroll = *on
+	}
+	return win.Scroll, nil
+}
+
 // mutation runs fn and saves state. fn takes the lock itself, because it may
 // need to spawn a process, which must not happen under the lock.
 func (s *server) mutation(fn func() error) error {

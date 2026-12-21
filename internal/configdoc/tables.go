@@ -372,6 +372,8 @@ var ActionDesc = map[string]string{
 	"rename-workspace":    "Rename the active workspace.",
 	"set-project":         "Set or clear the active workspace project.",
 	"toggle-rail":         "Cycle the rail between full, thin and hidden.",
+	"pan-left":            "Pan the scrolling strip one column left. Acts on this client: the camera is the client's own, so nothing is sent to the session.",
+	"pan-right":           "Pan the scrolling strip one column right. Acts on this client: the camera is the client's own, so nothing is sent to the session.",
 	"message-box":         "Open the message box.",
 	"notification-centre": "Open the message box filtered to notify/ entries.",
 	"web-url":             "Open the URL the session daemon serves the page on, with its QR code under it; when the web listener is off, the reason and the command that starts it by hand.",

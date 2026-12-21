@@ -101,6 +101,22 @@ func (s *server) reqSelectLayout(cl *client, m wire.Msg) {
 	s.reply(cl, m, map[string]any{"layout": name}, err)
 }
 
+// reqScrollLayout answers the scroll-layout action: it toggles the active
+// window's scroll flag, or sets it when the request names on, the same shape
+// synchronize-panes uses. The flag is a layout change, so the mutation and
+// afterMutation pair persists it and hands every client the new layout in one
+// pass: the panes move, so a resize and a fresh snapshot both follow.
+func (s *server) reqScrollLayout(cl *client, m wire.Msg) {
+	var scroll bool
+	err := s.mutation(func() error {
+		var e error
+		scroll, e = s.scrollLayout(m.On)
+		return e
+	})
+	s.afterMutation()
+	s.reply(cl, m, map[string]any{"scroll": scroll}, err)
+}
+
 // reqFocus answers the focus action.
 func (s *server) reqFocus(cl *client, m wire.Msg) {
 	// A shelf member has no window focus to take: naming one moves the

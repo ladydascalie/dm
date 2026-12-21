@@ -1141,3 +1141,278 @@ func TestEffectiveRailLiftsAStoredThinWidth(t *testing.T) {
 			narrow, content)
 	}
 }
+
+// TestStripColWidth pins the one width rule: half the view, rounded down, and
+// never under the floor. A view too narrow for the floor still floors, and the
+// width is never zero or negative.
+func TestStripColWidth(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		view int
+		want int
+	}{
+		{"a 200 column view", 200, 100},
+		{"a 60 column view", 60, 30},
+		{"a 12 column view", 12, MinColWidth},
+		{"an odd view rounds down", 61, 30},
+		{"the floor itself", 2 * MinColWidth, MinColWidth},
+		{"one under the floor", 2*MinColWidth - 1, MinColWidth},
+		{"a zero view", 0, MinColWidth},
+		{"a negative view", -20, MinColWidth},
+	} {
+		got := ColWidth(tc.view)
+		if got != tc.want {
+			t.Fatalf("%s: ColWidth(%d) = %d, want %d", tc.name, tc.view, got, tc.want)
+		}
+		if got < MinColWidth {
+			t.Fatalf("%s: ColWidth(%d) = %d, under the floor %d", tc.name, tc.view, got, MinColWidth)
+		}
+	}
+	if ColShare != 0.5 || MinColWidth != 24 {
+		t.Fatalf("the rule's constants changed: share %v, floor %d", ColShare, MinColWidth)
+	}
+	// A new strip takes the rule for every column and the one cell gap.
+	s := NewStrip([]string{"a", "b", "c"}, 60)
+	if len(s.Panes) != 3 || len(s.Widths) != 3 {
+		t.Fatalf("strip %+v", s)
+	}
+	for i, w := range s.Widths {
+		if w != 30 {
+			t.Fatalf("column %d is %d wide, want 30", i, w)
+		}
+	}
+	if s.Gap != StripGap {
+		t.Fatalf("strip gap = %d, want the one cell visible gap", s.Gap)
+	}
+	if StripGap != 1 {
+		t.Fatalf("StripGap = %d, want the one cell visible gap two adjacent boxes make", StripGap)
+	}
+}
+
+// TestStripRectsAdvance covers the geometry: every column spans the full area
+// height, the content rect sits inside its column, and X advances by width plus
+// gap. A column off either side of the view still gets its rect.
+func TestStripRectsAdvance(t *testing.T) {
+	panes := []string{"a", "b", "c", "d", "e"}
+	s := NewStrip(panes, 100)
+	gap := s.Gap
+	area := Rect{X: 0, Y: 1, W: 100, H: 28}
+
+	check := func(name string, off int) {
+		rects := map[string]Rect{}
+		StripRects(s, area, gap, off, rects)
+		if len(rects) != len(panes) {
+			t.Fatalf("%s: %d rects, want %d", name, len(rects), len(panes))
+		}
+		colX := area.X - off
+		for i, id := range panes {
+			r := rects[id]
+			box := BoxRect(r, 1)
+			if box.X != colX {
+				t.Fatalf("%s: %s starts at %d, want its column at %d", name, id, box.X, colX)
+			}
+			if box.W != s.Widths[i] {
+				t.Fatalf("%s: %s column is %d wide, want %d", name, id, box.W, s.Widths[i])
+			}
+			// Every rect inside its column, and the column itself spanning the
+			// whole area height.
+			if r.X < box.X || r.X+r.W > box.X+box.W {
+				t.Fatalf("%s: %s rect %+v spills out of its column %+v", name, id, r, box)
+			}
+			if box.Y != area.Y || box.H != area.H {
+				t.Fatalf("%s: %s column spans Y=%d H=%d, want the area's Y=%d H=%d", name, id, box.Y, box.H, area.Y, area.H)
+			}
+			colX += s.Widths[i] + gap
+		}
+	}
+
+	for _, off := range []int{0, 60} {
+		check(fmt.Sprintf("off %d", off), off)
+	}
+	// Off the end: the columns left of the view keep a negative X, the ones
+	// past the view keep an X beyond it, and every one still has its rect.
+	end := StripPan(1<<20, StripWidth(s, gap), area.W)
+	check(fmt.Sprintf("clamped off %d", end), end)
+	rects := map[string]Rect{}
+	StripRects(s, area, gap, end, rects)
+	if first := BoxRect(rects[panes[0]], 1); first.X+first.W > area.X {
+		t.Fatalf("at the end of the strip the first column is still in view: %+v", first)
+	}
+	if last := BoxRect(rects[panes[len(panes)-1]], 1); last.X+last.W != area.X+area.W {
+		t.Fatalf("at the end of the strip the last column ends at %d, want the view's right edge %d: %+v",
+			last.X+last.W, area.X+area.W, last)
+	}
+	// A nil map is a no-op rather than a panic.
+	StripRects(s, area, gap, 0, nil)
+}
+
+// TestStripWidthAndPan pins the strip total and both clamp ends.
+func TestStripWidthAndPan(t *testing.T) {
+	s := NewStrip([]string{"a", "b", "c", "d", "e"}, 100)
+	gap := s.Gap
+	total := StripWidth(s, gap)
+	if want := 5*s.Widths[0] + 4*gap; total != want {
+		t.Fatalf("StripWidth = %d, want %d", total, want)
+	}
+	if s.Widths[0] != 50 {
+		t.Fatalf("a column of a 100 wide view is %d wide, want 50", s.Widths[0])
+	}
+	if got := StripWidth(Strip{}, gap); got != 0 {
+		t.Fatalf("an empty strip is %d wide, want 0", got)
+	}
+	view := 100
+	hi := total - view
+	for _, tc := range []struct {
+		name string
+		off  int
+		want int
+	}{
+		{"zero", 0, 0},
+		{"inside", 60, 60},
+		{"the far end", hi, hi},
+		{"past the far end", hi + 500, hi},
+		{"a huge offset", 1 << 30, hi},
+		{"negative", -40, 0},
+		{"very negative", -(1 << 30), 0},
+	} {
+		if got := StripPan(tc.off, total, view); got != tc.want {
+			t.Fatalf("%s: StripPan(%d, %d, %d) = %d, want %d", tc.name, tc.off, total, view, got, tc.want)
+		}
+	}
+	// A strip no wider than the view never pans, so neither end goes blank.
+	short := NewStrip([]string{"a"}, 100)
+	st := StripWidth(short, short.Gap)
+	for _, off := range []int{-10, 0, 10, 1 << 20} {
+		if got := StripPan(off, st, 100); got != 0 {
+			t.Fatalf("a strip that fits panned to %d from %d", got, off)
+		}
+	}
+}
+
+// TestStripEnsureVisible covers the focus rule: the least pan that brings the
+// column into the view, the pin for a column wider than the view, and the
+// unchanged offset for a pane already in view or not in the strip.
+func TestStripEnsureVisible(t *testing.T) {
+	panes := []string{"a", "b", "c", "d", "e"}
+	s := NewStrip(panes, 100)
+	area := Rect{X: 0, Y: 1, W: 100, H: 28}
+	rects := map[string]Rect{}
+	StripRects(s, area, s.Gap, 0, rects)
+	// The columns of this strip at off 0: a [0,50), b [51,101), c [102,152),
+	// d [153,203), e [204,254). The strip is 254 wide, so the clamp is 154.
+	col := func(id string) Rect { return BoxRect(rects[id], 1) }
+	at := func(off int) map[string]Rect {
+		out := map[string]Rect{}
+		StripRects(s, area, s.Gap, off, out)
+		return out
+	}
+	viewR := area.X + area.W
+
+	// Already in view: a whole column inside the view leaves the offset alone.
+	if got := StripEnsureVisible(s, rects, "a", area, 0); got != 0 {
+		t.Fatalf("a already in view panned to %d, want 0", got)
+	}
+	if got := StripEnsureVisible(s, at(51), "b", area, 51); got != 51 {
+		t.Fatalf("b already in view at off 51 panned to %d, want 51", got)
+	}
+	// Right of the view: the least pan puts the column's right edge on the
+	// view's right edge.
+	if want := col("c").X + col("c").W - viewR; want != 52 {
+		t.Fatalf("the fixture moved: c sits %d past the view's right edge, want 52", want)
+	}
+	if got := StripEnsureVisible(s, rects, "c", area, 0); got != 52 {
+		t.Fatalf("c right of the view panned to %d, want 52", got)
+	}
+	// Partly right of the view: b hides one cell, so the pan is one cell.
+	if got := StripEnsureVisible(s, rects, "b", area, 0); got != 1 {
+		t.Fatalf("b one cell past the view panned to %d, want 1", got)
+	}
+	// At the far clamp, e is the last column and the pan lands exactly on the
+	// clamp, with no blank column at the end.
+	end := StripPan(1<<20, StripWidth(s, s.Gap), area.W)
+	if end != 154 {
+		t.Fatalf("the strip clamp = %d, want 154", end)
+	}
+	if got := StripEnsureVisible(s, rects, "e", area, 0); got != end {
+		t.Fatalf("e at the end of the strip panned to %d, want the clamp %d", got, end)
+	}
+	// Left of the view: at the far clamp a is wholly left, so the least pan
+	// puts its left edge on the view's left edge, off 0.
+	far := at(end)
+	if got := StripEnsureVisible(s, far, "a", area, end); got != 0 {
+		t.Fatalf("a left of the view panned to %d, want 0", got)
+	}
+	// A column wholly left but not the first lands its left edge on the view's
+	// left edge, which is the pan of its own left coordinate.
+	farC := BoxRect(far["c"], 1)
+	if got, want := StripEnsureVisible(s, far, "c", area, end), end+farC.X; got != want {
+		t.Fatalf("c left of the view panned to %d, want %d", got, want)
+	}
+	// An absent pane and a pane with no rect both keep the offset.
+	if got := StripEnsureVisible(s, rects, "zz", area, 37); got != 37 {
+		t.Fatalf("an absent pane panned to %d, want 37", got)
+	}
+	if got := StripEnsureVisible(s, map[string]Rect{}, "a", area, 37); got != 37 {
+		t.Fatalf("a pane with no rect panned to %d, want 37", got)
+	}
+	// A column wider than the view pins its left edge to the view's left.
+	wide := Strip{Panes: []string{"w"}, Widths: []int{200}, Gap: StripGap}
+	for _, off := range []int{0, 80, 150} {
+		wrects := map[string]Rect{}
+		StripRects(wide, area, wide.Gap, off, wrects)
+		if got := StripEnsureVisible(wide, wrects, "w", area, off); got != 0 {
+			t.Fatalf("a column wider than the view at off %d panned to %d, want 0", off, got)
+		}
+	}
+}
+
+// TestNeighborOverStripRects pins that Neighbor reads strip rects as they are:
+// the strip's own geometry, no change to its signature or its tie rules.
+func TestNeighborOverStripRects(t *testing.T) {
+	s := NewStrip([]string{"a", "b", "c"}, 100)
+	area := Rect{X: 0, Y: 1, W: 100, H: 28}
+	rects := map[string]Rect{}
+	StripRects(s, area, s.Gap, 0, rects)
+	if got := Neighbor(rects, "a", "right"); got != "b" {
+		t.Fatalf("neighbor right of a = %q, want b", got)
+	}
+	if got := Neighbor(rects, "c", "left"); got != "b" {
+		t.Fatalf("neighbor left of c = %q, want b", got)
+	}
+	if got := Neighbor(rects, "b", "up"); got != "" {
+		t.Fatalf("a strip has no pane up from b, got %q", got)
+	}
+}
+
+// TestSplitSizesAndChildBoxRectsUnchanged pins the tree arithmetic the strip
+// work must not touch.
+func TestSplitSizesAndChildBoxRectsUnchanged(t *testing.T) {
+	root := &Node{Dir: "row", Kids: []*Node{{Pane: "a"}, {Pane: "b"}, {Pane: "c"}}}
+	area := Rect{X: 0, Y: 0, W: 100, H: 20}
+	boxes := ChildBoxRects(root, area)
+	if len(boxes) != 3 {
+		t.Fatalf("boxes %+v", boxes)
+	}
+	total := 0
+	for _, b := range boxes {
+		total += b.W
+		if b.Y != area.Y || b.H != area.H {
+			t.Fatalf("box %+v does not span the area", b)
+		}
+	}
+	if total != area.W {
+		t.Fatalf("boxes sum to %d, want the area width %d", total, area.W)
+	}
+	if boxes[0].X != 0 || boxes[1].X != boxes[0].W || boxes[2].X != boxes[0].W+boxes[1].W {
+		t.Fatalf("boxes are not adjacent: %+v", boxes)
+	}
+	if got := SplitSizes(root, 100); len(got) != 3 || got[0]+got[1]+got[2] != 100 {
+		t.Fatalf("SplitSizes(100) = %v, want three counts summing to 100", got)
+	}
+	if got := SplitSizes(&Node{Dir: "row", Kids: root.Kids, Sizes: []float64{2, 1, 1}}, 100); got[0] != 50 || got[1] != 25 || got[2] != 25 {
+		t.Fatalf("SplitSizes weighted = %v, want 50 25 25", got)
+	}
+	if got := SplitSizes(root, 2); len(got) != 3 || got[0] != 1 || got[1] != 1 || got[2] != 1 {
+		t.Fatalf("SplitSizes under one cell per child = %v, want 1 1 1", got)
+	}
+}
