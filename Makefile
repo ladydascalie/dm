@@ -29,7 +29,8 @@ help:
 		note="fail unless the manifest records HEAD (absent: the stored results are the 2026-11-11/12 sweep, 28 of 44 packages, advisory until the next full run)"; \
 	fi; \
 	printf '%-16s %s\n' \
-		test "go test ./...; opt-in gates stay off because:" \
+		test "go test ./... under the suite lock; opt-in gates stay off because:" \
+		"" "one suite run at a time per machine: a second waits and is told who holds it; TEST_LOCK_WAIT=0 refuses" \
 		"" "DM_ESCTEST=1 runs the esctest2 baseline (GPL-2.0, fetched, minutes)" \
 		"" "DM_QRSCAN=1 runs TestQRArtScans, which shells out to zbarimg (not a build dependency)" \
 		"" "TestPaneDaemonHelper skips unless the pane daemon spawns it as its own child" \
@@ -57,9 +58,10 @@ help:
 
 .PHONY: test
 test:
-	@echo "test: go test $(if $(RACE),-race )./... over $(GO_TEST_PKGS) packages"
+	@echo "test: go test $(if $(RACE),-race )./... over $(GO_TEST_PKGS) packages, under the machine-wide suite lock"
+	@echo "test: one suite runs at a time per machine: a second waits and is told who holds it, TEST_LOCK_WAIT=0 refuses instead"
 	@echo "test: off by default: DM_ESCTEST=1 (esctest2 baseline: GPL-2.0, fetched, slow), DM_QRSCAN=1 (QR art scan: shells out to zbarimg, not a build dependency), TestPaneDaemonHelper (skips unless the pane daemon spawns it)"
-	go test $(if $(RACE),-race )./...
+	./scripts/test-lock.sh go test $(if $(RACE),-race )./...
 
 # The binary carries the kit with go:embed, and go:embed cannot reach a parent
 # directory, so internal/provision/kit holds a generated mirror of skills/.

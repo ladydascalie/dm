@@ -51,6 +51,11 @@ jobs:
       # -count=1 defeats a cached result, so the job proves the tree it just
       # checked out. The suite builds its own dm binary and drives it over a
       # pty, so it needs no install step.
+      #
+      # No suite lock here, on purpose: the lock is per machine
+      # (`internal/testutil/suitelock.go`, <DM_STATE>/test.lock), and a runner
+      # runs one job on a host of its own. Only two runs on one developer
+      # machine can overlap, which is what the lock answers.
       - name: test
         run: go test -count=1 ./...
 

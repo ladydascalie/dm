@@ -384,6 +384,17 @@ does not refuse a second run. Two worktrees of one repo can both run, and
 A run started without `dm dev` is invisible to `dm dev ls`. `dm dev port` names
 it.
 
+## Tests
+
+One suite runs at a time per machine. `make test` takes an exclusive lock on
+`$DM_STATE/test.lock` before it starts, so two panes running the suite cannot
+overlap: a second run waits, prints one line naming the holder (its pid, how
+long it has held the lock and its command) and takes the lock when the first
+run lets go. `TEST_LOCK_WAIT=0` refuses instead, naming the holder and saying
+how to wait. The wait is bounded at ten minutes, and a holder that dies has its
+lock dropped by the kernel, so a killed run cannot wedge the box. A script that
+runs the suite takes the same lock with `scripts/test-lock.sh <command>`.
+
 ## Where the rest is
 
 - [Durability](durability.md) explains the state root and what survives in it.
