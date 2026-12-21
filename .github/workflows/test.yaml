@@ -54,7 +54,7 @@ jobs:
       #
       # -p 4 -parallel 4 is a CI runner, not a desktop: it has its own cores and
       # no operator typing on it, so a plain number fits here and it does not
-      # read the Makefile's TEST_PARALLEL. Two packages at once and four tests
+      # read the Makefile's TEST_PARALLEL. Four packages at once and four tests
       # inside each keeps the runner quick without a memory cliff.
       #
       # No suite lock here, on purpose: the lock is per machine

@@ -172,8 +172,14 @@ shows.
 ## Tests and licence
 
 ```sh
-go test ./...
+make test
 ```
+
+`make test` runs the suite under `scripts/test-scope.sh` (a systemd scope:
+cpuset, memory, quota) and `scripts/test-lock.sh` (one suite at a time per
+machine). A bare `go test ./...` bounds neither: the `go build` processes each
+test starts are what take the machine. `scripts/test-scope.sh go test
+./internal/sin/` runs one package inside the same bounds.
 
 The integration tests in `blackbox/` run the built binary against a temp state
 dir. [docs/internals/README.md](docs/internals/README.md) lists the commands that

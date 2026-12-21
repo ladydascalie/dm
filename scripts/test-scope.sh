@@ -21,13 +21,19 @@
 #     It is passed anyway: it is free, and right where it does bind.
 #   - -p AllowedCPUs=0-3 DOES bind: 8 busy processes dropped from 25.5
 #     CPU-seconds to 6.2 in 3 s wall. The cpuset is the knob that holds.
-#   - -p MemoryMax=500M DOES bind: memory.peak hit 524288000 and memory.events
-#     max climbed. 500M covers one package's build and test.
+#   - -p MemoryMax=1G DOES bind. The cap exists to stop a runaway, not to
+#     squeeze a normal run: at 500M the documented gate shape (-p 2, RACE=1,
+#     blackbox plus internal/server) hit memory.peak 524292096 against
+#     memory.max 524288000 with memory.events max 1293. The tests passed, but
+#     headroom was zero, and a run over the cap dies with an opaque
+#     "link: mapping output file failed: cannot allocate memory" rather than a
+#     clear out-of-memory line. 1G is the default for that reason. Lower it
+#     when you want a tighter fence, and expect the linker error.
 #
 # The three knobs come from the environment, so a heavy run can widen them
 # without editing a file:
 #   DM_TEST_CPUS   the cpuset, default 0-3
-#   DM_TEST_MEM    the memory cap, default 500M
+#   DM_TEST_MEM    the memory cap, default 1G
 #   DM_TEST_QUOTA  the CPU quota, default 50%
 #
 # No systemd-run, or a --user bus that refuses the scope: one warning naming
@@ -40,7 +46,7 @@ if [ "$#" -eq 0 ]; then
 fi
 
 cpus=${DM_TEST_CPUS:-0-3}
-mem=${DM_TEST_MEM:-500M}
+mem=${DM_TEST_MEM:-1G}
 quota=${DM_TEST_QUOTA:-50%}
 
 unbounded() {

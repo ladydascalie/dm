@@ -406,7 +406,7 @@ Every suite run goes through `scripts/test-scope.sh`, which puts the whole run
 inside a systemd scope: `scripts/test-scope.sh go test ./internal/sin/`. Three
 knobs come from the environment, so a heavy run widens them without editing a
 file: `DM_TEST_CPUS` (the cpuset, default `0-3`), `DM_TEST_MEM` (the memory
-cap, default `500M`) and `DM_TEST_QUOTA` (the CPU quota, default `50%`). The
+cap, default `1G`) and `DM_TEST_QUOTA` (the CPU quota, default `50%`). The
 cgroup is what bounds the run, not the Go flags: `-p` and `-parallel` cap the
 tests `go test` schedules but not the `go build` processes each test starts,
 and on this kernel `CPUQuota` does not bind at all because sched_ext with
