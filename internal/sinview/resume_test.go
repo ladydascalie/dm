@@ -283,18 +283,35 @@ func TestResumeSplitKeepsTheListAloneOnANarrowFrame(t *testing.T) {
 	}
 }
 
-// TestResumeSplitSaysSoWhenThereIsNoTurn proves a log with no user message still
-// previews: one dim line says the conversation has not started, so the column
-// never reads as a broken panel.
-func TestResumeSplitSaysSoWhenThereIsNoTurn(t *testing.T) {
+// TestResumeHidesALogWithNoTurn proves a log that holds no user message gets no
+// row: an open that wrote nothing is not a conversation to continue. A list
+// that keeps nothing says so with one dim line, so the column never reads as a
+// broken panel.
+func TestResumeHidesALogWithNoTurn(t *testing.T) {
 	dir := t.TempDir()
 	writeLog(t, dir, "main")
 	m := resumeModel(t, dir)
 	m.cols, m.rows = 110, 24
 
+	if len(m.resume) != 0 {
+		t.Fatalf("the picker holds %d rows for a log with no turn, want none", len(m.resume))
+	}
 	_, right := splitBody(t, m)
-	if !strings.Contains(right, "no turn yet") {
+	if !strings.Contains(right, "no session") {
 		t.Fatalf("the empty preview says nothing:\n%s", right)
+	}
+}
+
+// TestResumeKeepsTheLogWithOneTurn pins the filter's line: a log that holds a
+// user message keeps its row, and a log beside it with none gets no row.
+func TestResumeKeepsTheLogWithOneTurn(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir, "empty", sessionRecord())
+	writeLog(t, dir, "talked", sessionRecord(), userRecord("one turn"))
+	m := resumeModel(t, dir)
+
+	if got := pickedIDs(m); len(got) != 1 || got[0] != "talked" {
+		t.Fatalf("the picker holds %v, want talked alone", got)
 	}
 }
 

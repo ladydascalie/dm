@@ -71,7 +71,7 @@ The command list owns the keys while the line starts with `/`.
 
 The file list owns the keys while the cursor sits in an `@word`. The picker section below carries them.
 
-The session picker owns the keys at `/session` and at `--resume`.
+The session picker owns the keys at `/session` and at `--resume`. It lists the logs that hold a turn, so a log opened and closed without one gets no row.
 
 | key | what it does |
 | --- | --- |

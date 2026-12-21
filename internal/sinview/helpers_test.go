@@ -75,6 +75,12 @@ func userRecord(text string, images ...string) sin.Record {
 	return sin.Record{Kind: "msg", Msg: &sin.Message{Role: "user", Content: text, Images: images}}
 }
 
+// sessionRecord is the session note every run writes at open, the one record a
+// log holds when no turn has happened yet.
+func sessionRecord() sin.Record {
+	return sin.Record{Kind: "session", Note: `{"root":"/tmp","tools":[]}`}
+}
+
 // assistantRecord is one answer, with the tool calls it asked for.
 func assistantRecord(text string, calls ...sin.ToolCall) sin.Record {
 	return sin.Record{Kind: "msg", Msg: &sin.Message{Role: "assistant", Content: text, ToolCalls: calls}}

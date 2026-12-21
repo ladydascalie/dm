@@ -31,7 +31,8 @@ type sessionPick struct {
 }
 
 // sessionPicks reads a workspace's session root. A log with no user message
-// yet still gets a row: it may be the one that just opened.
+// yet is not a conversation the operator can continue, so it gets no row: an
+// open that wrote nothing is noise in a list of sessions.
 func sessionPicks(root, current string) []sessionPick {
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -42,6 +43,11 @@ func sessionPicks(root, current string) []sessionPick {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
 			continue
 		}
+		path := filepath.Join(root, e.Name())
+		line, ok := openingLine(path)
+		if !ok {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil {
 			continue
@@ -49,7 +55,7 @@ func sessionPicks(root, current string) []sessionPick {
 		id := strings.TrimSuffix(e.Name(), ".jsonl")
 		picks = append(picks, sessionPick{
 			id:      id,
-			line:    openingLine(filepath.Join(root, e.Name())),
+			line:    line,
 			mod:     info.ModTime(),
 			size:    info.Size(),
 			current: id == current,
@@ -63,10 +69,14 @@ func sessionPicks(root, current string) []sessionPick {
 
 // openingLine is the first user line in a log, folded to one row. The scan stops
 // at the first user message, so a long conversation costs one read to its top.
-func openingLine(path string) string {
+// ok is false when the log holds no user message: a run that opened a log and
+// wrote nothing but its session note is not a conversation to continue, so it
+// gets no row. An attachment-only turn is a turn with no text, so its line is
+// empty and ok is still true.
+func openingLine(path string) (line string, ok bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
@@ -83,9 +93,9 @@ func openingLine(path string) string {
 		if text == "" {
 			text = r.Msg.Content
 		}
-		return firstLine(text)
+		return firstLine(text), true
 	}
-	return ""
+	return "", false
 }
 
 // firstLine is the first non-blank line with its whitespace folded, because a
@@ -155,7 +165,7 @@ func (m *model) resumeOptions() []palette.Command {
 	for _, p := range m.resume {
 		name := p.line
 		if name == "" {
-			name = "(no turn yet)"
+			name = "(no text)"
 		}
 		out = append(out, palette.Command{Name: name, Hint: m.resumeHint(p)})
 	}

@@ -509,7 +509,9 @@ func (m *model) resumeRow(width int, p sessionPick, selected bool) []segment.Seg
 	}
 	line := p.line
 	if line == "" {
-		line = "(no turn yet)"
+		// The log holds a user turn with no text: an image-only turn, or one
+		// that attached a file and said nothing.
+		line = "(no text)"
 	}
 	mark := " "
 	if p.current {
@@ -731,13 +733,10 @@ func (m *model) previewRows(width, budget int) [][]segment.Seg {
 	}
 	rows := m.resumePreviewRuns
 	if len(rows) == 0 {
-		// A row the filter kept but the log has not written yet, and a list the
-		// filter kept nothing in, both paint one dim line: an empty column with
-		// no words reads as a broken panel.
-		text := "no turn yet"
-		if key == "" {
-			text = "no session"
-		}
+		// The filter kept nothing, so there is no log to preview: one dim line
+		// says so, because an empty column with no words reads as a broken panel.
+		// A log the filter does keep has a turn, so its preview is never empty.
+		text := "no session"
 		rows = [][]segment.Seg{{{
 			Text: padTo(text, width),
 			FG:   th.Palette.RailDim,
