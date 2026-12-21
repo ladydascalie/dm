@@ -100,7 +100,8 @@ same matrix.
 
 `make release VERSION=<next>` prepares one release and checks mechanically that
 everything is right, so the operator's part is the three git commands it prints.
-It never tags, never pushes and never reaches GitHub. `VERSION` is the next tag,
+It never tags and never pushes. It reads the remote with `git ls-remote` and
+`git fetch`, and writes nothing there. `VERSION` is the next tag,
 `0.20.0` or `v0.20.0`; an empty one is refused with the newest tag and the commit
 subjects since it, and the script never guesses a number. The work is in
 `scripts/release.sh`.

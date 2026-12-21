@@ -184,5 +184,11 @@ The integration tests in `blackbox/` run the built binary against a temp state
 dir. [docs/internals/README.md](docs/internals/README.md) lists the commands that
 keep the tree honest, in reading order for a contributor.
 
+`make release VERSION=<next>` prepares a release and runs every proof the tree
+carries. It checks the tag shape, the version order, the tree, the release page,
+the tests, the four tarballs and the installer. It never tags and never pushes.
+It prints the three git commands you run last, and
+[Shipping](docs/internals/12-release.md) has the step table.
+
 dm is MIT. The text is in [LICENSE](LICENSE), and every release carries it
 beside the tarballs.
