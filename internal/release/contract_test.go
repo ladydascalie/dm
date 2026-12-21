@@ -116,32 +116,41 @@ func TestReleasePagesAreInTheNav(t *testing.T) {
 	for _, f := range files {
 		onDisk[f] = true
 	}
-	inNav := map[string]bool{}
+	// A page listed twice is a nav that disagrees with the pages, so the count
+	// of rows is checked against the count of pages. The row-to-page loop below
+	// is indexed, not guarded: a mismatch in the counts fails here rather than
+	// disabling the order check.
+	inNav := map[string]int{}
 	for _, row := range rows {
-		inNav[row] = true
+		inNav[row]++
 		if !onDisk[row] {
 			t.Errorf("mkdocs.yml names docs/releases/%s in the Releases nav, and the file is not there", row)
 		}
 	}
+	for row, n := range inNav {
+		if n > 1 {
+			t.Errorf("mkdocs.yml lists docs/releases/%s %d times in the Releases nav: one page, one row", row, n)
+		}
+	}
 	for _, f := range files {
-		if !inNav[f] {
+		if inNav[f] == 0 {
 			t.Errorf("docs/releases/%s has no row in the Releases nav of mkdocs.yml", f)
 		}
 	}
 
-	// Newest first: the nav order must be the pages ordered by version, above
-	// the one below it.
+	// Newest first: the nav reads the pages in version order, newest at the top.
 	want := make([]string, len(files))
 	copy(want, files)
 	sort.Slice(want, func(i, j int) bool {
 		return version.Compare(pageVersion(want[i]), pageVersion(want[j])) > 0
 	})
-	if len(rows) == len(want) {
-		for i := range rows {
-			if rows[i] != want[i] {
-				t.Errorf("mkdocs.yml Releases row %d is %s, want %s: the nav runs newest first", i+1, rows[i], want[i])
-				break
-			}
+	if len(rows) != len(want) {
+		t.Fatalf("mkdocs.yml has %d Releases rows, and docs/releases holds %d pages: the nav and the pages disagree, so the order was not checked", len(rows), len(want))
+	}
+	for i := range rows {
+		if rows[i] != want[i] {
+			t.Errorf("mkdocs.yml Releases row %d is %s, want %s: the nav runs newest first", i+1, rows[i], want[i])
+			break
 		}
 	}
 }

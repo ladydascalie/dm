@@ -111,8 +111,8 @@ at the first refusal:
 
 | step | what it holds | refuses when |
 | --- | --- | --- |
-| shape | the tag against the workflow's tag grammar, and its absence | the tag does not match the shape, or exists locally or on origin |
-| order | the tag above every existing tag, through `version.Compare` | `dm __version-compare` says the new tag is not above the newest one |
+| shape | the tag against the workflow's tag grammar, and its absence | the tag does not match the shape, exists locally or on origin, or `git ls-remote` could not be read |
+| order | the tag above every existing tag, through `version.Compare` | `dm __version-compare` says the new tag is not above the newest one, or `git fetch --tags` failed |
 | tree | a clean checkout on `main`, level with `origin/main` | `git status --porcelain` prints a line, the branch is another, or `main` differs from `origin/main` |
 | page | `docs/releases/v<next>.md` exists | the body is missing. The refusal prints the generated body to write from |
 | gate | `go test -p 2 -parallel 2 ./...`, capped | any test fails. Each blackbox harness builds dm once, so an uncapped run pegs every core |
@@ -123,7 +123,11 @@ at the first refusal:
 `version.Compare` is what decides the order, not a second semver in bash: the
 script asks the module through a hidden process role,
 `dm __version-compare <a> <b>` (`main.go#versionCompare`). It prints `-1`, `0`
-or `1` and exits 0. The role reads no file and touches no state.
+or `1` and exits 0. The role reads no file and touches no state. The comparator
+comes from one `go build` of the module into the script's temp directory, made
+once for the whole run. The order step fetches tags first, so a tag that lives
+only on origin counts; a remote read that fails is a refusal, never a free
+tag.
 
 The last step prints the release body and then the commands the operator runs:
 `git push origin main`, `git tag -a v<next> -m "dm v<next>"`, `git push origin
@@ -132,11 +136,12 @@ commit the remote already holds.
 
 `RELEASE_STEPS` names the subset to run, space separated. An empty value, the
 default, runs every step. A caller that already ran the repo gate passes the
-list without `gate`. `GATE_PARALLEL` caps the gate, `go test -p` and `-parallel`
-both take it, and it defaults to 2: each blackbox harness builds dm once, so an
-uncapped `./...` on a big machine starts dozens of builds at once. A refused
-gate names each failing package and the first assertion that failed, not the
-last lines of the log.
+list without `gate`. A name that is not a step is refused before any step runs,
+so a typo cannot skip a check. `GATE_PARALLEL` caps the gate, `go test -p` and
+`-parallel` both take it, and it defaults to 2: each blackbox harness builds dm
+once, so an uncapped `./...` on a big machine starts dozens of builds at once.
+A refused gate names each failing package and the first assertion that failed,
+not the last lines of the log.
 
 ## The version string
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # release.sh prepares one dm release and checks mechanically that everything is
-# right. It never tags, never pushes and never touches GitHub: it prints the
-# three commands the operator runs.
+# right. It never tags and never pushes. It reads the remote with git ls-remote
+# and git fetch and writes nothing there. It prints the commands the operator
+# runs.
 #
 #   make release VERSION=0.20.0
 #   VERSION=0.20.0 scripts/release.sh
@@ -11,7 +12,8 @@
 #
 # RELEASE_STEPS holds the steps to run, space separated, and defaults to all of
 # them: shape order tree page gate contracts artifacts install print. A caller
-# that already ran the repo gate passes RELEASE_STEPS without "gate".
+# that already ran the repo gate passes RELEASE_STEPS without "gate". A name
+# that is not a step is refused before any step runs.
 #
 # GATE_PARALLEL caps the repo gate: go test -p and -parallel both take it, and
 # it defaults to 2. Each blackbox harness builds dm once, so an uncapped ./...
@@ -24,8 +26,12 @@ die() {
 	exit 1
 }
 
+# all_steps is every step name, in the order the script runs them.
+all_steps="shape order tree page gate contracts artifacts install print"
+
 # want_step reports whether a named step is in RELEASE_STEPS. An empty list is
-# every step.
+# every step. A name RELEASE_STEPS does not know is refused before any step
+# runs, so a typo cannot skip a check silently.
 want_step() {
 	if [ -z "${RELEASE_STEPS:-}" ]; then
 		return 0
@@ -36,9 +42,22 @@ want_step() {
 	return 1
 }
 
+check_steps() {
+	local step
+	[ -n "${RELEASE_STEPS:-}" ] || return 0
+	for step in $RELEASE_STEPS; do
+		case " $all_steps " in
+		*" $step "*) ;;
+		*) die "steps: RELEASE_STEPS names '$step', which is not a step. The steps are: $all_steps" ;;
+		esac
+	done
+}
+
 # The steps read the tree and the workflow by relative path, so run from the
-# top of the checkout.
-cd "$(git rev-parse --show-toplevel 2>/dev/null || die 'not inside a git checkout')"
+# top of the checkout. The exit of git and of cd are both checked here, in this
+# shell: a die inside $( ) would only leave the subshell.
+top=$(git rev-parse --show-toplevel 2>/dev/null) || die 'toplevel: not inside a git checkout'
+cd "$top" || die "toplevel: could not enter $top"
 
 usg() {
 	printf 'usage: make release VERSION=<next>\n' >&2
@@ -76,64 +95,91 @@ shape_step() {
 	if git rev-parse -q --verify "refs/tags/$tag" >/dev/null 2>&1; then
 		die "shape: the tag $tag already exists locally: git tag -d $tag removes it if it is wrong"
 	fi
-	if [ -n "$(git ls-remote --tags origin "refs/tags/$tag" 2>/dev/null)" ]; then
+	# The remote read is checked on its own: an empty answer means the tag is
+	# free, and a failed command means nothing at all. A network failure must
+	# never read as a free tag.
+	local remote err
+	if ! remote=$(git ls-remote --tags origin "refs/tags/$tag" 2>"$tmp/ls-remote.err"); then
+		err=$(tr '\n' ' ' <"$tmp/ls-remote.err")
+		die "shape: git ls-remote --tags origin refs/tags/$tag failed: ${err:-no output}. Nothing was read from the remote, so the tag was not checked"
+	fi
+	if [ -n "$remote" ]; then
 		die "shape: the tag $tag already exists on origin: a version users installed is never re-cut, pick the next one"
 	fi
 	say "shape: $tag matches the workflow's tag shape and exists neither locally nor on origin"
 }
 
 # The version order comes from the module's own comparator, never from a second
-# semver in bash. A build of dm is what asks it.
+# semver in bash. A build of dm is what asks it: one build, in this shell, into
+# the temp directory, so the order it reports is the order dm itself uses.
+cmp_build() {
+	[ "$cmp_built" = "1" ] && return 0
+	local err
+	if ! go build -o "$tmp/dm" . 2>"$tmp/build.err"; then
+		err=$(tail -3 "$tmp/build.err" | tr '\n' ' ')
+		die "compare: could not build dm for the version comparator: ${err:-no output}"
+	fi
+	cmp_built=1
+}
+
+# compare_versions asks dm for the order of two versions and sets cmp_out to
+# -1, 0 or 1. It runs in this shell, not in $( ), so a build that fails ends the
+# run rather than leaving an empty answer that reads as "not above".
+compare_versions() {
+	cmp_out=$("$tmp/dm" __version-compare "$1" "$2") || die "compare: dm __version-compare $1 $2 failed: ${cmp_out:-no output}"
+	case "$cmp_out" in
+	-1 | 0 | 1) ;;
+	*) die "compare: dm __version-compare $1 $2 printed '${cmp_out}', which is not -1, 0 or 1" ;;
+	esac
+}
+
+# fetch_tags reads the tags origin holds. A tag that lives only on origin is
+# still a tag the release must sit above, so every ranking of tags starts here.
+# A failed fetch is refused: ranking the local tags alone would pass a version
+# below one the remote already has.
+fetch_tags() {
+	local err
+	if ! err=$(git fetch --tags --force --quiet 2>&1); then
+		die "tags: git fetch --tags --force failed: ${err:-no output}. The tag order would be read from the local tags alone"
+	fi
+}
+
+# newest_tag sets newest to the highest tag by the module's comparator, over the
+# tags origin holds as well as the local ones.
+newest_tag() {
+	local t v
+	fetch_tags
+	newest=""
+	for t in $(git tag -l 'v*'); do
+		if [ -z "$newest" ]; then
+			newest=$t
+			continue
+		fi
+		v="${t#v}"
+		compare_versions "$v" "${newest#v}"
+		if [ "$cmp_out" = "1" ]; then
+			newest=$t
+		fi
+	done
+}
+
+# order_step ranks the tags and refuses a version that is not above the newest.
 order_step() {
 	if ! want_step order; then
 		return 0
 	fi
-	newest=$(newest_tag)
+	cmp_build
+	newest_tag
 	if [ -z "$newest" ]; then
 		say "order: $version is the first tag, no earlier tag to compare against"
 		return 0
 	fi
 	prev="${newest#v}"
-	cmp_out=$(compare_versions "$version" "$prev") || die "order: dm __version-compare $version $prev failed: $cmp_out"
+	compare_versions "$version" "$prev"
 	if [ "$cmp_out" != "1" ]; then
 		die "order: $version is not above the newest tag $newest (dm __version-compare $version $prev printed $cmp_out)"
 	fi
 	say "order: $version is above the newest tag $newest"
-}
-
-# cmp_build builds dm once, into the temp directory, for the comparator. It is
-# the module's own code, so the order it reports is the order dm itself uses.
-cmp_build() {
-	if [ "$cmp_built" = "1" ]; then
-		return 0
-	fi
-	if ! go build -o "$tmp/dm" . 2>"$tmp/build.err"; then
-		die "compare: could not build dm for the version comparator: $(tail -3 "$tmp/build.err" | tr '\n' ' ')"
-	fi
-	cmp_built=1
-}
-
-# compare_versions asks dm for the order of two versions. dm prints -1, 0 or 1
-# and exits 0; a build of dm runs here, so -1 is a result and not an error.
-compare_versions() {
-	cmp_build
-	"$tmp/dm" __version-compare "$1" "$2"
-}
-
-# newest_tag is the highest tag by the module's comparator.
-newest_tag() {
-	local best="" t v
-	for t in $(git tag -l 'v*'); do
-		if [ -z "$best" ]; then
-			best=$t
-			continue
-		fi
-		v="${t#v}"
-		if [ "$(compare_versions "$v" "${best#v}")" = "1" ]; then
-			best=$t
-		fi
-	done
-	printf '%s' "$best"
 }
 
 tree_step() {
@@ -165,8 +211,11 @@ page_step() {
 	if [ ! -f "$page" ]; then
 		printf 'release: page: %s is missing. This file is the body the operator reads on the release page, and the workflow publishes it verbatim. Write it, then run this again. The generated body the workflow would use without it:\n' "$page" >&2
 		# The tag does not exist yet, so the notes run over HEAD and the header
-		# names the tag the operator is about to cut.
-		bash scripts/release-notes.sh "$(newest_tag)" HEAD 2>/dev/null | sed "1s/^## New in HEAD\$/## New in $tag/" >&2 || true
+		# names the tag the operator is about to cut. The previous tag is the
+		# newest one, which needs the comparator build.
+		cmp_build
+		newest_tag
+		bash scripts/release-notes.sh "$newest" HEAD 2>/dev/null | sed "1s/^## New in HEAD\$/## New in $tag/" >&2 || true
 		exit 1
 	fi
 	say "page: $page exists"
@@ -230,10 +279,12 @@ artifacts_step() {
 		die "artifacts: could not extract out/dm_linux_amd64.tar.gz"
 	fi
 	stamp=$("$tmp/artifact/dm" version 2>&1) || die "artifacts: the tarball's dm version failed: $stamp"
-	case "$stamp" in
-	*" $version"*) ;;
-	*) die "artifacts: the tarball's dm version printed '${stamp}', which does not name ${version}: the stamp did not reach the binary" ;;
-	esac
+	# The stamp is "dm <version> (<goos>/<goarch>)", or "dm <version>+<commit>
+	# (...)" when the build carried a commit. Match the version as a whole
+	# field, so 0.19 cannot pass for 0.19.0.
+	if ! printf '%s\n' "$stamp" | grep -qE "^dm ${version//./\\.}(\\+[^ ]+)? \\("; then
+		die "artifacts: the tarball's dm version printed '${stamp}', which does not name ${version}: the stamp did not reach the binary"
+	fi
 	count=$(ls -1 out/dm_*.tar.gz | wc -l | tr -d ' ')
 	if [ "$count" -ne 4 ]; then
 		die "artifacts: out/ holds ${count} tarballs, want 4"
@@ -246,7 +297,13 @@ install_step() {
 		return 0
 	fi
 	local checksums_sha256 staged
-	checksums_sha256=$(sha256sum out/checksums.txt | cut -d' ' -f1)
+	if [ ! -f out/checksums.txt ]; then
+		die "install: out/checksums.txt is missing, so there is no digest to stamp. Run the artifacts step first: make dist writes it"
+	fi
+	checksums_sha256=$(sha256sum out/checksums.txt | cut -d' ' -f1) || die "install: sha256sum out/checksums.txt failed"
+	if [ -z "$checksums_sha256" ]; then
+		die "install: sha256sum out/checksums.txt printed nothing"
+	fi
 	staged="$tmp/install.sh"
 	if ! sed -e "s/^release_tag=.*/release_tag=${tag}/" \
 		-e "s/^checksums_sha256=.*/checksums_sha256=${checksums_sha256}/" \
@@ -280,6 +337,8 @@ print_step() {
 	printf '    git push origin %s\n' "$tag"
 	printf '    gh run watch\n'
 }
+
+check_steps
 
 version="${version#v}"
 tag="v$version"
