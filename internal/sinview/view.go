@@ -1528,8 +1528,9 @@ func (m *model) edit() []tui.Cmd {
 	return []tui.Cmd{{Exec: &tui.Exec{Args: editorArgs(path), Done: "edited", Fail: "editor failed"}}}
 }
 
-// applyNotice is the editor's return: its file flattened to one row, the caret
-// at the end. A failure is a notice, and the line stays as it was.
+// applyNotice is the editor's return: its file becomes the line, newlines and
+// all, the caret at the end. A failure is a notice, and the line stays as it
+// was.
 func (m *model) applyNotice(n tui.Notice) {
 	path := m.editPath
 	m.editPath = ""
@@ -1546,7 +1547,7 @@ func (m *model) applyNotice(n tui.Notice) {
 		m.notice, m.noticeErr = "editor: "+n.Err.Error(), true
 		return
 	}
-	text := flattenLines(string(b))
+	text := editorText(string(b))
 	m.setInput(text, len([]rune(text)))
 	m.notice, m.noticeErr = "", false
 }

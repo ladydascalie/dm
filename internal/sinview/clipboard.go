@@ -83,11 +83,20 @@ func saveClipboardImage(dir string, img clipboardImage) (string, error) {
 	}
 }
 
-// flattenLines is the editor's file as the one-row prompt takes it: no trailing
-// newline, and lines joined with a space. It is sin's flattenPaste.
-func flattenLines(s string) string {
+// editorText is the editor's file as the prompt takes it: the line keeps its
+// newlines, because the prompt block paints one row per line, and only the
+// trailing newline every editor leaves behind is dropped. A CRLF file is
+// rewritten with the newlines the line itself uses.
+func editorText(s string) string {
 	body := strings.ReplaceAll(s, "\r\n", "\n")
-	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	return strings.TrimRight(body, "\n")
+}
+
+// flattenLines folds a block of text onto one row: lines joined with a space.
+// It is sin's flattenPaste, and it is what the queued strip paints, because a
+// queued message is one row.
+func flattenLines(s string) string {
+	lines := strings.Split(editorText(s), "\n")
 	for i := range lines {
 		lines[i] = strings.TrimRight(lines[i], " \t\r")
 	}

@@ -129,10 +129,10 @@ func TestFooterReportsTheScrollPosition(t *testing.T) {
 	}
 }
 
-// TestEditorOpensThePromptAndFlattensTheFile pins ctrl+g: the line reaches a
-// temp .md, the file's lines come back as one row, and the caret sits at its
-// end.
-func TestEditorOpensThePromptAndFlattensTheFile(t *testing.T) {
+// TestEditorOpensThePromptAndKeepsTheLines pins ctrl+g: the line reaches a
+// temp .md, the file's lines come back as the block paints them, one row per
+// line, and the caret sits at its end.
+func TestEditorOpensThePromptAndKeepsTheLines(t *testing.T) {
 	t.Setenv("EDITOR", "true")
 	m := newModel("main")
 	typeLine(m, "first draft")
@@ -151,14 +151,15 @@ func TestEditorOpensThePromptAndFlattensTheFile(t *testing.T) {
 		t.Fatalf("the prefilled file is %q, %v", string(b), err)
 	}
 
-	// The editor rewrites the file, and the loop's notice brings it back.
+	// The editor rewrites the file, and the loop's notice brings it back. The
+	// editor's trailing newline goes; the breaks inside the file stay.
 	if err := os.WriteFile(path, []byte("one\ntwo\n\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	m.apply(tui.Notice{Text: cmds[0].Exec.Done})
 
-	if got := string(m.prompt); got != "one two" {
-		t.Fatalf("the editor left the line %q, want one two", got)
+	if got := string(m.prompt); got != "one\ntwo" {
+		t.Fatalf("the editor left the line %q, want one\\ntwo", got)
 	}
 	if m.caret != len(m.prompt) {
 		t.Fatalf("the caret is at %d, want the end %d", m.caret, len(m.prompt))
@@ -393,8 +394,8 @@ func TestImageTurnReachesTheProviderAsADataURL(t *testing.T) {
 }
 
 // TestEditorThroughTheLoop drives ctrl+g on the real loop through a pty: the
-// screen is handed to the editor, the editor's file comes back as one row, and
-// the frame after the program paints that row.
+// screen is handed to the editor, the editor's file comes back as the block
+// paints it, one row per line, and the frame after the program paints the rows.
 func TestEditorThroughTheLoop(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "editor.sh")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf 'one\\ntwo\\n' > \"$1\"\n"), 0o755); err != nil {
@@ -414,8 +415,10 @@ func TestEditorThroughTheLoop(t *testing.T) {
 	if _, err := ptmx.Write([]byte{0x07}); err != nil {
 		t.Fatal(err)
 	}
-	out.waitFor(t, "one two")
-	if got := string(m.prompt); got != "one two" {
+	// The two rows paint one after the other, so the screen carries the second
+	// line where the first one's row ended: a flattened line would read "one two".
+	out.waitFor(t, "two")
+	if got := string(m.prompt); got != "one\ntwo" {
 		t.Fatalf("the loop's editor left the line %q", got)
 	}
 	if _, err := ptmx.Write([]byte{3}); err != nil {
