@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 )
 
 // mcpHTTPTransport is the connection pool the transport shares. Every
@@ -57,14 +58,29 @@ func (c *mcpHTTP) refreshToken(ctx context.Context, refused string) (string, err
 }
 
 // authResolve returns the endpoints for this connection, running discovery the
-// first time. A 401 whose WWW-Authenticate names a resource metadata URL other
-// than the one discovery used resolves again: the server is pointing at a
-// document sin has not read.
+// first time. It resolves again in three cases: the connection has none yet, a
+// 401's WWW-Authenticate names a resource metadata URL other than the one
+// discovery used, or the stored credential belongs to an authorization server
+// the cached discovery does not name.
+//
+// The third case is what lets a login clear a moved authorization server. The
+// pool host keeps one connection per server for the life of the session, and
+// the refresh refuses a stored credential whose issuer or token endpoint is not
+// the resolved one. Without re-resolving, a login that stored a credential for
+// the new issuer would be refused against the cached old one, and the remedy the
+// error names could not clear it. The stored pair is the key, so a stable store
+// and a stable document still cost one discovery for the connection.
 func (c *mcpHTTP) authResolve(ctx context.Context, challenge mcpOAuthChallenge) (resolvedOAuth, error) {
 	c.authMu.Lock()
 	defer c.authMu.Unlock()
 	have := c.dis.TokenEndpoint != "" || c.dis.AuthorizationEndpoint != ""
-	if have && (challenge.ResourceMetadataURL == "" || challenge.ResourceMetadataURL == c.dis.ResourceMetadataURL) {
+	challengeMoved := challenge.ResourceMetadataURL != "" && challenge.ResourceMetadataURL != c.dis.ResourceMetadataURL
+	key := c.authStoreKey()
+	// An empty key is a store with no entry for this server, or one that does
+	// not parse. Neither re-resolves: the refresh reports both, and discovery
+	// on every request would only add fetches to a call that cannot succeed.
+	storeMoved := key != "" && key != c.authFor
+	if have && !challengeMoved && !storeMoved {
 		return c.dis, nil
 	}
 	dis, err := discoverMCPOAuth(ctx, c.server, challenge)
@@ -72,7 +88,26 @@ func (c *mcpHTTP) authResolve(ctx context.Context, challenge mcpOAuthChallenge) 
 		return resolvedOAuth{}, err
 	}
 	c.dis = dis
+	if key != "" {
+		c.authFor = key
+	}
 	return dis, nil
+}
+
+// authStoreKey is the issuer and token endpoint of the stored credential, the
+// pair the cached discovery was resolved against. It is empty when the store
+// holds no entry for this server, and when the store does not parse: a damaged
+// store is the refresh's to report, with the login remedy beside it.
+func (c *mcpHTTP) authStoreKey() string {
+	f, err := loadMCPAuth()
+	if err != nil {
+		return ""
+	}
+	e, ok := f.entry(c.server.Name, c.server.URL)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSuffix(e.Issuer, "/") + "|" + e.TokenEndpoint
 }
 
 // forbiddenScopeError turns a 403 whose WWW-Authenticate names a scope into an

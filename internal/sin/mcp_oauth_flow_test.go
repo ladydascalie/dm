@@ -52,6 +52,9 @@ type mcpLoginAS struct {
 	scope []string
 	// grants is grant_types_supported.
 	grants []string
+	// tokenPath is the token endpoint's path, so a test can move it. Empty is
+	// /token.
+	tokenPath string
 }
 
 // newMCPLoginAS starts the authorization server and points the state directory
@@ -87,7 +90,7 @@ func newMCPLoginAS(t *testing.T) *mcpLoginAS {
 		doc := map[string]any{
 			"issuer":                                issuer,
 			"authorization_endpoint":                as.srv.URL + "/authorize",
-			"token_endpoint":                        as.srv.URL + "/token",
+			"token_endpoint":                        as.srv.URL + as.tokenEndpointPath(),
 			"response_types_supported":              []string{"code"},
 			"grant_types_supported":                 as.grants,
 			"code_challenge_methods_supported":      []string{"S256"},
@@ -118,7 +121,7 @@ func newMCPLoginAS(t *testing.T) *mcpLoginAS {
 		}
 		writeJSON(w, reply)
 	})
-	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+	tokenHandler := func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		as.mu.Lock()
 		as.lastToken = r.PostForm
@@ -137,7 +140,10 @@ func newMCPLoginAS(t *testing.T) *mcpLoginAS {
 			"refresh_token": "rt_1",
 			"scope":         "mcp.read",
 		})
-	})
+	}
+	// /token is the default endpoint; /token2 exists so a test can move it.
+	mux.HandleFunc("/token", tokenHandler)
+	mux.HandleFunc("/token2", tokenHandler)
 	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the test drives the callback directly", http.StatusNotImplemented)
 	})
@@ -1260,4 +1266,13 @@ func atoiOrZero(s string) int {
 		return 0
 	}
 	return n
+}
+
+// tokenEndpointPath is the token endpoint's path for this fake: /token unless a
+// test moved it.
+func (as *mcpLoginAS) tokenEndpointPath() string {
+	if as.tokenPath != "" {
+		return as.tokenPath
+	}
+	return "/token"
 }

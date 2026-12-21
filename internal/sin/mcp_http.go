@@ -45,11 +45,14 @@ type mcpHTTP struct {
 	// server is the definition this connection came from, kept whole so a
 	// refresh reads its oauth block and its name.
 	server MCPServer
-	// authMu guards dis, the endpoints discovery resolved. Discovery runs once
-	// and is reused for the connection's life; a 401 whose challenge names a
-	// different resource metadata URL resolves again.
-	authMu sync.Mutex
-	dis    resolvedOAuth
+	// authMu guards dis, the endpoints discovery resolved, and authFor, the
+	// stored credential's issuer and token endpoint that dis was resolved
+	// against. Discovery is reused while both stay put; a 401 whose challenge
+	// names a different resource metadata URL, or a stored credential for
+	// another authorization server, resolves again.
+	authMu  sync.Mutex
+	dis     resolvedOAuth
+	authFor string
 	// handshakeMu serialises the handshake, so two calls that find the server
 	// down do not both initialise.
 	handshakeMu sync.Mutex
