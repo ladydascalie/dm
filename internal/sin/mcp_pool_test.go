@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"dm/internal/paths"
+	"dm/internal/pidsig"
 )
 
 // mcpPoolServers builds the fake server blocks a pool test dials, one pid file
@@ -355,7 +356,7 @@ func TestMCPPoolRedialsDeadServer(t *testing.T) {
 	firstPID := readMCPHelperPID(t, pids["fake"])
 
 	// A crash, with no notice to the host: the process goes, the socket stays.
-	if err := syscall.Kill(-firstPID, syscall.SIGKILL); err != nil {
+	if err := pidsig.SignalGroup(firstPID, syscall.SIGKILL); err != nil {
 		t.Fatalf("kill: %v", err)
 	}
 	if err := mcpHelperGoneWithin(firstPID, 5*time.Second); err != nil {
@@ -430,7 +431,7 @@ func TestMCPPoolStopsOnSIGTERM(t *testing.T) {
 	}
 	pid := readMCPHelperPID(t, pids["fake"])
 
-	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+	if err := pidsig.Signal(os.Getpid(), syscall.SIGTERM); err != nil {
 		t.Fatalf("signal: %v", err)
 	}
 	select {

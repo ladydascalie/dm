@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"dm/internal/pidsig"
 	"dm/internal/version"
 )
 
@@ -234,13 +235,13 @@ func (c *mcpStdio) Close() error {
 			return
 		}
 		pid := c.cmd.Process.Pid
-		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		_ = pidsig.SignalGroup(pid, syscall.SIGTERM)
 		select {
 		case <-c.exited:
 			return
 		case <-time.After(mcpCloseGrace):
 		}
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_ = pidsig.SignalGroup(pid, syscall.SIGKILL)
 		<-c.exited
 	})
 	return nil

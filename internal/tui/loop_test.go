@@ -19,6 +19,8 @@ import (
 
 	"github.com/creack/pty"
 	"golang.org/x/term"
+
+	"dm/internal/pidsig"
 )
 
 // sink is a frame writer a test may read while the loop writes it.
@@ -151,7 +153,7 @@ func TestLoopPaintsQuitsAndRestores(t *testing.T) {
 	if err := pty.Setsize(ptmx, &pty.Winsize{Cols: 100, Rows: 30}); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+	if err := pidsig.Signal(os.Getpid(), syscall.SIGWINCH); err != nil {
 		t.Fatal(err)
 	}
 	out.waitFor(t, strings.Repeat("─", 100))

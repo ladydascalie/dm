@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"dm/internal/pidsig"
 	"dm/internal/session"
 	"dm/internal/testutil"
 	"dm/internal/wire"
@@ -104,7 +105,11 @@ func TestConcurrentEnsurePaneSpawnsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	var spawns atomic.Int32
-	var sleeper *os.Process
+	// The pid is captured at Start time, never read from the Process
+	// afterwards: os.Process.Release sets Pid to -1, and a kill of -(-1) is
+	// kill(1) while a kill of -1 is every process this user owns. That is the
+	// bug that took the operator's session at 20:29:55.
+	var sleeperPID atomic.Int64
 	s.spawn = func(c *exec.Cmd) error {
 		spawns.Add(1)
 		// Stand in for the daemon: bind the socket it would listen on.
@@ -113,20 +118,23 @@ func TestConcurrentEnsurePaneSpawnsOnce(t *testing.T) {
 			return err
 		}
 		go serveFakePane(ln)
-		// ensurePane releases the started process, so give it a real one that
+		// ensurePane waits on the started process, so give it a real one that
 		// harms nothing and dies with the test.
 		c.Path = "/bin/sleep"
 		c.Args = []string{"sleep", "30"}
 		if err := c.Start(); err != nil {
 			return err
 		}
-		sleeper = c.Process
+		sleeperPID.Store(int64(c.Process.Pid))
 		return nil
 	}
 	t.Cleanup(func() {
-		if sleeper != nil {
-			_ = syscall.Kill(-sleeper.Pid, syscall.SIGKILL)
-			_, _ = sleeper.Wait()
+		if pid := int(sleeperPID.Load()); pid > 0 {
+			// Setsid above makes the sleeper a group leader, so its group is
+			// its own pid. The group takes any child it left behind.
+			// The server's own wait goroutine reaps it, so the test does not
+			// wait here.
+			_ = pidsig.SignalGroup(pid, syscall.SIGKILL)
 		}
 	})
 

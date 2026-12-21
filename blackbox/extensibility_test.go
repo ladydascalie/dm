@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"dm/internal/pidsig"
 	"dm/internal/wire"
 )
 
@@ -329,12 +330,12 @@ func TestArgvSplitRespawns(t *testing.T) {
 	// the next server cannot adopt it and must respawn the program from the
 	// pane's state.
 	serverPID := readPID(t, filepath.Join(h.stateDir(), "sessions", s, "server.pid"))
-	if err := syscall.Kill(serverPID, syscall.SIGKILL); err != nil {
+	if err := pidsig.Signal(serverPID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	panePIDFile := filepath.Join(h.stateDir(), "sessions", s, "panes", argvPane+".sock.pid")
 	panePID := readPID(t, panePIDFile)
-	_ = syscall.Kill(panePID, syscall.SIGKILL)
+	_ = pidsig.Signal(panePID, syscall.SIGKILL)
 	_ = os.Remove(filepath.Join(h.stateDir(), "sessions", s, "panes", argvPane+".sock"))
 	time.Sleep(300 * time.Millisecond)
 

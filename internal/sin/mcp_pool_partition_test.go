@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"dm/internal/paths"
+	"dm/internal/pidsig"
 )
 
 // partitionText joins a result's text items.
@@ -250,7 +251,7 @@ func TestMCPPartitionRedialForgetsPages(t *testing.T) {
 	pid := readMCPHelperPID(t, pids["chrome"])
 
 	// The browser process dies, and the pool dials a new one on the next call.
-	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
+	if err := pidsig.SignalGroup(pid, syscall.SIGKILL); err != nil {
 		t.Fatalf("kill: %v", err)
 	}
 	if err := mcpHelperGoneWithin(pid, 5*time.Second); err != nil {

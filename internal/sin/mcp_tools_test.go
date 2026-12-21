@@ -11,9 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"dm/internal/pidsig"
 )
 
 // mcpToolsRegistry builds a registry over the given servers and returns the
@@ -216,8 +217,8 @@ func TestMCPToolsCloseLeavesNoProcess(t *testing.T) {
 	pid := readMCPHelperPID(t, pidFile)
 
 	r.closeMCP()
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Errorf("pid %d still answers after the registry close: %v", pid, err)
+	if pidsig.Alive(pid) {
+		t.Errorf("pid %d still answers after the registry close", pid)
 	}
 }
 

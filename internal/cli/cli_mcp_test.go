@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"dm/internal/paths"
+	"dm/internal/pidsig"
 	"dm/internal/testutil"
 )
 
@@ -311,6 +312,9 @@ func TestMCPStopSignalsTheRecordedPID(t *testing.T) {
 	if err := sleep.Start(); err != nil {
 		t.Fatalf("start the stand-in host: %v", err)
 	}
+	// The pid is captured at Start time: a later reader of the Process would
+	// see -1 after a Release.
+	pid := sleep.Process.Pid
 	// Reap it, the way init reaps a detached host, so a signalled pid really
 	// goes instead of lingering as a zombie.
 	exited := make(chan struct{})
@@ -319,10 +323,10 @@ func TestMCPStopSignalsTheRecordedPID(t *testing.T) {
 		close(exited)
 	}()
 	t.Cleanup(func() {
-		_ = sleep.Process.Kill()
+		_ = pidsig.Signal(pid, syscall.SIGKILL)
 		<-exited
 	})
-	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(sleep.Process.Pid)), 0o600); err != nil {
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(pid)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -331,12 +335,12 @@ func TestMCPStopSignalsTheRecordedPID(t *testing.T) {
 			t.Fatalf("dm mcp stop: %v", err)
 		}
 	})
-	if !strings.Contains(out, "stopped") || !strings.Contains(out, strconv.Itoa(sleep.Process.Pid)) {
+	if !strings.Contains(out, "stopped") || !strings.Contains(out, strconv.Itoa(pid)) {
 		t.Errorf("stop does not name the stop and the pid: %q", out)
 	}
 	<-exited
-	if err := syscall.Kill(sleep.Process.Pid, 0); err == nil {
-		t.Errorf("pid %d still answers after the stop", sleep.Process.Pid)
+	if pidsig.Alive(pid) {
+		t.Errorf("pid %d still answers after the stop", pid)
 	}
 	if _, err := os.Stat(host.sock); !os.IsNotExist(err) {
 		t.Errorf("stop left the socket: %v", err)

@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"net"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"dm/internal/keymap"
+	"dm/internal/pidsig"
 	"dm/internal/session"
 	"dm/internal/testutil"
 	"dm/internal/wire"
@@ -101,7 +101,7 @@ func waitPidGone(t *testing.T, pid int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if syscall.Kill(pid, 0) == syscall.ESRCH {
+		if !pidsig.Alive(pid) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -301,8 +301,8 @@ func TestFloatCloseWrongOwner(t *testing.T) {
 	if s.floatFor("f1") == nil {
 		t.Fatal("a stranger closed the float")
 	}
-	if err := syscall.Kill(pid, 0); err != nil {
-		t.Fatalf("child %d died on a stranger's close: %v", pid, err)
+	if !pidsig.Alive(pid) {
+		t.Fatalf("child %d died on a stranger's close", pid)
 	}
 
 	s.handleReq(owner, wire.Msg{Type: "req", Action: "float-close", ID: 3, Float: "f1"})

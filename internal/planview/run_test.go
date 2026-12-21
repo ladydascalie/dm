@@ -5,6 +5,7 @@ package planview
 
 import (
 	"context"
+	"dm/internal/pidsig"
 	"dm/internal/tui"
 	"fmt"
 	"io"
@@ -107,7 +108,7 @@ func TestLoopPaintsQuitsAndRestores(t *testing.T) {
 	if err := pty.Setsize(ptmx, &pty.Winsize{Cols: 100, Rows: 30}); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Kill(os.Getpid(), syscall.SIGWINCH); err != nil {
+	if err := pidsig.Signal(os.Getpid(), syscall.SIGWINCH); err != nil {
 		t.Fatal(err)
 	}
 	out.waitFor(t, strings.Repeat("─", 100))

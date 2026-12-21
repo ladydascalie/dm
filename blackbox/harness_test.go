@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"dm/internal/notify"
+	"dm/internal/pidsig"
 )
 
 // buildOnce builds the dm binary under test. The test package lives one
@@ -82,7 +83,7 @@ func newHarness(t *testing.T) *harness {
 			var pid int
 			_, _ = fmt.Sscanf(string(b), "%d", &pid)
 			if pid > 0 {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
+				_ = pidsig.Signal(pid, syscall.SIGKILL)
 			}
 			return nil
 		})

@@ -1,14 +1,14 @@
 package transport
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"dm/internal/pidsig"
 )
 
 // lockHolderPIDs returns the pids that have the session's lock file open. It
@@ -98,7 +98,7 @@ func readPID(path string) (int, bool) {
 // another user answers EPERM, which still means it is alive. A zombie has
 // exited and only waits to be reaped, so it is not alive.
 func processAlive(pid int) bool {
-	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
+	if !pidsig.Alive(pid) {
 		return false
 	}
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))

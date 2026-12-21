@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"dm/internal/pidsig"
 	"dm/internal/wire"
 )
 
@@ -1256,7 +1257,7 @@ func killPIDs(dir string) {
 			return nil
 		}
 		if pid := readPID(p); pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+			_ = pidsig.Signal(pid, syscall.SIGKILL)
 		}
 		return nil
 	})

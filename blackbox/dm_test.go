@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"dm/internal/pidsig"
 	"dm/internal/vt"
 )
 
@@ -476,7 +477,7 @@ func TestZoomClearsOnPaneExit(t *testing.T) {
 		t.Fatalf("zoom-pane = %q, want %q", got, right)
 	}
 	pid := readPID(t, filepath.Join(h.stateDir(), "sessions", "zdead", "panes", right+".sock.pid"))
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+	if err := pidsig.Signal(pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -502,7 +503,7 @@ func TestDurabilityAcrossServerKill(t *testing.T) {
 
 	panePID := readPID(t, filepath.Join(h.stateDir(), "sessions", "durable", "panes", root+".sock.pid"))
 	serverPID := readPID(t, filepath.Join(h.stateDir(), "sessions", "durable", "server.pid"))
-	if err := syscall.Kill(serverPID, syscall.SIGKILL); err != nil {
+	if err := pidsig.Signal(serverPID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 
@@ -519,7 +520,7 @@ func TestDurabilityAcrossServerKill(t *testing.T) {
 	right := h.split("durable", root, "right")
 	panes := []string{root, right}
 	serverPID = readPID(t, filepath.Join(h.stateDir(), "sessions", "durable", "server.pid"))
-	_ = syscall.Kill(serverPID, syscall.SIGKILL)
+	_ = pidsig.Signal(serverPID, syscall.SIGKILL)
 	// A restarted server re-adopts the surviving panes asynchronously. Poll
 	// the adoption instead of sleeping: a slow box answers a single list
 	// before the adoption finished, and the test flaked on it.
@@ -716,7 +717,7 @@ func TestPaneExitPrunesSplit(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	deadline = time.Now().Add(5 * time.Second)
-	for syscall.Kill(panePID, 0) == nil {
+	for pidsig.Alive(panePID) {
 		if time.Now().After(deadline) {
 			t.Fatalf("pane process %d still alive", panePID)
 		}

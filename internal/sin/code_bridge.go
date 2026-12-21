@@ -26,6 +26,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"dm/internal/pidsig"
 )
 
 // bridgeProgram is the script peer, embedded the way the wrapper tools are: a
@@ -440,7 +442,7 @@ func (b *CodeBridge) abort() {
 	_ = b.panes.Interrupt(ctx)
 
 	if st, ok := b.readState(); ok && b.alive(st.PID) {
-		_ = syscall.Kill(st.PID, syscall.SIGINT)
+		_ = pidsig.Signal(st.PID, syscall.SIGINT)
 		for start := time.Now(); time.Since(start) < bridgeAbortGrace; {
 			if !b.alive(st.PID) {
 				break
@@ -448,7 +450,7 @@ func (b *CodeBridge) abort() {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if b.alive(st.PID) {
-			_ = syscall.Kill(st.PID, syscall.SIGKILL)
+			_ = pidsig.Signal(st.PID, syscall.SIGKILL)
 		}
 	}
 	_ = os.Remove(b.statePath())
@@ -457,11 +459,7 @@ func (b *CodeBridge) abort() {
 
 // alive reports whether a process exists.
 func (b *CodeBridge) alive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return pidsig.Alive(pid)
 }
 
 // bridgeRuntime resolves the interpreter for the program: node first, then

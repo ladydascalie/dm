@@ -19,11 +19,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 
 	"dm/internal/cells"
+	"dm/internal/pidsig"
 	"dm/internal/sin"
 )
 
@@ -534,8 +534,7 @@ func ownerAlive(o owner) bool {
 	if o.pid <= 0 {
 		return false
 	}
-	// Signal 0 asks whether the process exists without touching it.
-	if err := syscall.Kill(o.pid, 0); err != nil {
+	if !pidsig.Alive(o.pid) {
 		return false
 	}
 	held, known := holdsFile(o.pid, o.log)
