@@ -1,6 +1,6 @@
 # Entry point
 
-`dm` is one Go binary that runs as one of five process roles. This page answers
+`dm` is one Go binary that runs as one of seven process roles. This page answers
 which word starts which role, who spawns whom, where the files live, and where
 you add a role of your own.
 
@@ -12,7 +12,7 @@ directory, `sessions/<name>` under the state root
 tree of workspaces, a workspace holds windows, a window splits into panes, and
 a pane is one terminal.
 
-## The six roles
+## The seven roles
 
 `main` (`main.go#main`) switches on `os.Args[1]` before anything else. A
 sentinel word stops there. A sentinel word is a first argument that names a
@@ -26,6 +26,7 @@ parser behind every user-facing word (`internal/cli/cli.go#Run`).
 | `__client` | `client.RunResumed` (`internal/client/client_model_run.go#RunResumed`) | a restart's continuation: the same terminal and the same alternate screen, so the client that follows draws over the handover instead of leaving and re-entering the screen | a server, on its first dial |
 | `__probe` | `runProbe` (`probe.go#runProbe`) | a terminal test harness, with no state and no daemon | nothing |
 | `__update-check` | `client.RunUpdateCheck` (`internal/client/update.go#RunUpdateCheck`) | a one-shot release refresh: one read of the latest tag, one cache write, then exit | nothing |
+| `__version-compare` | `versionCompare` (`main.go#versionCompare`) | one question about version order, answered by the module's own comparator: two versions in, `-1`, `0` or `1` out, then exit | nothing |
 | anything else, once the `help` branch has passed (`main.go#main`) | `cli.Run` (`internal/cli/cli.go#Run`) | the CLI, and the client for an attach | the server, on its first dial |
 
 The server passes that budget on every spawn, so `ringDefault`
