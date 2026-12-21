@@ -258,16 +258,12 @@ func capture(bin string, env []string, args ...string) (string, error) {
 }
 
 // buildStamped builds the binary a release carries: buildOnce's inputs plus the
-// linker stamp of a release, which is what the fake release advertises.
+// linker stamp of a release, which is what the fake release advertises. The
+// build is cached by version in the shared directory, and the test gets a link
+// to it, so TestUpgrade's stamps cost one build each, not one per call site.
 func buildStamped(t *testing.T, v string) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "dm")
-	cmd := exec.Command("go", "build", "-o", bin, "-ldflags", "-X dm/internal/version.Version="+v, ".")
-	cmd.Dir = ".."
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build -ldflags: %v\n%s", err, out)
-	}
-	return bin
+	return testBin(t, v)
 }
 
 // install is one dm install the way the operator has it: the real file in
