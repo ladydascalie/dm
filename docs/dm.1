@@ -317,7 +317,7 @@ print a pane's output since the last Enter
 .br
 Example: \fBdm yank w1p1\fP
 .TP
-\fBdm mcp <serve|ensure|status|stop> [-s name]\fP
+\fBdm mcp <serve|ensure|status|stop|login|logout> [-s name]\fP
 run the session's MCP pool: serve it, ensure it, report it, stop it
 .br
 Example: \fBdm mcp ensure\fP
@@ -351,6 +351,24 @@ signal the pool host and remove its socket, or say there was nothing to stop
 \fB--s name\fP session name
 .br
 Example: \fBdm mcp stop\fP
+.TP
+\fBdm mcp login <server> [-s name] [--timeout D] [--no-browser]\fP
+sign one OAuth MCP server in: print the URL, open the browser, wait for the redirect, store the credential
+.br
+\fB--s name\fP session name
+.br
+\fB--timeout D\fP how long to wait for the redirect (default 5m)
+.br
+\fB--no-browser\fP print the URL and do not open a browser
+.br
+Example: \fBdm mcp login stripe\fP
+.TP
+\fBdm mcp logout <server> [-s name]\fP
+remove one server's stored OAuth credential, or say there was none
+.br
+\fB--s name\fP session name
+.br
+Example: \fBdm mcp logout stripe\fP
 .TP
 \fBdm msg post --state S [--key K] [--msg T] [--body T | --body-file P]\fP
 post one entry to the box
@@ -1920,6 +1938,9 @@ The files sin's tools write for one session, such as a code tool's script and it
 .TP
 \fB$XDG_STATE_HOME/sin/mcp.log\fP
 One line per MCP handshake and failure, rolled to mcp.log.1 at 5 MiB.
+.TP
+\fB$XDG_STATE_HOME/sin/mcp-auth.json\fP
+sin's MCP OAuth credentials and pending sign-ins, one entry per server, at mode 0600.
 .TP
 \fB$XDG_CACHE_HOME/sin/models.json\fP
 The OpenRouter model catalog: what sin measures a prompt against and names in its header.

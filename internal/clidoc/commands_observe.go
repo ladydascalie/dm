@@ -125,7 +125,7 @@ var observeCommands = []cliCommand{
 
 	{
 		name:    "mcp",
-		args:    "<serve|ensure|status|stop> [-s name]",
+		args:    "<serve|ensure|status|stop|login|logout> [-s name]",
 		summary: "run the session's MCP pool: serve it, ensure it, report it, stop it",
 		example: `dm mcp ensure`,
 		group:   groupObserve,
@@ -169,6 +169,28 @@ var observeCommands = []cliCommand{
 			{"s", "name", "session name"},
 		},
 		example: `dm mcp stop`,
+		group:   groupObserve,
+	},
+	{
+		name:    "mcp login",
+		args:    "<server> [-s name] [--timeout D] [--no-browser]",
+		summary: "sign one OAuth MCP server in: print the URL, open the browser, wait for the redirect, store the credential",
+		flags: []cliFlag{
+			{"s", "name", "session name"},
+			{"timeout", "D", "how long to wait for the redirect (default 5m)"},
+			{"no-browser", "", "print the URL and do not open a browser"},
+		},
+		example: `dm mcp login stripe`,
+		group:   groupObserve,
+	},
+	{
+		name:    "mcp logout",
+		args:    "<server> [-s name]",
+		summary: "remove one server's stored OAuth credential, or say there was none",
+		flags: []cliFlag{
+			{"s", "name", "session name"},
+		},
+		example: `dm mcp logout stripe`,
 		group:   groupObserve,
 	},
 

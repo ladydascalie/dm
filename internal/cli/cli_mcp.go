@@ -29,6 +29,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"dm/internal/browser"
 	"dm/internal/clidoc"
 	"dm/internal/paths"
 	"dm/internal/sin"
@@ -102,6 +103,10 @@ func mcpVerb(c *cmdFlags) error {
 		return mcpStatus(c)
 	case "stop":
 		return mcpStop(c)
+	case "login":
+		return mcpLogin(c)
+	case "logout":
+		return mcpLogout(c)
 	}
 	return fmt.Errorf("mcp: unknown verb %q", c.args[0])
 }
@@ -547,4 +552,78 @@ func yn(v bool) string {
 		return "yes"
 	}
 	return "no"
+}
+
+// mcpLogin signs one server in: it loads sin's MCP file, finds the server, and
+// runs the authorization code flow against its authorization server. A server
+// with no oauth block and a stdio server are refused by name. The browser is
+// opened unless --no-browser is given; the printed URL is the fallback either
+// way.
+func mcpLogin(c *cmdFlags) error {
+	if len(c.args) < 2 {
+		return errors.New("mcp login: a server name is required")
+	}
+	if err := c.extraArg(2); err != nil {
+		return err
+	}
+	name := c.args[1]
+	s, err := mcpServerNamed(name)
+	if err != nil {
+		return err
+	}
+	opts := sin.MCPLoginOptions{Out: os.Stdout, Timeout: c.timeout}
+	if !c.noBrowser {
+		opts.OpenBrowser = browser.Open
+	}
+	if err := sin.MCPOAuthLogin(context.Background(), s, opts); err != nil {
+		return err
+	}
+	return nil
+}
+
+// mcpLogout drops one server's stored credential and says so. A server with no
+// credential is a success with a message: a logout has nothing to undo.
+func mcpLogout(c *cmdFlags) error {
+	if len(c.args) < 2 {
+		return errors.New("mcp logout: a server name is required")
+	}
+	if err := c.extraArg(2); err != nil {
+		return err
+	}
+	name := c.args[1]
+	s, err := mcpServerNamed(name)
+	if err != nil {
+		return err
+	}
+	had := sin.MCPOAuthSignedIn(s)
+	if err := sin.MCPOAuthLogout(s); err != nil {
+		return err
+	}
+	if had {
+		fmt.Printf("signed out of %s\n", name)
+		return nil
+	}
+	fmt.Printf("no stored sign-in for %s; nothing to remove\n", name)
+	return nil
+}
+
+// mcpServerNamed reads sin's MCP file and returns one server by name, with the
+// refusals a sign-in door owes: an unknown name, a stdio server and a server
+// with no oauth block are each said plainly.
+func mcpServerNamed(name string) (sin.MCPServer, error) {
+	cfg, err := sin.LoadMCP()
+	if err != nil {
+		return sin.MCPServer{}, fmt.Errorf("mcp: %w", err)
+	}
+	s, ok := sin.FindMCPServer(cfg, name)
+	if !ok {
+		return sin.MCPServer{}, fmt.Errorf("mcp: no server %q in %s", name, cfg.File)
+	}
+	if s.Command != "" || s.URL == "" {
+		return sin.MCPServer{}, fmt.Errorf("mcp: server %q speaks stdio: oauth is HTTP only", name)
+	}
+	if s.OAuth == nil {
+		return sin.MCPServer{}, fmt.Errorf("mcp: server %q has no oauth block: add one to %s", name, cfg.File)
+	}
+	return s, nil
 }

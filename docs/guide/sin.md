@@ -370,6 +370,12 @@ A server that signs in with OAuth carries an `oauth` object. OAuth is HTTP only,
 
 `dm sin --mcp` prints the `oauth` block as sources, not values. The client reads `client dynamic` or `client <id>`, the callback reads the URL or the port it binds, and the secret prints the way a `!command` header value does, as its redaction marker. The resolved secret never reaches the report.
 
+Two verbs sign a server in and out: `dm mcp login <server>` and `dm mcp logout <server>`. A login discovers the authorization server, registers sin as a client when the server allows it and the block names no `clientId`, prints the authorization URL, opens the browser unless `--no-browser` is given, and waits for the redirect on a loopback listener. The wait is bounded by `--timeout`, five minutes by default. A browser that cannot open is not an error: the printed URL is the fallback, and the flow keeps waiting. A registration is reused while its callback URI is the same, so a changed `callbackPort` registers again. A server with no `registration_endpoint` and no `clientId` is refused, and the refusal names the `clientId` key.
+
+The credential lives in `<state>/sin/mcp-auth.json` at mode 0600, keyed by server name and URL, so two names for one URL sign in separately and one name for a changed URL starts clean. A store file that does not parse is an error naming the path, never a silent reset: losing a refresh token with no message is worse than refusing.
+
+`dm mcp logout <server>` removes one server's stored credential and says so. A server with no credential is a success with a message, because a logout has nothing to undo.
+
 Each server's tools reach the model in one of four ways.
 
 | exposure | what it means |

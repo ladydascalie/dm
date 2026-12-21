@@ -336,6 +336,15 @@ A server that signs in with OAuth carries an `oauth` object. OAuth is HTTP only,
 
 Registering with a Client ID Metadata Document is refused: sin publishes none, and a document URL works as a plain `clientId`. A `callbackUrl` and a `callbackPort` that name different ports are refused, a URL field that is not https is refused except on loopback, and a `callbackUrl` on another host is refused. `dm sin --mcp` prints the block as sources: the client row reads `dynamic` or the client id, the callback row reads the URL or the port, and a `!command` secret prints as its redaction marker. The resolved secret never reaches the report.
 
+Two verbs sign a server in and out.
+
+| verb | what it does |
+| --- | --- |
+| `dm mcp login <server>` | discover, register or use the `clientId`, print the URL, open the browser, wait for the redirect, store the credential |
+| `dm mcp logout <server>` | remove one server's stored credential, or say there was none |
+
+A login takes `--timeout D`, five minutes by default, and `--no-browser`, which prints the URL and never opens one. The credential lives in `<state>/sin/mcp-auth.json` at mode 0600, keyed by server name and URL. A server with no `registration_endpoint` and no `clientId` is refused, and the refusal names the `clientId` key.
+
 ## Where the code is
 
 | file | what lives there |

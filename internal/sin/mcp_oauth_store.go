@@ -157,6 +157,13 @@ func repairMCPAuthMode(path string) error {
 	return nil
 }
 
+// empty reports whether the entry holds nothing: a login that left only a
+// pending state, or a registration with no tokens, is not a sign-in.
+func (e mcpAuthEntry) empty() bool {
+	return e.ClientID == "" && e.ClientSecret == "" && e.AccessToken == "" &&
+		e.RefreshToken == "" && e.Pending == nil && e.Issuer == "" && e.TokenEndpoint == ""
+}
+
 // entry returns a copy of one server's entry and whether the store holds one.
 // It is a copy: a caller that means to change the entry writes it back, and
 // updateMCPAuthEntry is the door that does so under the lock.
@@ -284,4 +291,25 @@ func withMCPAuthLock(fn func() error) error {
 	}
 	defer lock.release()
 	return fn()
+}
+
+// FindMCPServer returns one named server and whether sin's file defines it, so a
+// door outside this package can name one.
+func FindMCPServer(cfg MCPConfig, name string) (MCPServer, bool) {
+	return findMCPServer(cfg.Servers, name)
+}
+
+// MCPOAuthSignedIn reports whether the store holds a stored sign-in for one
+// server. It says nothing about whether the token is still good: a logout
+// removes what is there, valid or not.
+func MCPOAuthSignedIn(s MCPServer) bool {
+	if s.URL == "" {
+		return false
+	}
+	f, err := loadMCPAuth()
+	if err != nil {
+		return false
+	}
+	e, ok := f.entry(s.Name, s.URL)
+	return ok && (e.AccessToken != "" || e.RefreshToken != "")
 }

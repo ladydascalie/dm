@@ -65,6 +65,7 @@ type cmdFlags struct {
 	stale        bool
 	once         bool
 	noWait       bool
+	noBrowser    bool
 	// The sin switches: one turn, one report, one resume, or this run's
 	// allowance.
 	oneShot      string
@@ -439,6 +440,8 @@ func (c *cmdFlags) registerDev(name, desc string) bool {
 		c.fs.BoolVar(&c.once, "once", false, desc)
 	case "no-wait":
 		c.fs.BoolVar(&c.noWait, "no-wait", false, desc)
+	case "no-browser":
+		c.fs.BoolVar(&c.noBrowser, "no-browser", false, desc)
 	case "task":
 		// The task flag is read before the parse, in runDevVerb: a task's
 		// pane carries it ahead of the command. The set carries it so a
