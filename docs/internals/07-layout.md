@@ -21,6 +21,9 @@ in, one rect per pane out, and it draws nothing.
 | server | the process that owns the state, the panes and the tree |
 | pty | the pseudo-terminal pair tying a program to its terminal |
 | tree order | the depth-first order of the leaves |
+| strip | a window's panes as one row of fixed width columns, each at its own absolute X |
+| column | one pane in a strip, and its width in cells |
+| camera | the client's own offset over the strip, in cells |
 
 ## The split tree
 
@@ -284,6 +287,72 @@ A focused pane too small for the strip and a row of screen falls back to that
 centred box. Under `shelf-layout "pane"` the box sits over the focused pane,
 inset one cell. Its border then lands on the pane's own frame
 (`internal/client/client_shelf.go#shelfRectFor`).
+
+## Scroll mode
+
+Scroll mode is a window flag, not a tree. `Window.Scroll` turns it on
+(`internal/session/state.go#Window`), and the `scroll-layout` action toggles it
+or sets it from `on` (`internal/server/server_mutate.go#server.scrollLayout`).
+An old state file carries no key, so the mode opens off.
+
+While the flag is on, the window is a strip: one pane per column, in tree order,
+each column a fixed width at its own absolute X. A column is
+`max(MinColWidth, area.W*ColShare)` cells wide, rounded down, with the share 0.5
+and the floor 24 (`internal/layout/strip.go#ColWidth`). So a 100 column view
+gives 50 cell columns, and a 12 column view still gives 24. Columns sit one cell
+apart, `StripGap`, the visible gap two adjacent boxes make
+(`internal/layout/layout.go#PadRect`).
+
+`StripRects` is the geometry (`internal/layout/strip.go#StripRects`). X starts at
+the area's left edge minus the offset and advances by the column width plus the
+gap. Y and H are the whole area, so every column spans the full view height. A
+column wholly left of the area or wholly right of it still gets its rect: the
+strip runs past the screen edge and nothing is dropped. `StripWidth` is the whole
+width, `StripPan` clamps an offset into `[0, max(0, total-viewWidth)]`, and
+`StripEnsureVisible` returns the least pan that puts one column inside the view
+(`internal/layout/strip.go#StripWidth`,
+`internal/layout/strip.go#StripPan`,
+`internal/layout/strip.go#StripEnsureVisible`).
+
+`windowRectsLocked` is where the server picks a shape: `StripRects` at offset 0
+while the flag is on, the split tree while it is off
+(`internal/server/server_view.go#server.windowRectsLocked`). It feeds the
+snapshot, `syncSizes`, the pane claims and `activeNeighbor`, so an off screen
+column is sized to its column width before anybody sees it and `focus-dir` walks
+the strip it is drawn from. Focus up and down finds no neighbour, because every
+column spans the full height. The zoom override is unchanged and still fills the
+area in both modes.
+
+The camera is client local. The server publishes every column at absolute strip
+X, and the client subtracts its own offset at paint and hit test
+(`internal/client/client_camera.go#tui.applyPan`). Two clients can therefore look
+at two columns of one strip, and a pan costs no round trip. The offset lives in
+the `tui` beside the sidebar offset, and is zeroed when the snapshot is not in
+scroll mode, so leaving the mode forgets the camera. `applyPan` is the one place
+a pane rect is translated: every other reader keeps reading
+`snap.Panes[i].Rect`.
+
+The camera eases. `panTo` is the authoritative target and the drawn `pan` walks
+to it over `panEase`, 140ms on a cubic ease out
+(`internal/client/client_camera.go#easePan`). A tick at or past the end snaps to
+the target, and the pacer holds at its floor while the pan is still moving. A
+new target mid ease starts from the drawn offset.
+
+The wheel pans: the horizontal wheel with no modifier, and ctrl plus the
+vertical wheel, one column per notch, over the pane area only
+(`internal/client/client_camera.go#tui.panWheel`). The mux claims both before the
+event reaches a pane, so a pane that claims the mouse still loses the gesture. In
+tiled mode the wheel is the pane's scrollback, as before. `prefix H` and `prefix
+J` pan a column each way with no wheel at all. The status bar carries a PAN row
+with the column the camera is on and the column count
+(`internal/client/client_camera.go#tui.panInfo`).
+
+The PoC leaves out column stacks, so there is one pane per column; per column
+width persistence; dragging a pane between columns; and a preset name for the
+mode in `select-layout`, because a preset rebuilds the tree over the same area
+and this does not. Every pan frame is a full repaint: `layoutSig` hashes every
+pane rect, and a pan moves every rect
+(`internal/client/client_view.go#tui.layoutSig`).
 
 ## Where to add
 
