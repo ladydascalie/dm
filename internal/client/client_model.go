@@ -388,8 +388,14 @@ type tui struct {
 	// snapshot applied twice keeps its first raw rects instead of translating
 	// over the translation. All of it is zero when the window is not in scroll
 	// mode: the rects the server sends are the whole story then.
-	pan        int
-	panTo      int
+	pan     int
+	panTo   int
+	panFrom int
+	panAt   time.Time
+	// clock is the time source the pan ease reads. Nil is time.Now. A test
+	// drives the ease with a synthetic clock, so the arithmetic is pinned
+	// without a sleep.
+	clock      func() time.Time
 	strip      map[string]layout.Rect
 	stripOrder []string
 	stripTotal int

@@ -33,6 +33,20 @@ func cameraTUI(snap *wire.Snapshot) *tui {
 	return tu
 }
 
+// landPan runs the ease to its target, the way a tick at or past panEase does.
+// A camera test that cares about the destination calls this after a pan, so it
+// asserts where the strip lands rather than where the ease passes through.
+func landPan(tu *tui) {
+	if !tu.panEasing() {
+		return
+	}
+	at := tu.panAt.Add(panEase)
+	if !tu.stepPan(at) {
+		tu.pan = tu.panTo
+		tu.applyPan(tu.snap)
+	}
+}
+
 // rectX reads the current rect X of a pane in the snapshot.
 func rectX(t *tui, id string) int {
 	for _, p := range t.snap.Panes {
@@ -91,6 +105,7 @@ func TestApplyPanMovesEveryRect(t *testing.T) {
 	if !tu.setPan(pan) {
 		t.Fatalf("setPan(%d) reported no move", pan)
 	}
+	landPan(tu)
 	for _, p := range snap.Panes {
 		if p.Rect.X != raw[p.ID]-pan {
 			t.Fatalf("pane %s rect X = %d, want its raw X %d minus the pan %d",
@@ -116,6 +131,7 @@ func TestPanClampsAtBothEnds(t *testing.T) {
 	if !tu.setPan(hi + 500) {
 		t.Fatal("a pan past the far end reported no move")
 	}
+	landPan(tu)
 	if tu.pan != hi {
 		t.Fatalf("a pan past the far end landed at %d, want the clamp %d", tu.pan, hi)
 	}
@@ -125,6 +141,7 @@ func TestPanClampsAtBothEnds(t *testing.T) {
 	if !tu.setPan(-40) {
 		t.Fatal("a negative pan reported no move")
 	}
+	landPan(tu)
 	if tu.pan != 0 {
 		t.Fatalf("a negative pan landed at %d, want 0", tu.pan)
 	}
@@ -134,6 +151,7 @@ func TestPanClampsAtBothEnds(t *testing.T) {
 	// At the clamp the last column sits whole inside the view: its right edge
 	// is the view's right edge, so no blank column shows at the end.
 	tu.setPan(hi)
+	landPan(tu)
 	last := snap.Panes[len(snap.Panes)-1].Rect
 	box := layout.BoxRect(last, 1)
 	if box.X+box.W != area.X+area.W {
@@ -154,6 +172,7 @@ func TestLeavingScrollModeResetsCamera(t *testing.T) {
 		t.Fatalf("the fixture strip does not pan: clamp %d", hi)
 	}
 	tu.setPan(hi)
+	landPan(tu)
 	if tu.pan != hi {
 		t.Fatalf("the camera did not pan to the clamp: %d, want %d", tu.pan, hi)
 	}
@@ -190,10 +209,12 @@ func TestPanRoundTripReturnsEveryRect(t *testing.T) {
 		before[p.ID] = p.Rect.X
 	}
 	tu.panColumn(1)
+	landPan(tu)
 	if tu.pan == 0 {
 		t.Fatal("pan-right moved nothing")
 	}
 	tu.panColumn(-1)
+	landPan(tu)
 	for _, p := range snap.Panes {
 		if p.Rect.X != before[p.ID] {
 			t.Fatalf("pane %s came back at X %d, want %d", p.ID, p.Rect.X, before[p.ID])
@@ -216,6 +237,7 @@ func TestFocusRightBringsTheNextColumnIn(t *testing.T) {
 	focused := scrollSnap(100, 30, 0, "w1p1", "w1p2", "w1p3")
 	focused.Focus = "w1p2"
 	tu.apply(wire.Msg{Type: "snapshot", Snap: focused})
+	landPan(tu)
 	col := layout.BoxRect(tu.strip["w1p2"], 1)
 	if col.X-tu.pan < area.X || col.X-tu.pan+col.W > area.X+area.W {
 		t.Fatalf("after focus right the second column sits at %d..%d, outside the view %d..%d (pan %d)",
@@ -229,6 +251,7 @@ func TestFocusRightBringsTheNextColumnIn(t *testing.T) {
 	focused3 := scrollSnap(100, 30, 0, "w1p1", "w1p2", "w1p3")
 	focused3.Focus = "w1p3"
 	tu.apply(wire.Msg{Type: "snapshot", Snap: focused3})
+	landPan(tu)
 	col3 := layout.BoxRect(tu.strip["w1p3"], 1)
 	if col3.X-tu.pan < area.X || col3.X-tu.pan+col3.W > area.X+area.W {
 		t.Fatalf("after focus on the last column it sits at %d..%d, outside the view %d..%d (pan %d)",
@@ -309,10 +332,12 @@ func TestPanKeysAreClientOnly(t *testing.T) {
 	tui.snap = snap
 	tui.apply(wire.Msg{Type: "snapshot", Snap: snap})
 	tui.runAction("pan-right")
+	landPan(tui)
 	if tui.pan == 0 {
 		t.Fatal("pan-right moved no camera")
 	}
 	tui.runAction("pan-left")
+	landPan(tui)
 	if tui.pan != 0 {
 		t.Fatalf("pan-left left the camera at %d, want 0", tui.pan)
 	}
@@ -335,6 +360,7 @@ func TestApplyingTheSameSnapshotTwiceKeepsTheRawRects(t *testing.T) {
 		raw[id] = r
 	}
 	tu.panColumn(1)
+	landPan(tu)
 	once := map[string]int{}
 	for _, p := range snap.Panes {
 		once[p.ID] = p.Rect.X

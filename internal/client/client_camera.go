@@ -1,9 +1,34 @@
 package client
 
 import (
+	"fmt"
+	"math"
+	"time"
+
 	"dm/internal/layout"
 	"dm/internal/wire"
 )
+
+// panEase is how long the drawn pan takes to walk to the target. A pan is one
+// column at a time and the ease is the feel of it: 140ms is long enough to read
+// as motion and short enough that a second keypress arrives mid flight.
+const panEase = 140 * time.Millisecond
+
+// easePan is the one piece of ease arithmetic: the drawn pan from -> to at t in
+// 0..1, on a cubic ease out. t is clamped, 0 gives from and 1 gives to, and the
+// curve is monotonic, so the pan never steps backwards. It is pure, so a test
+// pins it without a clock.
+func easePan(from, to int, t float64) int {
+	if t <= 0 {
+		return from
+	}
+	if t >= 1 {
+		return to
+	}
+	u := 1 - t
+	d := float64(to - from)
+	return from + int(math.Round(d*(1-u*u*u)))
+}
 
 // viewArea is the rectangle the pane boxes live in: the one place the client
 // asks for it, so the camera, the clamp and the focus rule all agree.
@@ -23,7 +48,7 @@ func (t *tui) applyCamera(snap *wire.Snapshot) {
 	if snap == nil || !snap.Scroll {
 		// Leaving scroll mode forgets the camera: the rects the server sends
 		// are the whole story again.
-		t.pan, t.panTo = 0, 0
+		t.pan, t.panTo, t.panFrom = 0, 0, 0
 		t.strip, t.stripOrder, t.stripTotal, t.stripGap, t.stripSnap = nil, nil, 0, 0, nil
 		return
 	}
@@ -36,9 +61,14 @@ func (t *tui) applyCamera(snap *wire.Snapshot) {
 	// Focus follow: the least pan that puts the focused column inside the
 	// view. StripEnsureVisible answers the offset it was given when the column
 	// already sits inside, so this runs on every snapshot and costs nothing.
-	t.pan = layout.StripEnsureVisible(t.stripSpec(), t.strip, snap.Focus, area, t.pan)
+	// It starts from the target, not the drawn pan, so a snapshot that lands
+	// mid ease still aims at the right column.
+	target := layout.StripEnsureVisible(t.stripSpec(), t.strip, snap.Focus, area, t.panTo)
+	target = layout.StripPan(target, t.stripTotal, area.W)
+	if target != t.panTo {
+		t.panTo, t.panFrom, t.panAt = target, t.pan, t.panNow()
+	}
 	t.pan = layout.StripPan(t.pan, t.stripTotal, area.W)
-	t.panTo = t.pan
 	t.applyPan(snap)
 }
 
@@ -105,17 +135,62 @@ func (t *tui) applyPan(snap *wire.Snapshot) {
 
 // setPan moves the camera, clamps it so neither end opens a blank column, and
 // repaints from the raw strip. It reports whether the pan moved.
+//
+// The target is the authoritative value and the drawn pan walks to it: panAt is
+// the start of the ease, panFrom where the drawn pan stood when it began. A
+// target that arrives mid ease starts the new ease from wherever the drawn pan
+// had reached, not from the old start, so a fast double key does not jump back.
 func (t *tui) setPan(pan int) bool {
 	if t.snap == nil || !t.snap.Scroll {
 		return false
 	}
 	pan = layout.StripPan(pan, t.stripTotal, viewArea(t.snap).W)
-	if pan == t.pan {
+	if pan == t.panTo {
 		return false
 	}
-	t.pan, t.panTo = pan, pan
+	t.panTo = pan
+	t.panFrom = t.pan
+	t.panAt = t.panNow()
 	t.applyPan(t.snap)
 	t.dirty = true
+	return true
+}
+
+// panNow is the ease's clock: the test clock when one is set, time.Now otherwise.
+func (t *tui) panNow() time.Time {
+	if t.clock != nil {
+		return t.clock()
+	}
+	return time.Now()
+}
+
+// panEasing reports whether the drawn pan is still walking to its target. The
+// pacer asks it every tick: while it is true the ticker stays at the floor.
+func (t *tui) panEasing() bool { return t.pan != t.panTo }
+
+// stepPan advances the ease to now. One tick at or past the end snaps the pan to
+// its target; a tick inside the ease draws the interpolated offset. It reports
+// whether the drawn pan moved, so the tick marks the frame dirty only then and a
+// tick inside the same 16ms step costs nothing.
+func (t *tui) stepPan(now time.Time) bool {
+	if !t.panEasing() {
+		return false
+	}
+	elapsed := now.Sub(t.panAt)
+	if elapsed >= panEase || elapsed < 0 {
+		if t.pan == t.panTo {
+			return false
+		}
+		t.pan = t.panTo
+		t.applyPan(t.snap)
+		return true
+	}
+	next := easePan(t.panFrom, t.panTo, float64(elapsed)/float64(panEase))
+	if next == t.pan {
+		return false
+	}
+	t.pan = next
+	t.applyPan(t.snap)
 	return true
 }
 
@@ -133,9 +208,73 @@ func (t *tui) panColumn(step int) {
 	if w <= 0 {
 		w = layout.ColWidth(viewArea(t.snap).W) + t.stripGap
 	}
-	if !t.setPan(t.pan + step*w) {
-		t.disarm()
-		return
-	}
+	t.setPan(t.panTo + step*w)
 	t.disarm()
+}
+
+// panWheel claims the wheel over the pane area while scroll mode is on: the
+// horizontal wheel with no modifier, and the vertical wheel with ctrl for a
+// terminal that reports no horizontal wheel. One notch pans one column. It
+// reports whether the mux took the event, the way railWheel does, so a pane that
+// claims the mouse still loses the gesture.
+//
+// In tiled mode the wheel stays the pane's scrollback exactly as it was, and a
+// wheel with no ctrl in scroll mode is still the pane's scrollback too.
+func (t *tui) panWheel(ev mouseEvent, x, y int) bool {
+	if t.snap == nil || !t.snap.Scroll || t.strip == nil || ev.release {
+		return false
+	}
+	area := viewArea(t.snap)
+	if x < area.X || x >= area.X+area.W || y < area.Y || y >= area.Y+area.H {
+		return false
+	}
+	horiz := ev.btn&64 != 0 && ev.btn&3 >= 2
+	ctrl := ev.btn&64 != 0 && ev.btn&16 != 0
+	if !horiz && !ctrl {
+		return false
+	}
+	step := 1
+	if horiz {
+		// 66 is the horizontal wheel left and 67 its right on the SGR encoding,
+		// so the low bit says which way the notch turned.
+		if ev.btn&1 == 0 {
+			step = -1
+		}
+	} else if ev.btn&1 == 0 {
+		// The vertical wheel turning up walks the strip back to the left.
+		step = -1
+	}
+	t.panColumn(step)
+	t.disarm()
+	return true
+}
+
+// panInfo is the status bar's PAN row while scroll mode is on: which column the
+// camera is on and how many there are, so the operator can tell one column from
+// three at a glance. It reads the drawn pan, so the row walks with the ease.
+func (t *tui) panInfo() string {
+	if t.snap == nil || !t.snap.Scroll || len(t.stripOrder) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("PAN %d/%d", t.panColumnIndex()+1, len(t.stripOrder))
+}
+
+// panColumnIndex is the column the camera rests on: the column whose left edge
+// sits nearest the view's left edge at the drawn pan.
+func (t *tui) panColumnIndex() int {
+	if len(t.stripOrder) == 0 {
+		return 0
+	}
+	viewL := viewArea(t.snap).X
+	best, bestD := 0, math.MaxInt
+	for i, id := range t.stripOrder {
+		d := layout.BoxRect(t.strip[id], 1).X - t.pan - viewL
+		if d < 0 {
+			d = -d
+		}
+		if d < bestD {
+			best, bestD = i, d
+		}
+	}
+	return best
 }
