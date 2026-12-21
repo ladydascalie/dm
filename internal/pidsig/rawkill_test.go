@@ -63,12 +63,24 @@ func TestNoRawKillCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve the package directory: %v", err)
 	}
-	files, err := goFiles(root)
+	files, skipped, err := goFiles(root)
 	if err != nil {
 		t.Fatalf("walk %s: %v", root, err)
 	}
 	if len(files) == 0 {
 		t.Fatal("the walk found no Go file: the gate would pass by finding nothing")
+	}
+	// A skipped directory that holds Go source is a hole in this gate. Name it
+	// rather than passing quietly, the same way ownN and parsed below guard
+	// the other two ways the walk could see nothing.
+	if len(skipped) > 0 {
+		lines := make([]string, len(skipped))
+		for i, sk := range skipped {
+			lines[i] = sk.dir + " holds " + sk.file
+		}
+		sort.Strings(lines)
+		t.Errorf("%d Go file(s) sit under a directory this walk skips: a raw kill call there would go unseen\n%s",
+			len(skipped), strings.Join(lines, "\n"))
 	}
 	var (
 		found  []rawKill
@@ -111,12 +123,41 @@ func TestNoRawKillCall(t *testing.T) {
 		len(found), strings.Join(lines, "\n"))
 }
 
-// goFiles returns every Go file under root, sorted. It skips the directories
-// that hold no source of this module: git and the other dot directories, the
-// staged and built docs site, the build output, and the test fixtures.
-func goFiles(root string) ([]string, error) {
+// skipDirs names the directories the walk does not enter. Each one is a known
+// non-source directory: git's own store, the tool caches, the staged and built
+// docs site, the build output, and the test fixtures. The list is by name and
+// not a rule about dots, because a dot directory is not a promise that it
+// holds no Go file. Any other directory is walked.
+var skipDirs = map[string]bool{
+	".git":             true,
+	".cache":           true,
+	".ruff_cache":      true,
+	".site":            true,
+	"gremlins-results": true,
+	"lint-results":     true,
+	"node_modules":     true,
+	"out":              true,
+	"site":             true,
+	"testdata":         true,
+}
+
+// skippedGoFile is one Go file the walk did not read, under a skipped
+// directory. The walk reports it so a skip can never hide a raw kill call.
+type skippedGoFile struct {
+	// dir is the skipped directory, relative to the module root.
+	dir string
+	// file is the Go file inside it.
+	file string
+}
+
+// goFiles returns every Go file under root, sorted, and every Go file it found
+// under a skipped directory. The second list is the guard on the first: a
+// skipped directory that holds Go source is a hole in the gate, and the test
+// names it instead of passing quietly.
+func goFiles(root string) (files []string, skipped []skippedGoFile, err error) {
 	var out []string
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	var skips []skippedGoFile
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -124,8 +165,23 @@ func goFiles(root string) ([]string, error) {
 			if path == root {
 				return nil
 			}
-			switch name := entry.Name(); {
-			case strings.HasPrefix(name, "."), name == "site", name == "out", name == "testdata", name == "node_modules":
+			if skipDirs[entry.Name()] {
+				rel, relErr := filepath.Rel(root, path)
+				if relErr != nil {
+					rel = path
+				}
+				// Record any Go file under it before the skip, so a source
+				// directory masquerading as a cache is named, not swallowed.
+				_ = filepath.WalkDir(path, func(inner string, d fs.DirEntry, err error) error {
+					if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".go") {
+						return nil
+					}
+					skips = append(skips, skippedGoFile{
+						dir:  filepath.ToSlash(rel),
+						file: filepath.ToSlash(inner),
+					})
+					return nil
+				})
 				return fs.SkipDir
 			}
 			return nil
@@ -136,10 +192,10 @@ func goFiles(root string) ([]string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sort.Strings(out)
-	return out, nil
+	return out, skips, nil
 }
 
 // scanRawKill reads one file as text and returns every raw kill call on it.
@@ -186,4 +242,64 @@ func scanRawKill(rel, path string) ([]rawKill, error) {
 // allowed. A call after code on the same line is still a call.
 func isCommentLine(text string) bool {
 	return strings.HasPrefix(strings.TrimSpace(text), "//")
+}
+
+// TestNoRawKillCallWalksDotDirectories proves the walk does not skip a
+// directory for having a leading dot. A dot directory is not a promise that it
+// holds no Go file, so the walk enters it and reads any Go file there.
+func TestNoRawKillCallWalksDotDirectories(t *testing.T) {
+	root := t.TempDir()
+	dotDir := filepath.Join(root, ".probe")
+	if err := os.MkdirAll(dotDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(dotDir, "probe.go")
+	body := "package probe\n\nfunc f(pid int, sig int) { _ = syscall.Kill(pid, sig) }\n"
+	if err := os.WriteFile(probe, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	files, _, err := goFiles(root)
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	if len(files) != 1 || files[0] != probe {
+		t.Fatalf("files = %v, want the Go file under a dot directory", files)
+	}
+	hits, err := scanRawKill(".probe/probe.go", probe)
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("hits = %d, want the raw kill call under a dot directory found", len(hits))
+	}
+}
+
+// TestNoRawKillCallNamesASkippedGoFile proves the skip guard: a directory the
+// walk does not enter is checked for Go source first, and a Go file found there
+// is named rather than swallowed. A skipped directory holding source is a hole
+// in the gate.
+func TestNoRawKillCallNamesASkippedGoFile(t *testing.T) {
+	root := t.TempDir()
+	// "out" is in the skip list: the build output. A Go file under it must be
+	// reported, not silently skipped.
+	outDir := filepath.Join(root, "out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stray := filepath.Join(outDir, "stray.go")
+	if err := os.WriteFile(stray, []byte("package stray\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	files, skipped, err := goFiles(root)
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("files = %v, want no file read under a skipped directory", files)
+	}
+	if len(skipped) != 1 || skipped[0].dir != "out" {
+		t.Fatalf("skipped = %+v, want the Go file under a skipped directory named", skipped)
+	}
 }

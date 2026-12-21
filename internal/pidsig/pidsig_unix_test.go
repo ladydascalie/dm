@@ -107,6 +107,7 @@ func TestSignalGroupRefusesBadGroup(t *testing.T) {
 		pgid int
 		want string
 	}{
+		{name: "one negates to pid minus one", pgid: 1, want: "every process this user owns"},
 		{name: "zero names this process group", pgid: 0, want: "every process in this process group"},
 		{name: "minus one would become pid 1", pgid: -1, want: "would signal pid 1"},
 		{name: "a negative group id is not a group id", pgid: -1000, want: "a group id is a positive number"},
@@ -128,17 +129,56 @@ func TestSignalGroupRefusesBadGroup(t *testing.T) {
 }
 
 // TestSignalGroupRefusesSignalZero pins that the group door uses the same
-// signal-number rule as Signal.
+// signal-number rule as Signal. The pgid is this test's own pid, which the
+// group rule accepts, so only the signal rule can refuse it.
 func TestSignalGroupRefusesSignalZero(t *testing.T) {
-	err := SignalGroup(1, 0)
+	err := SignalGroup(os.Getpid(), 0)
 	if err == nil {
 		t.Fatal("SignalGroup(1, 0) returned nil, want a refusal")
 	}
 	if !strings.Contains(err.Error(), "refusing signal 0") {
-		t.Errorf("SignalGroup(1, 0) = %q, want the signal-number rule to refuse it", err)
+		t.Errorf("SignalGroup(pgid, 0) = %q, want the signal-number rule to refuse it", err)
 	}
 	if strings.Contains(err.Error(), "refusing to signal process group") {
-		t.Errorf("SignalGroup(1, 0) = %q, refused by the group rule, want the signal rule", err)
+		t.Errorf("SignalGroup(pgid, 0) = %q, refused by the group rule, want the signal rule", err)
+	}
+}
+
+// TestSignalGroupOneNeverReachesTheSyscall proves the pgid-1 refusal is a guard
+// and not a lucky failure. SignalGroup negates its argument, so pgid 1 would
+// call syscall.Kill(-1, sig), which signals every process this user owns. The
+// test process is uid 1000 and may signal itself, so that call would kill this
+// test binary at once.
+func TestSignalGroupOneNeverReachesTheSyscall(t *testing.T) {
+	err := SignalGroup(1, syscall.SIGKILL)
+	if err == nil {
+		t.Fatal("SignalGroup(1, SIGKILL) returned nil, want a refusal")
+	}
+	if !strings.Contains(err.Error(), "every process this user owns") {
+		t.Fatalf("SignalGroup(1, SIGKILL) = %q, want the danger named", err)
+	}
+	if !Alive(os.Getpid()) {
+		t.Fatal("the test process is gone after SignalGroup(1, SIGKILL)")
+	}
+}
+
+// TestSignalRefusesNegativeSignal pins which rule refuses a negative signal
+// and the message it gives: a negative number is not a signal, so the message
+// must not tell the caller to call Alive.
+func TestSignalRefusesNegativeSignal(t *testing.T) {
+	pid := os.Getpid()
+	err := Signal(pid, -9)
+	if err == nil {
+		t.Fatalf("Signal(%d, -9) returned nil, want a refusal", pid)
+	}
+	if !strings.Contains(err.Error(), "a signal number is a positive integer") {
+		t.Errorf("Signal(%d, -9) = %q, want the negative-signal message", pid, err)
+	}
+	if strings.Contains(err.Error(), "use Alive") {
+		t.Errorf("Signal(%d, -9) = %q, a negative signal is not an existence test", pid, err)
+	}
+	if strings.Contains(err.Error(), "refusing to signal pid") {
+		t.Errorf("Signal(%d, -9) = %q, refused by the pid rule, want the signal rule", pid, err)
 	}
 }
 

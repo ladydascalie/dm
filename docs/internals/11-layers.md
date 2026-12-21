@@ -11,7 +11,7 @@ The model is the layer data in `internal/arch/arch.go#Layers`. Top to bottom:
 that reads the model and the package graph, and no package imports it.
 
 A layer may import itself and the layers below it, never upward. The tree holds
-74 packages, 69 of them under `internal/`, and 256 import edges between them.
+74 packages, 69 of them under `internal/`, and 255 import edges between them.
 
 ```mermaid
 flowchart TD
@@ -149,10 +149,11 @@ a value, and `dm/internal/version` is what the host reads to fill it. The gate
 is `SIN_OTEL_ENDPOINT`, and a process with no endpoint draws no spans.
 
 `internal/pidsig` is the one door every signal goes through. `Signal` refuses a
-pid that is not positive, `SignalGroup` forms the negative pid itself, and
-`Alive` asks without a signal. It is a leaf so every layer can import it, and
-its own `TestNoRawKillCall` fails the build on any raw `syscall.Kill` outside
-the package.
+pid that is not positive, `SignalGroup` refuses a group id at or below 1 and
+forms the negative pid itself, and `Alive` asks with signal 0 and sends
+nothing. It is a leaf so every layer can import it, and its own
+`TestNoRawKillCall` fails the build on any raw `syscall.Kill` outside the
+package.
 
 The tooling layer is offline. `internal/arch` runs the Go toolchain and holds
 the model, and `internal/archdoc` renders the docs from it. Neither runs in

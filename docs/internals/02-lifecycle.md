@@ -171,12 +171,13 @@ number below 1.
 
 `kill(-1, sig)` signals every process the caller may signal. For a desktop user
 that is the whole session. `kill(0, sig)` signals every process in the caller's
-own process group. Neither reaches the syscall.
+own process group. A process group id of 1 negates to -1, so `SignalGroup`
+refuses it too. None of the three reaches the syscall.
 
 | Call | What it does |
 |---|---|
 | `Signal(pid, sig)` (`internal/pidsig/pidsig_unix.go#Signal`) | one process. Refuses a pid that is not positive and a signal below 1 |
-| `SignalGroup(pgid, sig)` (`internal/pidsig/pidsig_unix.go#SignalGroup`) | one process group. It forms the negative pid itself, so a caller never writes `-1` or `0` |
+| `SignalGroup(pgid, sig)` (`internal/pidsig/pidsig_unix.go#SignalGroup`) | one process group. It refuses a group id of 1 or less and forms the negative pid itself, so a caller never writes `-1` or `0` |
 | `Alive(pid)` (`internal/pidsig/pidsig_unix.go#Alive`) | whether a pid names a live process. Only ESRCH means gone, so a pid this user may not signal counts as alive |
 
 `Signal(pid, 0)` is refused by the signal rule. A caller that wants only to

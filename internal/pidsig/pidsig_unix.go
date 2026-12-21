@@ -29,8 +29,9 @@ func Signal(pid int, sig syscall.Signal) error {
 	return nil
 }
 
-// SignalGroup sends sig to the process group pgid. It forms the negative pid
-// itself, so a caller can never pass a value that becomes kill(-1) or kill(0).
+// SignalGroup sends sig to the process group pgid. It refuses a pgid of 1 or
+// less, so no argument becomes kill(-1) or kill(0), and it forms the negative
+// pid itself so a caller never writes one.
 func SignalGroup(pgid int, sig syscall.Signal) error {
 	if err := checkGroup(pgid); err != nil {
 		return err
