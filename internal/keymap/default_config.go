@@ -90,6 +90,7 @@ keymap "main" {
     "toggle-rail" "b"
     "pan-left" "H" help "View"
     "pan-right" "J" help "View"
+    "scroll-layout" "V" help "View"
     "message-box" "m"
     "notification-centre" "N"
     "web-url" "U"

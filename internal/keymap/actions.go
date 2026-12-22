@@ -55,6 +55,7 @@ var builtinActions = map[string]bool{
 	"toggle-rail":         true,
 	"pan-left":            true,
 	"pan-right":           true,
+	"scroll-layout":       true,
 	"message-box":         true,
 	"notification-centre": true,
 	"web-url":             true,

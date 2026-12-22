@@ -380,6 +380,7 @@ var ActionDesc = map[string]string{
 	"toggle-rail":         "Cycle the rail between full, thin and hidden.",
 	"pan-left":            "Pan the scrolling strip one column left. Acts on this client: the camera is the client's own, so nothing is sent to the session.",
 	"pan-right":           "Pan the scrolling strip one column right. Acts on this client: the camera is the client's own, so nothing is sent to the session.",
+	"scroll-layout":       "Toggle scroll mode for the active window, which draws its panes as a strip of one column each. Needs at least two panes: the server refuses a one pane window. The session holds the flag, so the snapshot carries it as Scroll.",
 	"message-box":         "Open the message box.",
 	"notification-centre": "Open the message box filtered to notify/ entries.",
 	"web-url":             "Open the URL the session daemon serves the page on, with its QR code under it; when the web listener is off, the reason and the command that starts it by hand.",

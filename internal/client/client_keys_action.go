@@ -109,6 +109,10 @@ func (t *tui) runWindowAction(name string) bool {
 		openLayoutSwitcher(t)
 	case "synchronize-panes":
 		t.action("synchronize-panes", nil)
+	case "scroll-layout":
+		// Toggle scroll mode on the active window. The session holds the flag,
+		// so the client caches nothing and the reply's snapshot carries it.
+		t.action("scroll-layout", nil)
 	case "toggle-secrets":
 		p := t.focusedPane()
 		if p == nil {
