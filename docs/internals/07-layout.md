@@ -293,7 +293,9 @@ inset one cell. Its border then lands on the pane's own frame
 Scroll mode is a window flag, not a tree. `Window.Scroll` turns it on
 (`internal/session/state.go#Window`), and the `scroll-layout` action toggles it
 or sets it from `on` (`internal/server/server_mutate.go#server.scrollLayout`).
-An old state file carries no key, so the mode opens off.
+An old state file carries no key, so the mode opens off. The client reaches the
+action on `V` in the main keymap and from the command palette, which carries a
+`scroll-layout` row wherever the main keymap binds it.
 
 While the flag is on, the window is a strip: one pane per column, in tree order,
 each column a fixed width at its own absolute X. A column takes a share of the
