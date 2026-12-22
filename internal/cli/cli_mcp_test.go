@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"dm/internal/paths"
+	"dm/internal/pidsig"
 	"dm/internal/testutil"
 )
 
@@ -311,6 +312,9 @@ func TestMCPStopSignalsTheRecordedPID(t *testing.T) {
 	if err := sleep.Start(); err != nil {
 		t.Fatalf("start the stand-in host: %v", err)
 	}
+	// The pid is captured at Start time: a later reader of the Process would
+	// see -1 after a Release.
+	pid := sleep.Process.Pid
 	// Reap it, the way init reaps a detached host, so a signalled pid really
 	// goes instead of lingering as a zombie.
 	exited := make(chan struct{})
@@ -319,10 +323,10 @@ func TestMCPStopSignalsTheRecordedPID(t *testing.T) {
 		close(exited)
 	}()
 	t.Cleanup(func() {
-		_ = sleep.Process.Kill()
+		_ = pidsig.Signal(pid, syscall.SIGKILL)
 		<-exited
 	})
-	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(sleep.Process.Pid)), 0o600); err != nil {
+	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(pid)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -331,12 +335,12 @@ func TestMCPStopSignalsTheRecordedPID(t *testing.T) {
 			t.Fatalf("dm mcp stop: %v", err)
 		}
 	})
-	if !strings.Contains(out, "stopped") || !strings.Contains(out, strconv.Itoa(sleep.Process.Pid)) {
+	if !strings.Contains(out, "stopped") || !strings.Contains(out, strconv.Itoa(pid)) {
 		t.Errorf("stop does not name the stop and the pid: %q", out)
 	}
 	<-exited
-	if err := syscall.Kill(sleep.Process.Pid, 0); err == nil {
-		t.Errorf("pid %d still answers after the stop", sleep.Process.Pid)
+	if pidsig.Alive(pid) {
+		t.Errorf("pid %d still answers after the stop", pid)
 	}
 	if _, err := os.Stat(host.sock); !os.IsNotExist(err) {
 		t.Errorf("stop left the socket: %v", err)
@@ -458,5 +462,124 @@ func TestMCPStatusReportsAnUnansweringHost(t *testing.T) {
 	}
 	if !strings.Contains(out, "fake") || !strings.Contains(out, "-") {
 		t.Errorf("status does not report the failed server:\n%s", out)
+	}
+}
+
+// writeMCPConfig writes one sin-mcp.json under a temp home, so a login or a
+// logout verb reads only the file the test wrote.
+func writeMCPConfig(t *testing.T, body string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("SIN_MCP_CONFIG", "")
+	path := filepath.Join(home, ".config", "dm", "sin-mcp.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestMCPLoginRefusesBadServers proves the login verb refuses an unknown name,
+// a stdio server and a server with no oauth block, each by name.
+func TestMCPLoginRefusesBadServers(t *testing.T) {
+	writeMCPConfig(t, `{
+  "mcpServers": {
+    "stdio": {"command": "npx"},
+    "plain": {"url": "https://e.test/mcp"},
+    "oauth": {"url": "https://e.test/mcp", "oauth": {"clientId": "ci_1"}}
+  }
+}`)
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no server named", []string{"mcp", "login"}, "a server name is required"},
+		{"unknown server", []string{"mcp", "login", "nope"}, `no server "nope"`},
+		{"stdio server", []string{"mcp", "login", "stdio"}, "oauth is HTTP only"},
+		{"no oauth block", []string{"mcp", "login", "plain"}, "no oauth block"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Run(tc.args)
+			if err == nil {
+				t.Fatalf("dm %v = nil, want a refusal", tc.args)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("refusal %q does not name %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestMCPLogoutRefusesBadServers proves the logout verb refuses the same two
+// servers and an unknown name.
+func TestMCPLogoutRefusesBadServers(t *testing.T) {
+	writeMCPConfig(t, `{
+  "mcpServers": {
+    "stdio": {"command": "npx"},
+    "plain": {"url": "https://e.test/mcp"}
+  }
+}`)
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no server named", []string{"mcp", "logout"}, "a server name is required"},
+		{"unknown server", []string{"mcp", "logout", "nope"}, `no server "nope"`},
+		{"stdio server", []string{"mcp", "logout", "stdio"}, "oauth is HTTP only"},
+		{"no oauth block", []string{"mcp", "logout", "plain"}, "no oauth block"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Run(tc.args)
+			if err == nil {
+				t.Fatalf("dm %v = nil, want a refusal", tc.args)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("refusal %q does not name %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestMCPLogoutWithNothingToRemove proves a logout of a server with no stored
+// credential succeeds and says so.
+func TestMCPLogoutWithNothingToRemove(t *testing.T) {
+	writeMCPConfig(t, `{
+  "mcpServers": {
+    "stripe": {"url": "https://e.test/mcp", "oauth": {"clientId": "ci_1"}}
+  }
+}`)
+	out := testutil.CaptureStdout(t, func() {
+		if err := Run([]string{"mcp", "logout", "stripe"}); err != nil {
+			t.Fatalf("dm mcp logout: %v", err)
+		}
+	})
+	if !strings.Contains(out, "nothing to remove") {
+		t.Errorf("a logout with no credential did not say so:\n%s", out)
+	}
+	if !strings.Contains(out, "stripe") {
+		t.Errorf("the message does not name the server:\n%s", out)
+	}
+}
+
+// TestMCPBareListsTheOAuthVerbs proves the bare mcp verb names login and logout
+// beside serve, ensure, status and stop.
+func TestMCPBareListsTheOAuthVerbs(t *testing.T) {
+	t.Parallel()
+	out := testutil.CaptureStdout(t, func() {
+		if err := Run([]string{"mcp"}); err != nil {
+			t.Fatalf("dm mcp: %v", err)
+		}
+	})
+	for _, want := range []string{"dm mcp login", "dm mcp logout"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dm mcp does not name %q:\n%s", want, out)
+		}
 	}
 }

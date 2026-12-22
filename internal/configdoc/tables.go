@@ -310,6 +310,11 @@ var Files = []File{
 		Write: true,
 	},
 	{
+		Path:  "$XDG_STATE_HOME/sin/mcp-auth.json",
+		Desc:  "sin's MCP OAuth credentials and pending sign-ins, one entry per server, at mode 0600.",
+		Write: true,
+	},
+	{
 		Path:  "$XDG_CACHE_HOME/sin/models.json",
 		Desc:  "The OpenRouter model catalog: what sin measures a prompt against and names in its header.",
 		Write: true,

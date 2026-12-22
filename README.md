@@ -70,9 +70,14 @@ only reports. A session that is already running keeps the old binary until it
 restarts: run `dm restart -s <name>`, or press `R` after the prefix, and the
 server and the attached clients start again from the binary on disk while every
 pane keeps running. Set `DM_NO_UPDATE_CHECK=1` to stop the check. It also stays
-quiet on CI and in a build that carries no version string. A `dev` build has no
-version to compare, so `dm upgrade` treats it as older than any release and
-installs the latest one; `--force` reinstalls when you already run the latest.
+quiet on CI and in a build that carries no version string. A build with no
+stamp, the one a plain `go build .` makes, reports `dev`: it has no version to
+compare, so `dm upgrade` treats it as older than any release and installs the
+latest one. A checkout build is not that build: `make install` stamps it from
+`git describe`, so a build one commit past the tag reads `0.19.0-1-g306f7fa1`
+and `dm upgrade` reports it current rather than reinstalling 0.19.0 over it.
+`--force` reinstalls when you already run the latest, whether or not you are
+past the tag.
 
 ## Start here
 
@@ -184,6 +189,12 @@ test starts are what take the machine. `scripts/test-scope.sh go test
 The integration tests in `blackbox/` run the built binary against a temp state
 dir. [docs/internals/README.md](docs/internals/README.md) lists the commands that
 keep the tree honest, in reading order for a contributor.
+
+`make release VERSION=<next>` prepares a release and runs every proof the tree
+carries. It checks the tag shape, the version order, the tree, the release page,
+the tests, the four tarballs and the installer. It never tags and never pushes.
+It prints the three git commands you run last, and
+[Shipping](docs/internals/12-release.md) has the step table.
 
 dm is MIT. The text is in [LICENSE](LICENSE), and every release carries it
 beside the tarballs.

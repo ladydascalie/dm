@@ -9,7 +9,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -22,6 +21,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"dm/internal/pidsig"
 )
 
 // mcpHelperTracked is every helper pid this process observed. TestMain checks
@@ -97,8 +98,8 @@ func TestMain(m *testing.M) {
 	if survivors := mcpHelperSurvivors(); len(survivors) > 0 {
 		fmt.Fprintf(os.Stderr, "helper-reap: helpers survived the run: %v\n", survivors)
 		for _, pid := range survivors {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+			_ = pidsig.SignalGroup(pid, syscall.SIGKILL)
+			_ = pidsig.Signal(pid, syscall.SIGKILL)
 		}
 		if code == 0 {
 			code = 1
@@ -136,10 +137,9 @@ func mcpHelperSurvivors() []int {
 	return out
 }
 
-// mcpHelperAlive reports whether pid still exists. Only ESRCH settles it, so a
-// pid this process may not signal still counts as alive.
+// mcpHelperAlive reports whether pid still exists.
 func mcpHelperAlive(pid int) bool {
-	return !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	return pidsig.Alive(pid)
 }
 
 // mcpHelperGoneWithin polls Signal(0) until pid is gone or wait runs out.
@@ -586,7 +586,7 @@ func reapMCPHelper(t *testing.T, client MCPClient, pid int) {
 		_ = client.Close()
 	} else if pid != 0 {
 		// No connection to close: end the group the same way Close would.
-		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		_ = pidsig.SignalGroup(pid, syscall.SIGTERM)
 	}
 	if pid == 0 {
 		// No pid was ever written, so there is nothing to poll: Close already
@@ -596,8 +596,8 @@ func reapMCPHelper(t *testing.T, client MCPClient, pid int) {
 	err := mcpHelperGoneWithin(pid, 5*time.Second)
 	if err != nil {
 		// The polite path is spent: kill the group outright and prove it died.
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+		_ = pidsig.SignalGroup(pid, syscall.SIGKILL)
+		_ = pidsig.Signal(pid, syscall.SIGKILL)
 		err = mcpHelperGoneWithin(pid, 5*time.Second)
 	}
 	if err != nil {
@@ -767,8 +767,8 @@ func TestMCPStdioCloseLeavesNoProcess(t *testing.T) {
 	if took := time.Since(start); took < time.Second {
 		t.Errorf("close returned in %s, before the SIGTERM grace", took)
 	}
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Errorf("pid %d still answers: %v", pid, err)
+	if pidsig.Alive(pid) {
+		t.Errorf("pid %d still answers", pid)
 	}
 }
 
@@ -782,7 +782,7 @@ func TestMCPStdioContextCancelLeavesNoProcess(t *testing.T) {
 	cancel()
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		if !pidsig.Alive(pid) {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -893,7 +893,7 @@ func TestMCPStdioHelperExitsWhenStdinCloses(t *testing.T) {
 			t.Fatalf("helper exit: %v, want a clean exit", err)
 		}
 	case <-time.After(5 * time.Second):
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_ = pidsig.SignalGroup(pid, syscall.SIGKILL)
 		t.Fatal("the helper did not exit when its stdin closed")
 	}
 	if err := mcpHelperGoneWithin(pid, time.Second); err != nil {

@@ -162,6 +162,21 @@ func TestPidAliveMissingAndGarbage(t *testing.T) {
 	if pidAlive(zero) {
 		t.Fatal("pid 0 was alive")
 	}
+	// A pid above math.MaxInt32 wraps at the syscall: 4294967295 is pid_t -1,
+	// which signals every process this user owns. A pid file holding it names
+	// no pid, so readPID refuses it and pidAlive answers false.
+	for _, raw := range []string{"4294967295", "4294967296"} {
+		wrapped := filepath.Join(t.TempDir(), "wrapped.pid")
+		if err := os.WriteFile(wrapped, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if pid, err := readPID(wrapped); err == nil {
+			t.Errorf("readPID(%s) = %d, want a refusal: the value wraps to a negative pid", raw, pid)
+		}
+		if pidAlive(wrapped) {
+			t.Errorf("pidAlive(%s) = true, want false: the value wraps to a negative pid", raw)
+		}
+	}
 }
 
 // TestPidAliveSelf proves a pid file naming a live process is alive, so purge

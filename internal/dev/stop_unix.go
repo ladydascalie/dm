@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"syscall"
 	"time"
+
+	"dm/internal/pidsig"
 )
 
 // stopSignals maps a signal name in its SIG form to the signal a tree gets. The
@@ -47,7 +49,7 @@ func Stop(pid int, signal string, grace time.Duration) error {
 		time.Sleep(stopPoll)
 	}
 	for _, p := range treePids(procRoot, pid) {
-		_ = syscall.Kill(p, syscall.SIGKILL)
+		_ = pidsig.Signal(p, syscall.SIGKILL)
 	}
 	return nil
 }
@@ -58,7 +60,7 @@ func Stop(pid int, signal string, grace time.Duration) error {
 func signalTree(pid int, sig syscall.Signal) []int {
 	var reached []int
 	for _, p := range treePids(procRoot, pid) {
-		if err := syscall.Kill(p, sig); err == nil || !errors.Is(err, syscall.ESRCH) {
+		if err := pidsig.Signal(p, sig); err == nil || !errors.Is(err, syscall.ESRCH) {
 			reached = append(reached, p)
 		}
 	}
@@ -68,7 +70,7 @@ func signalTree(pid int, sig syscall.Signal) []int {
 // alivePids reports whether any of pids still answers a null signal.
 func alivePids(pids []int) bool {
 	for _, p := range pids {
-		if err := syscall.Kill(p, 0); err == nil || errors.Is(err, syscall.EPERM) {
+		if pidsig.Alive(p) {
 			return true
 		}
 	}

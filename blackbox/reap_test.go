@@ -8,9 +8,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"dm/internal/pidsig"
 )
 
 // reapWindow bounds how long a lost pane may take to stop: the daemon checks
@@ -36,7 +37,7 @@ func gone(pid int) bool {
 			return b[i+2] == 'Z' || b[i+2] == 'X'
 		}
 	}
-	return syscall.Kill(pid, 0) == syscall.ESRCH
+	return !pidsig.Alive(pid)
 }
 
 // shellPID asks a pane's shell for its pid. The daemon must give the shell a

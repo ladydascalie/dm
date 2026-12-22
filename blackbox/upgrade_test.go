@@ -157,6 +157,49 @@ func TestUpgrade(t *testing.T) {
 		}
 	})
 
+	// A checkout build is stamped from git describe, so one commit past the tag
+	// reads 9.9.9-1-gabc1234. It names commits PAST the release, so it is newer
+	// than 9.9.9 and `dm upgrade` must report it current. While the describe
+	// suffix parsed as a semver prerelease this build sorted below 9.9.9, and
+	// every `dm upgrade` reinstalled 9.9.9 over it, one commit behind.
+	t.Run("a build one commit past the release is current", func(t *testing.T) {
+		ahead := buildStamped(t, "9.9.9-1-gabc1234")
+		own := newInstall(t, ahead)
+		before := digest(t, own.real)
+		out, err := runInstall(own, rel, "upgrade", "--check")
+		if err != nil {
+			t.Fatalf("upgrade --check on a build past the release: %v\n%s", err, out)
+		}
+		if want := "dm 9.9.9-1-gabc1234 is current\n"; out != want {
+			t.Fatalf("upgrade --check on a build one commit past v9.9.9 = %q, want %q: it is the downgrade the describe rule prevents", out, want)
+		}
+		if after := digest(t, own.real); after != before {
+			t.Fatalf("--check changed a build past the release: %s -> %s", before, after)
+		}
+		out, err = runInstall(own, rel, "upgrade")
+		if err != nil {
+			t.Fatalf("upgrade on a build past the release: %v\n%s", err, out)
+		}
+		if want := "dm 9.9.9-1-gabc1234 is current\n"; out != want {
+			t.Fatalf("upgrade on a build one commit past v9.9.9 = %q, want %q: it reinstalled the release it is ahead of", out, want)
+		}
+		if after := digest(t, own.real); after != before {
+			t.Fatalf("upgrade replaced a build that is ahead of the release: %s -> %s", before, after)
+		}
+		// --force is the one path that still reinstalls the release, and that
+		// is the operator's deliberate move back to the tag.
+		out, err = runInstall(own, rel, "upgrade", "--force")
+		if err != nil {
+			t.Fatalf("upgrade --force on a build past the release: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "dm 9.9.9-1-gabc1234 to 9.9.9\n") {
+			t.Fatalf("upgrade --force printed %q, want the move back to 9.9.9", out)
+		}
+		if got, want := digest(t, own.real), digest(t, fresh); got != want {
+			t.Fatalf("upgrade --force left the binary at %s, want the release %s", got, want)
+		}
+	})
+
 	// A dev build carries no version to compare, so it is older than every
 	// release by definition. `go install` in a checkout must not strand the
 	// operator on a binary that refuses to move.

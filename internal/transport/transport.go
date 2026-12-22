@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"dm/internal/paths"
+	"dm/internal/pidsig"
 	"dm/internal/wire"
 )
 
@@ -416,10 +417,10 @@ func reapPanes(dir string) {
 			continue
 		}
 		for _, child := range childPIDs(pid) {
-			_ = syscall.Kill(-child, syscall.SIGKILL)
-			_ = syscall.Kill(child, syscall.SIGKILL)
+			_ = pidsig.SignalGroup(child, syscall.SIGKILL)
+			_ = pidsig.Signal(child, syscall.SIGKILL)
 		}
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+		_ = pidsig.Signal(pid, syscall.SIGKILL)
 	}
 }
 

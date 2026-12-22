@@ -6,9 +6,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"dm/internal/pidsig"
 )
 
 // waitDead waits for a pid to stop answering signal 0.
@@ -16,7 +17,7 @@ func waitDead(t *testing.T, pid int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if syscall.Kill(pid, 0) != nil {
+		if !pidsig.Alive(pid) {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)

@@ -28,6 +28,7 @@ import (
 	"dm/internal/box"
 	"dm/internal/pane"
 	"dm/internal/paths"
+	"dm/internal/pidsig"
 	"dm/internal/session"
 	"dm/internal/testutil"
 	"dm/internal/viewer"
@@ -967,7 +968,7 @@ func dmNewSession(t *testing.T, sess string) (bin, root, paneID string) {
 			var pid int
 			_, _ = fmt.Sscanf(string(b), "%d", &pid)
 			if pid > 0 {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
+				_ = pidsig.Signal(pid, syscall.SIGKILL)
 			}
 			return nil
 		})

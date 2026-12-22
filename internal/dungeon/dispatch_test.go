@@ -4,6 +4,7 @@ import (
 	"context"
 	"dm/internal/dispatch"
 	"dm/internal/fleet"
+	"dm/internal/pidsig"
 	"dm/internal/plan"
 	"dm/internal/testutil"
 	"encoding/json"
@@ -1127,8 +1128,8 @@ func TestAnInterruptedAcceptKillsOnlyTheGateGroup(t *testing.T) {
 
 	waitGone(t, gate)
 	waitGone(t, forked)
-	if err := syscall.Kill(sibling.Process.Pid, 0); err != nil {
-		t.Fatalf("the accept killed a process outside the gate's group: %v", err)
+	if !pidsig.Alive(sibling.Process.Pid) {
+		t.Fatal("the accept killed a process outside the gate's group")
 	}
 }
 

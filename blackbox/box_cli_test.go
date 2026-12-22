@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"dm/internal/cells"
+	"dm/internal/pidsig"
 )
 
 // The box CLI tests drive the built binary against a temp session, the way a
@@ -673,7 +674,7 @@ func boxKillServer(t *testing.T, h *harness, session string) int {
 	t.Helper()
 	dir := filepath.Join(h.stateDir(), "sessions", session)
 	pid := readPID(t, filepath.Join(dir, "server.pid"))
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+	if err := pidsig.Signal(pid, syscall.SIGKILL); err != nil {
 		t.Fatalf("kill server %d: %v", pid, err)
 	}
 	sock := filepath.Join(dir, "server.sock")

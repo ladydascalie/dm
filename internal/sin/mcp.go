@@ -34,13 +34,16 @@ type MCPServer struct {
 	// Exposure is the server's default for its tools. Empty is codemode.
 	Exposure Exposure
 	// Overrides are the per-tool exposure overrides, in file order.
-	Overrides   []Override
-	Command     string
-	Args        []string
-	Env         map[string]string
-	Cwd         string
-	URL         string
-	Headers     map[string]string
+	Overrides []Override
+	Command   string
+	Args      []string
+	Env       map[string]string
+	Cwd       string
+	URL       string
+	Headers   map[string]string
+	// OAuth is the server's oauth block, nil when the file sets none. A
+	// server with no block and an Authorization header is unchanged.
+	OAuth       *MCPOAuth
 	Timeout     time.Duration
 	Description string
 	// ConnectTimeout bounds the handshake only. Zero uses Timeout. It is
@@ -166,10 +169,11 @@ func expandHome(path, home string) string {
 	return filepath.Join(home, rest)
 }
 
-// resolveMCPValues interpolates every env and header value. A whole-value
-// !command runs through sh -lc and its output is the value. A ${VAR} takes the
-// environment's value. The result is for the connect only: it is never logged
-// or listed, and a refusal names the server and the key, never the value.
+// resolveMCPValues interpolates every env and header value, and an oauth
+// clientSecret. A whole-value !command runs through sh -lc and its output is
+// the value. A ${VAR} takes the environment's value. The result is for the
+// connect only: it is never logged or listed, and a refusal names the server
+// and the key, never the value.
 func resolveMCPValues(ctx context.Context, s MCPServer, lookup func(string) (string, bool)) (MCPServer, error) {
 	if lookup == nil {
 		lookup = os.LookupEnv
@@ -183,6 +187,17 @@ func resolveMCPValues(ctx context.Context, s MCPServer, lookup func(string) (str
 		return MCPServer{}, err
 	}
 	s.Env, s.Headers = env, headers
+	if s.OAuth != nil && s.OAuth.ClientSecret != "" {
+		// The block is a copy: a connect interpolates a copy, and the
+		// definition a report reads keeps its source.
+		o := *s.OAuth
+		secret, err := interpolateMCPValue(ctx, s.Name, "oauth clientSecret", o.ClientSecret, lookup)
+		if err != nil {
+			return MCPServer{}, err
+		}
+		o.ClientSecret = secret
+		s.OAuth = &o
+	}
 	return s, nil
 }
 

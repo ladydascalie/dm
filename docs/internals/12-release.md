@@ -28,6 +28,10 @@ git tag -a v0.4.0 -m "dm v0.4.0"
 git push origin v0.4.0
 ```
 
+`make release VERSION=<next>` runs every proof before those two commands and
+prints them at the end. [Preparing a release](#preparing-a-release) has the
+steps.
+
 A pushed tag matching `v<major>.<minor>.<patch>` starts
 `.github/workflows/release.yaml`. A `workflow_dispatch` run builds the same four
 archives and publishes nothing: it leaves them on the run.
@@ -92,14 +96,64 @@ and writes the four tarballs and `checksums.txt` into `out/`.
 `make release-check` runs the release packages' tests first, then builds the
 same matrix.
 
+## Preparing a release
+
+`make release VERSION=<next>` prepares one release and checks mechanically that
+everything is right, so the operator's part is the three git commands it prints.
+It never tags and never pushes. It reads the remote with `git ls-remote` and
+`git fetch`, and writes nothing there. `VERSION` is the next tag,
+`0.20.0` or `v0.20.0`; an empty one is refused with the newest tag and the commit
+subjects since it, and the script never guesses a number. The work is in
+`scripts/release.sh`.
+
+The steps run in this order, each printing one line when it passes and stopping
+at the first refusal:
+
+| step | what it holds | refuses when |
+| --- | --- | --- |
+| shape | the tag against the workflow's tag grammar, and its absence | the tag does not match the shape, exists locally or on origin, or `git ls-remote` could not be read |
+| order | the tag above every existing tag, through `version.Compare` | `dm __version-compare` says the new tag is not above the newest one, or `git fetch --tags` failed |
+| tree | a clean checkout on `main`, level with `origin/main` | `git status --porcelain` prints a line, the branch is another, or `main` differs from `origin/main` |
+| page | `docs/releases/v<next>.md` exists | the body is missing. The refusal prints the generated body to write from |
+| gate | `go test -p 2 -parallel 2 ./...` under `scripts/test-scope.sh` | any test fails. `-p` and `-parallel` do not bound the `go build` processes a test starts, so the gate runs inside the wrapper's cpuset; a tree without the wrapper prints that the run is unbounded and runs the capped test alone |
+| contracts | the release and version tests | the tag grammar, the matrix or the nav rows disagree |
+| artifacts | `make dist`, four checksum lines, the stamp inside the tarball | a digest, a count, or the version inside the linux tarball |
+| install | the workflow's stamp over `scripts/install.sh`, then `sh -n` | a stamp line is missing or the script does not parse |
+
+`version.Compare` is what decides the order, not a second semver in bash: the
+script asks the module through a hidden process role,
+`dm __version-compare <a> <b>` (`main.go#versionCompare`). It prints `-1`, `0`
+or `1` and exits 0. The role reads no file and touches no state. The comparator
+comes from one `go build` of the module into the script's temp directory, made
+once for the whole run. The order step fetches tags first, so a tag that lives
+only on origin counts; a remote read that fails is a refusal, never a free
+tag.
+
+The last step prints the release body and then the commands the operator runs:
+`git push origin main`, `git tag -a v<next> -m "dm v<next>"`, `git push origin
+v<next>`, then `gh run watch`. The branch push comes first so the tag names a
+commit the remote already holds.
+
+`RELEASE_STEPS` names the subset to run, space separated. An empty value, the
+default, runs every step. A caller that already ran the repo gate passes the
+list without `gate`. A name that is not a step is refused before any step runs,
+so a typo cannot skip a check. Any run of whitespace separates the names, and a
+value that names no step is refused rather than running nothing. `GATE_PARALLEL`
+caps the gate, `go test -p` and `-parallel` both take it, and it defaults to 2.
+`scripts/test-scope.sh` is the bound that holds: it wraps the gate in a cgroup
+with a narrow cpuset, because `CPUQuota` does not bind under sched_ext and
+`-p`/`-parallel` do not bound the builds a test spawns. A refused gate names
+each failing package and the first assertion that failed, not the last lines of
+the log.
+
 ## The version string
 
 The version string is two package-level strings in `internal/version`
 (`internal/version/version.go#Version`, `internal/version/version.go#Commit`). An
 unstamped build, the one `go build .` makes, reports `dev` and `none`
 (`internal/version/version.go#DevVersion`,
-`internal/version/version.go#DevCommit`). The release workflow and `make dist`
-write both with the linker:
+`internal/version/version.go#DevCommit`). The release workflow, `make dist` and
+`make install` write both with the linker:
 
 ```sh
 go build -ldflags "-X dm/internal/version.Version=0.4.0 \
@@ -111,10 +165,14 @@ commit was stamped, otherwise `0.4.0+abc1234`
 (`internal/version/version.go#String`).
 
 `version.IsRelease` accepts a bare semantic version: three dot-separated
-integers, an optional `-prerelease` and an optional `+build`, with no leading
-`v` (`internal/version/version.go#IsRelease`). `version.Compare` orders two of
-them (`internal/version/version.go#Compare`). A prerelease sorts below the
-release it belongs to, and build metadata is ignored. Each numeric field
+integers, an optional `-prerelease` or git-describe stamp, and an optional
+`+build`, with no leading `v` (`internal/version/version.go#IsRelease`).
+`version.Compare` orders two of them (`internal/version/version.go#Compare`). A
+prerelease sorts below the release it belongs to, and build metadata is
+ignored. A git-describe suffix of the form `<digits>-g<hex>` is a distance past
+its base tag, not a prerelease, so it sorts above the release it was stamped
+from and above a prerelease of that same base; two stamps on one base order by
+distance (`internal/version/version.go#describeDistance`). Each numeric field
 compares as a number, so 0.2.0 is below 0.10.0. When either side does not parse,
 Compare falls back to string comparison rather than guess.
 
@@ -146,16 +204,21 @@ running file resolved through every symlink
 
 A build with no release version reports `dev`, which has no version to compare.
 Only a release build can be current. `dm upgrade` treats a `dev` build as older
-than every release and replaces it (`internal/cli/upgrade.go#runUpgrade`). That
-rule keeps `go install` in a checkout from stranding the operator on a binary
-that will not move.
+than every release and replaces it (`internal/cli/upgrade.go#runUpgrade`). A
+checkout build is not that build: `make install` stamps it from `git describe`,
+so it names a real version and compares for real. Only a build with no stamp at
+all, the one a plain `go build .` makes, reports `dev` and is replaced.
 
 The verb reads the newest release from the releases base. `runUpgrade` strips
 the leading `v` from the tag (`internal/cli/upgrade.go#runUpgrade`,
 `internal/release/release.go#Reader.Latest`). When the latest tag is not newer,
-it reports `dm <version> is current` and stops. `--force` reinstalls the same
-release instead of stopping. `--check` prints either `dm <version> is current`
-or `dm <version> to <to> is available`, and exits 0 without writing anything.
+it reports `dm <version> is current` and stops. A git-describe stamp names
+commits past its base tag, so it compares above that tag and `dm upgrade`
+reports a build one commit past `v0.19.0` as current rather than reinstalling
+0.19.0 over it (`internal/version/version.go#describeDistance`). `--force`
+reinstalls the same release instead of stopping. `--check` prints either `dm
+<version> is current` or `dm <version> to <to> is available`, and exits 0
+without writing anything.
 
 An install runs these steps in this order
 (`internal/cli/upgrade.go#installRelease`):
@@ -236,13 +299,19 @@ release read left `Latest` empty, stays fresh for one hour
 retry on every attach. `updateFresh` is the rule, and an absent `CheckedAt` is
 stale (`internal/client/update.go#updateFresh`).
 
-The notice is `dm <latest> is out, run dm upgrade`. It is quiet unless the
-cached latest is a newer release than the running version. It is also quiet
-when that version was announced within 24 hours
+The notice is `dm <latest> is out, run dm upgrade`. It prints on one condition
+and stays quiet on every other: the cached latest is a newer release than the
+running version, and that version was not announced within the day
 (`internal/client/update.go#updateNotice`,
 `internal/client/update.go#updateNoticeTTL`). Announcing records the version and
 the day in the cache. The line then lands once per version per day, not once per
 attach. A cache write that fails is ignored.
+
+| the notice | because |
+| --- | --- |
+| prints `dm <latest> is out, run dm upgrade` | the cached latest compares above the running version, past the day's record |
+| stays quiet for a describe stamp of the cached latest | `0.19.0-1-g306f7fa1` is one commit past the tag, so the build is newer than 0.19.0 (`internal/version/version.go#Compare`) |
+| stays quiet for a `dev` build, a missing cache, or a latest that is not a release | there is no pair of releases to compare |
 
 The refresh is skipped, and `update.json` is left alone, when any of these holds
 (`internal/client/update.go#shouldCheck`):

@@ -477,6 +477,7 @@ func TestFilesConfigKDL(t *testing.T) {
 		"$XDG_STATE_HOME/sin/sessions/<workspace>/<session>.jsonl",
 		"$XDG_STATE_HOME/sin/scratch/<workspace>/<session>/",
 		"$XDG_STATE_HOME/sin/mcp.log",
+		"$XDG_STATE_HOME/sin/mcp-auth.json",
 		"$XDG_CACHE_HOME/sin/models.json",
 		"$DM_STATE/sessions/<name>/mcp.sock",
 	}

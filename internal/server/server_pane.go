@@ -151,9 +151,32 @@ func (s *server) ensurePane(id string) error {
 		spawn = func(c *exec.Cmd) error { return c.Start() }
 	}
 	if err := spawn(cmd); err != nil {
+		// A spawn that started a child and then reported an error must not
+		// leave it unreaped either. Start's own failure leaves no process, so
+		// the wait only runs when one exists.
+		if cmd.Process != nil {
+			go func() { _ = cmd.Wait() }()
+		}
 		return err
 	}
-	_ = cmd.Process.Release()
+	// Reap the daemon. Nothing else waits on it, so without this every daemon
+	// that exits stays a zombie under the server until the server does: the
+	// operator's live session server held 55 of them.
+	//
+	// This replaces the Process.Release that used to sit here. Release exists
+	// to tell the runtime "do not track this child, nobody will wait for it",
+	// which is the zombie itself, and on unix it sets Pid to -1: a later
+	// reader of cmd.Process.Pid then sends kill(-1, SIGKILL), which signals
+	// every process this user owns. That is one line of os/exec.go:
+	//   if runtime.GOOS != "windows" { p.Pid = -1 }
+	// The goroutine is what internal/pane/run.go already does for the pane's
+	// shell. Nothing else depends on Release being called: Setsid above is
+	// what detaches the pane from the server's session and process group, and
+	// the pane already outlives the server by design.
+	//
+	// Started after spawn returns, so the wait never runs while ensurePane
+	// holds the caller's pane mutex: Wait blocks for the daemon's whole life.
+	go func() { _ = cmd.Wait() }()
 
 	for i := 0; i < 100; i++ {
 		c, err := net.DialTimeout("unix", sock, 100*time.Millisecond)

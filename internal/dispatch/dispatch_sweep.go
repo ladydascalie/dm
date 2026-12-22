@@ -4,6 +4,7 @@ import (
 	"context"
 	"dm/internal/cells"
 	"dm/internal/fleet"
+	"dm/internal/pidsig"
 	"dm/internal/plan"
 	"errors"
 	"fmt"
@@ -117,7 +118,7 @@ func AcceptCommand(cmdCtx context.Context, dir, command string) ([]byte, error) 
 		if cmd.Process == nil {
 			return nil
 		}
-		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		if err := pidsig.SignalGroup(cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 			return err
 		}
 		return nil

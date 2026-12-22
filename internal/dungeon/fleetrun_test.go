@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"dm/internal/dispatch"
 	"dm/internal/fleet"
+	"dm/internal/pidsig"
 	"dm/internal/plan"
 	"errors"
 	"fmt"
@@ -1380,7 +1381,7 @@ units:
 	group := startOwnGroup(t, cmd)
 
 	pid := waitForPid(t, pidFile) // the gate is running now
-	if err := syscall.Kill(-group, syscall.SIGTERM); err != nil {
+	if err := pidsig.SignalGroup(group, syscall.SIGTERM); err != nil {
 		t.Fatalf("signal the sweep: %v", err)
 	}
 	stopped := make(chan struct{})
@@ -1397,12 +1398,11 @@ units:
 	// The gate must be gone, not merely re-parented.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		err := syscall.Kill(pid, 0)
-		if errors.Is(err, syscall.ESRCH) {
+		if !pidsig.Alive(pid) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("gate %d survived the interrupt (kill: %v):\n%s", pid, err, out.String())
+			t.Fatalf("gate %d survived the interrupt:\n%s", pid, out.String())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -1448,7 +1448,7 @@ func TestAnInterruptedLandDoesNotFabricateGateFailures(t *testing.T) {
 	group := startOwnGroup(t, cmd)
 
 	waitForPid(t, pidFile) // a plan's gate is running
-	if err := syscall.Kill(-group, syscall.SIGTERM); err != nil {
+	if err := pidsig.SignalGroup(group, syscall.SIGTERM); err != nil {
 		t.Fatalf("signal the land: %v", err)
 	}
 	stopped := make(chan error, 1)
@@ -1533,7 +1533,7 @@ func TestAnInterruptedCombinedGateIsNotAFailure(t *testing.T) {
 
 	// Wait until the combined worktree's gate is the one running.
 	waitForFileContains(t, ran, "fleet-integration")
-	if err := syscall.Kill(-group, syscall.SIGTERM); err != nil {
+	if err := pidsig.SignalGroup(group, syscall.SIGTERM); err != nil {
 		t.Fatalf("signal the land: %v", err)
 	}
 	stopped := make(chan error, 1)
@@ -1594,7 +1594,7 @@ func TestAnInterruptDuringThePollSleepExitsAtOnce(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	start := time.Now()
-	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != nil {
+	if err := pidsig.SignalGroup(cmd.Process.Pid, syscall.SIGTERM); err != nil {
 		t.Fatalf("signal the sweep: %v", err)
 	}
 	stopped := make(chan struct{})

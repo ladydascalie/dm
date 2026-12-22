@@ -162,6 +162,37 @@ process, then one whose `panes/*.sock.pid` names a running process
 each shell group, then the daemon
 (`internal/transport/transport.go#reapPanes`).
 
+## Signalling
+
+Every signal goes through `internal/pidsig`, the one door a pid reaches
+`syscall.Kill` by (`internal/pidsig/pidsig_unix.go#Signal`). A pid is untrusted
+input. The door refuses a pid that is not positive, and it refuses a signal
+number below 1.
+
+`kill(-1, sig)` signals every process the caller may signal. For a desktop user
+that is the whole session. `kill(0, sig)` signals every process in the caller's
+own process group. A process group id of 1 negates to -1, so `SignalGroup`
+refuses it too. None of the three reaches the syscall.
+
+| Call | What it does |
+|---|---|
+| `Signal(pid, sig)` (`internal/pidsig/pidsig_unix.go#Signal`) | one process. Refuses a pid that is not positive and a signal below 1 |
+| `SignalGroup(pgid, sig)` (`internal/pidsig/pidsig_unix.go#SignalGroup`) | one process group. It refuses a group id of 1 or less and forms the negative pid itself, so a caller never writes `-1` or `0` |
+| `Alive(pid)` (`internal/pidsig/pidsig_unix.go#Alive`) | whether a pid names a live process. Only ESRCH means gone, so a pid this user may not signal counts as alive |
+
+`Signal(pid, 0)` is refused by the signal rule. A caller that wants only to
+know whether a process exists calls `Alive`.
+
+The standard library's `os.Process.Release` sets `Pid` to `-1` on every
+platform but Windows. A `syscall.Kill` on that value is `kill(-1, sig)`. Read
+`cmd.Process.Pid` at `Start` time, never after a spawn seam that may have
+released the process.
+
+`TestNoRawKillCall` (`internal/pidsig/rawkill_test.go#TestNoRawKillCall`) reads
+every Go file in the module as text. It fails on any `syscall.Kill(` or
+`unix.Kill(` outside `internal/pidsig`, and names the file, the line and the
+door that replaces the call.
+
 ## The id scheme
 
 A fresh state starts at `s1` and `w1`, and the first window mints `w1p1`

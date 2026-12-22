@@ -60,9 +60,10 @@ help:
 		docs-internals "regenerate docs/internals/generated/package-graph.md" \
 		kit-copy "mirror skills/ into internal/provision/kit, the copy the binary carries with go:embed" \
 		kit-check "fail when the embedded kit differs from skills/ by one byte" \
-		install "go install dm, then link dungeon to it in the same bin directory" \
+		install "go install dm stamped from git describe, then link dungeon to it in the same bin directory" \
 		dist "build and tar $(DIST_PAIRS) into out/, then write out/checksums.txt" \
 		release-check "go test the release packages, then make dist" \
+		release "VERSION=<next>: check the release is ready and print the three git commands; never tags or pushes" \
 		provision-check "fail unless this checkout's extension and skill are linked into the harness" \
 		docs-site "stage the published markdown and build the GitHub Pages site into site/" \
 		hex-vendor "copy the pinned hex theme into docs/assets/hex" \
@@ -226,11 +227,22 @@ lint-slop:
 # as `dungeon` (main.go reads argv[0]), so the alias is a link, never a second
 # build. BIN_DIR is the directory `go install .` writes to: GOBIN when the
 # operator set it, else the first GOPATH bin.
+#
+# The install carries the same stamp `make dist` writes: the version from
+# "git describe --tags --always" with its leading v stripped, and the commit
+# from the short sha. That stamp is what makes `dm upgrade` and the boot notice
+# read the truth: a build one commit past a tag compares above that tag, so
+# `dm upgrade` reports it current. A build with no stamp at all reports dev, is
+# treated as older than every release, and the next `dm upgrade` replaces it.
 BIN_DIR := $(shell bin=$$(go env GOBIN); [ -n "$$bin" ] || bin=$$(go env GOPATH | cut -d: -f1)/bin; printf '%s' "$$bin")
 
 .PHONY: install
 install:
-	go install .
+	@ver=$$(git describe --tags --always 2>/dev/null || true); \
+	ver=$$(printf '%s' "$$ver" | sed 's/^v//'); \
+	if [ -z "$$ver" ]; then ver=dev; fi; \
+	echo "install: version $$ver commit $(DIST_COMMIT)"; \
+	go install -ldflags "-X dm/internal/version.Version=$$ver -X dm/internal/version.Commit=$(DIST_COMMIT)" .
 	@mkdir -p $(BIN_DIR)
 	@ln -sfn dm $(BIN_DIR)/dungeon
 	@ls -l $(BIN_DIR)/dm $(BIN_DIR)/dungeon
@@ -267,6 +279,17 @@ dist:
 release-check:
 	go test ./internal/version/ ./internal/release/
 	$(MAKE) dist
+
+# release prepares one release and checks mechanically that everything is right:
+# the tag shape, the version order, the tree, the release page, the repo gate,
+# the release contract tests, the four artifacts, and the installer the workflow
+# stamps. It never tags, never pushes and never reaches GitHub. It prints the
+# three commands the operator runs. VERSION is the next tag, 0.20.0 or v0.20.0.
+# RELEASE_STEPS names the subset to run, space separated; empty is all of them.
+# GATE_PARALLEL caps the repo gate, go test -p and -parallel, default 2.
+.PHONY: release
+release:
+	VERSION='$(VERSION)' RELEASE_STEPS='$(RELEASE_STEPS)' GATE_PARALLEL='$(GATE_PARALLEL)' bash scripts/release.sh
 
 # Local, never a gate: the links live in the operator's home, which CI does not
 # have. A symlink cannot go stale, so this catches a one-time setup state only.
