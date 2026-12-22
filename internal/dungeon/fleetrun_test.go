@@ -581,26 +581,62 @@ func TestLandAllRefusesMixedRepoMixedBaseAndACollidingBranch(t *testing.T) {
 }
 
 // F2: --branch must not name a lane branch. The lane's worktree already exists
-// on it, so the combined merge would run inside a live lane.
+// on it, so the combined merge would run inside a live lane. Both shapes are
+// refused: the ai/ one up cuts now, and the legacy one a lane in flight holds.
 func TestLandAllRefusesALaneBranch(t *testing.T) {
-	root, repo := fleetRoot(t, "one", "two")
-	if code, _, stderr := runCLI("up", "--all", "--no-dispatch"); code != 0 {
-		t.Fatalf("up --all: %s", stderr)
-	}
-	_ = root
+	for _, branch := range []string{plan.LaneBranch("one", "w1"), plan.LegacyLaneBranch("one", "w1")} {
+		t.Run(branch, func(t *testing.T) {
+			root, repo := fleetRoot(t, "one", "two")
+			if code, _, stderr := runCLI("up", "--all", "--no-dispatch"); code != 0 {
+				t.Fatalf("up --all: %s", stderr)
+			}
+			_ = root
 
-	code, stdout, stderr := runCLI("land", "--all", "--branch", "one/w1")
-	if code != 2 {
-		t.Fatalf("exit %d, want 2: %s\n%s", code, stderr, stdout)
+			code, stdout, stderr := runCLI("land", "--all", "--branch", branch)
+			if code != 2 {
+				t.Fatalf("exit %d, want 2: %s\n%s", code, stderr, stdout)
+			}
+			if !strings.Contains(stderr, "is w1's lane branch") || !strings.Contains(stderr, "pass --branch") {
+				t.Fatalf("stderr must name the lane branch and the way out:\n%s", stderr)
+			}
+			if strings.Contains(stdout, "fleet branch") {
+				t.Fatalf("nothing may be merged onto a lane branch:\n%s", stdout)
+			}
+			if head, err := plan.GitRun(plan.WorktreePath(repo, "one", "w1"), "rev-parse", "--abbrev-ref", "HEAD"); err != nil || head != plan.LaneBranch("one", "w1") {
+				t.Fatalf("the lane worktree moved: %q %v", head, err)
+			}
+		})
 	}
-	if !strings.Contains(stderr, "is w1's lane branch") || !strings.Contains(stderr, "pass --branch") {
-		t.Fatalf("stderr must name the lane branch and the way out:\n%s", stderr)
+}
+
+// The integration-branch guard refuses both shapes too: the ai/ name a land
+// will cut, and the legacy name a plan already landed on still holds.
+func TestLandAllRefusesACombinedBranchThatIsAPlansIntegration(t *testing.T) {
+	for _, branch := range []string{plan.IntegrationBranch("two"), plan.LegacyIntegrationBranch("two")} {
+		t.Run(branch, func(t *testing.T) {
+			root, repo := fleetRoot(t, "one")
+			_ = repo
+			writeFleetPlan(t, root, filepath.Join(".dungeon", "two", "plan.yaml"), time.Now(), map[string]string{
+				"%ENC%": "two", "%REPO%": repo, "%BASE%": "main", "%FILE%": "two.txt",
+			})
+
+			code, stdout, stderr := runCLI("land", "--all", "--branch", branch)
+			if code != 2 {
+				t.Fatalf("exit %d, want 2: %s\n%s", code, stderr, stdout)
+			}
+			if !strings.Contains(stderr, "is two's own integration branch") || !strings.Contains(stderr, "pass --branch") {
+				t.Fatalf("stderr must name the integration branch and the way out:\n%s", stderr)
+			}
+		})
 	}
-	if strings.Contains(stdout, "fleet branch") {
-		t.Fatalf("nothing may be merged onto a lane branch:\n%s", stdout)
-	}
-	if head, err := plan.GitRun(plan.WorktreePath(repo, "one", "w1"), "rev-parse", "--abbrev-ref", "HEAD"); err != nil || head != "one/w1" {
-		t.Fatalf("the lane worktree moved: %q %v", head, err)
+}
+
+// The default combined branch is the ai/ shape, because dm cuts it on the
+// operator's behalf and it holds merge commits that would otherwise ask to be
+// signed.
+func TestDefaultFleetBranchIsAIShaped(t *testing.T) {
+	if got := dispatch.DefaultFleetBranch; got != "ai/fleet/integration" {
+		t.Fatalf("DefaultFleetBranch %q, want ai/fleet/integration", got)
 	}
 }
 
@@ -649,9 +685,9 @@ func TestLandAllCutsACombinedBranch(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
 	}
 	for _, want := range []string{
-		"one: merged 1 units on one/integration",
-		"two: merged 1 units on two/integration",
-		"fleet branch fleet/integration",
+		"one: merged 1 units on ai/one/integration",
+		"two: merged 1 units on ai/two/integration",
+		"fleet branch ai/fleet/integration",
 		"merged: one/A two/A",
 		"ok   one/A: test -f one.txt",
 		"ok   two/A: test -f two.txt",
@@ -661,13 +697,13 @@ func TestLandAllCutsACombinedBranch(t *testing.T) {
 			t.Fatalf("output missing %q:\n%s", want, stdout)
 		}
 	}
-	fleet := dispatch.BranchWorktreePath(repo, "fleet/integration")
+	fleet := dispatch.BranchWorktreePath(repo, "ai/fleet/integration")
 	for _, f := range []string{"one.txt", "two.txt"} {
 		if _, err := os.Stat(filepath.Join(fleet, f)); err != nil {
 			t.Fatalf("%s should be on the combined branch: %v", f, err)
 		}
 	}
-	if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/fleet/integration"); err != nil {
+	if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/ai/fleet/integration"); err != nil {
 		t.Fatalf("the combined branch is not a branch: %v", err)
 	}
 }
@@ -696,10 +732,10 @@ func TestLandAllStopsOnACombinedConflict(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit %d, want 1: %s\n%s", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, "conflict landing two on fleet/integration") {
+	if !strings.Contains(stdout, "conflict landing two on ai/fleet/integration") {
 		t.Fatalf("the conflict must name the plan:\n%s", stdout)
 	}
-	if !strings.Contains(stdout, "fleet/integration is not good") {
+	if !strings.Contains(stdout, "ai/fleet/integration is not good") {
 		t.Fatalf("a conflicted fleet branch is never good:\n%s", stdout)
 	}
 	if strings.Contains(stdout, "nothing was pushed") {
@@ -726,9 +762,9 @@ func TestLandAllLandsEveryPlanWhenOneFails(t *testing.T) {
 		t.Fatalf("exit %d, want 1: %s\n%s", code, stderr, stdout)
 	}
 	for _, want := range []string{
-		"a: merged 1 units on a/integration",
+		"a: merged 1 units on ai/a/integration",
 		"a:   FAIL A: false",
-		"b: merged 1 units on b/integration",
+		"b: merged 1 units on ai/b/integration",
 		"b:   ok   A: test -f b.txt",
 		"did not land: a",
 	} {
@@ -739,7 +775,7 @@ func TestLandAllLandsEveryPlanWhenOneFails(t *testing.T) {
 	if strings.Contains(stdout, "fleet branch") {
 		t.Fatalf("a fleet branch must not be cut when a plan did not land:\n%s", stdout)
 	}
-	if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/b/integration"); err != nil {
+	if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/ai/b/integration"); err != nil {
 		t.Fatalf("the other plan must still land: %v", err)
 	}
 }
@@ -765,7 +801,7 @@ func TestLandAllWithholdsAPlanItRefusedAndKeepsSweeping(t *testing.T) {
 	}
 	for _, want := range []string{
 		"a: unproved: A is done with no accept command",
-		"b: merged 1 units on b/integration",
+		"b: merged 1 units on ai/b/integration",
 		"did not land: a",
 	} {
 		if !strings.Contains(stdout, want) {
@@ -775,10 +811,10 @@ func TestLandAllWithholdsAPlanItRefusedAndKeepsSweeping(t *testing.T) {
 	if strings.Contains(stdout, "fleet branch") {
 		t.Fatalf("a refused plan must withhold the combined branch:\n%s", stdout)
 	}
-	if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/a/integration"); err == nil {
+	if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/ai/a/integration"); err == nil {
 		t.Fatalf("the refused plan must cut no integration branch")
 	}
-	if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/b/integration"); err != nil {
+	if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/ai/b/integration"); err != nil {
 		t.Fatalf("the other plan must still land: %v", err)
 	}
 }
@@ -802,13 +838,13 @@ func TestLandAllReportsAFailedCombinedGate(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit %d, want 1: %s\n%s", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, "fleet branch fleet/integration") {
+	if !strings.Contains(stdout, "fleet branch ai/fleet/integration") {
 		t.Fatalf("the combined branch should be reported:\n%s", stdout)
 	}
 	if !strings.Contains(stdout, "FAIL a/A: test ! -f b.txt") {
 		t.Fatalf("the failing unit must be named:\n%s", stdout)
 	}
-	if !strings.Contains(stdout, "fleet/integration is not good: a/A") {
+	if !strings.Contains(stdout, "ai/fleet/integration is not good: a/A") {
 		t.Fatalf("a branch that failed its gate is not good:\n%s", stdout)
 	}
 	if strings.Contains(stdout, "nothing was pushed") {
@@ -832,7 +868,7 @@ func TestLandAllWithOneMergedPlanHasNoCombinedBranch(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, "one: merged 1 units on one/integration") {
+	if !strings.Contains(stdout, "one: merged 1 units on ai/one/integration") {
 		t.Fatalf("output:\n%s", stdout)
 	}
 	if !strings.Contains(stdout, "two: nothing to land") {
@@ -979,7 +1015,7 @@ func TestLandAllReLandsOnItsOwnFleetBranch(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("second land exit %d: %s\n%s", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, "fleet branch fleet/integration") {
+	if !strings.Contains(stdout, "fleet branch ai/fleet/integration") {
 		t.Fatalf("the second land must reuse the branch it cut:\n%s", stdout)
 	}
 }
@@ -1558,10 +1594,10 @@ func TestAnInterruptedCombinedGateIsNotAFailure(t *testing.T) {
 	if !strings.Contains(text, "interrupted: lanes still working, run dm plan land --all again") {
 		t.Fatalf("the land must say it was interrupted:\n%s", text)
 	}
-	if !strings.Contains(text, "fleet branch fleet/integration") {
+	if !strings.Contains(text, "fleet branch ai/fleet/integration") {
 		t.Fatalf("the fleet branch stays where it is:\n%s", text)
 	}
-	if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/fleet/integration"); err != nil {
+	if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/ai/fleet/integration"); err != nil {
 		t.Fatalf("the fleet branch must be left in place: %v", err)
 	}
 }
@@ -1897,8 +1933,8 @@ func TestLandAllOnlyLandsTheNamedEncounters(t *testing.T) {
 		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
 	}
 	for _, want := range []string{
-		"a: merged 1 units on a/integration",
-		"b: merged 1 units on b/integration",
+		"a: merged 1 units on ai/a/integration",
+		"b: merged 1 units on ai/b/integration",
 		"merged: a/A b/A",
 		"ok   a/A: test -f a.txt",
 		"ok   b/A: test -f b.txt",
@@ -1910,7 +1946,7 @@ func TestLandAllOnlyLandsTheNamedEncounters(t *testing.T) {
 	if strings.Contains(stdout, "c: merged") || strings.Contains(stdout, "c/A") {
 		t.Fatalf("c is out of scope and must be neither landed nor gated:\n%s", stdout)
 	}
-	fleet := dispatch.BranchWorktreePath(repo, "fleet/integration")
+	fleet := dispatch.BranchWorktreePath(repo, "ai/fleet/integration")
 	for _, f := range []string{"a.txt", "b.txt"} {
 		if _, err := os.Stat(filepath.Join(fleet, f)); err != nil {
 			t.Fatalf("%s should be on the combined branch: %v", f, err)
@@ -1919,7 +1955,7 @@ func TestLandAllOnlyLandsTheNamedEncounters(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(fleet, "c.txt")); err == nil {
 		t.Fatalf("c.txt must not be on the combined branch")
 	}
-	if !landedOn(t, fleetStatePath(root, "a"), "a/integration") {
+	if !landedOn(t, fleetStatePath(root, "a"), "ai/a/integration") {
 		t.Fatalf("a/A must be recorded as landed")
 	}
 	if stateHasLanded(t, fleetStatePath(root, "c")) {

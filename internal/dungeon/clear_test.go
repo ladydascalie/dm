@@ -390,7 +390,7 @@ func TestClearRemovesTheLanesWhenAsked(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, "would remove lane enc/w1 at") {
+	if !strings.Contains(stdout, "would remove lane ai/enc/w1 at") {
 		t.Fatalf("output:\n%s", stdout)
 	}
 	if _, err := os.Stat(w1); err != nil {
@@ -401,15 +401,15 @@ func TestClearRemovesTheLanesWhenAsked(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, "removed lane enc/w1 at") {
+	if !strings.Contains(stdout, "removed lane ai/enc/w1 at") {
 		t.Fatalf("output:\n%s", stdout)
 	}
 	for _, unit := range []string{"w1", "w2"} {
 		if _, err := os.Stat(plan.WorktreePath(repo, "enc", unit)); !os.IsNotExist(err) {
 			t.Fatalf("lane %s should be gone: %v", unit, err)
 		}
-		if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/enc/"+unit); err == nil {
-			t.Fatalf("branch enc/%s should be gone", unit)
+		if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/"+plan.LaneBranch("enc", unit)); err == nil {
+			t.Fatalf("branch %s should be gone", plan.LaneBranch("enc", unit))
 		}
 	}
 	if _, err := os.Stat(filepath.Dir(planPath)); !os.IsNotExist(err) {

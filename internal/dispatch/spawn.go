@@ -369,8 +369,7 @@ func laneWorktreeReason(dir string) string {
 	if err != nil {
 		return ""
 	}
-	encounter, minion, ok := strings.Cut(branch, "/")
-	if !ok || encounter == "" || minion == "" {
+	if _, _, ok := cutLaneBranch(branch); !ok {
 		return ""
 	}
 	common, err := plan.GitRun(dir, "rev-parse", "--git-common-dir")
@@ -388,7 +387,19 @@ func laneWorktreeReason(dir string) string {
 	if state == "" {
 		return ""
 	}
-	return "this working directory is lane " + encounter + "/" + minion + ", recorded in " + state
+	return "this working directory is lane " + branch + ", recorded in " + state
+}
+
+// cutLaneBranch splits a lane branch name into encounter and minion. The ai/
+// prefix is optional so both shapes read the same way: ai/enc/w1 and enc/w1
+// name the same lane.
+func cutLaneBranch(branch string) (encounter, minion string, ok bool) {
+	rest := strings.TrimPrefix(branch, "ai/")
+	encounter, minion, ok = strings.Cut(rest, "/")
+	if !ok || encounter == "" || minion == "" {
+		return "", "", false
+	}
+	return encounter, minion, true
 }
 
 // recordedLane finds the state file under main that records branch as a lane,

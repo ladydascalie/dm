@@ -324,7 +324,7 @@ func planLanes(p plan.Plan) []string {
 func (o *clearOpts) removeLanes(p plan.Plan, lanes []string) bool {
 	ok := true
 	for _, id := range lanes {
-		branch := p.Encounter + "/" + id
+		branch := plan.FindLaneBranch(p.Repo, p.Encounter, id)
 		path := plan.LanePath(p, id)
 		label := branch + " at " + plan.ShortPath(path)
 		_, statErr := os.Stat(path)

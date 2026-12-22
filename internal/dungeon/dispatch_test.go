@@ -763,14 +763,14 @@ func TestDungeonCommitsLaneWorkOnTheLaneBranch(t *testing.T) {
 		t.Fatalf("unit %q, want done: %s", got, st.Units["A"].Note)
 	}
 
-	subject, err := plan.GitRun(repo, "log", "-1", "--format=%s", "enc/w1")
+	subject, err := plan.GitRun(repo, "log", "-1", "--format=%s", plan.LaneBranch("enc", "w1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(subject, "A") {
 		t.Fatalf("commit message %q does not name the unit", subject)
 	}
-	files, err := plan.GitRun(repo, "show", "--name-only", "--format=", "enc/w1")
+	files, err := plan.GitRun(repo, "show", "--name-only", "--format=", plan.LaneBranch("enc", "w1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -820,7 +820,7 @@ func TestAChangeOutsideThePathsStillBlocks(t *testing.T) {
 	if got := st.Units["A"].Note; !strings.Contains(got, "outside your paths: elsewhere.txt") {
 		t.Fatalf("note %q", got)
 	}
-	if subject, _ := plan.GitRun(repo, "log", "-1", "--format=%s", "enc/w1"); subject != "root" {
+	if subject, _ := plan.GitRun(repo, "log", "-1", "--format=%s", plan.LaneBranch("enc", "w1")); subject != "root" {
 		t.Fatalf("an outside change must not be committed, head %q", subject)
 	}
 }
@@ -1210,7 +1210,7 @@ func TestLaneCommitInsidePathsSettlesDone(t *testing.T) {
 		t.Fatalf("recorded head %q, want the dispatch head %q", got, base)
 	}
 	// The lane's commit is on the branch: dungeon did not add a second one.
-	if subject, err := plan.GitRun(repo, "log", "-1", "--format=%s", "enc/w1"); err != nil || subject != "lane works" {
+	if subject, err := plan.GitRun(repo, "log", "-1", "--format=%s", plan.LaneBranch("enc", "w1")); err != nil || subject != "lane works" {
 		t.Fatalf("lane branch head %q: %v", subject, err)
 	}
 	if clean, _ := plan.ChangedFiles(wt); len(clean) != 0 {

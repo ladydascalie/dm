@@ -193,7 +193,7 @@ func Land(ctx context.Context, o DispatchOpts, p plan.Plan, st *plan.State) (Lan
 			return res, nil
 		}
 	}
-	res.Branch = p.Encounter + "/integration"
+	res.Branch = plan.FindIntegrationBranch(p.Repo, p.Encounter)
 	res.Worktree = plan.LanePath(p, "integration")
 	if err := plan.EnsureIntegrationWorktree(p.Repo, p.Base, res.Worktree, res.Branch); err != nil {
 		return res, err
@@ -201,7 +201,7 @@ func Land(ctx context.Context, o DispatchOpts, p plan.Plan, st *plan.State) (Lan
 
 	commit := map[string]string{} // the merge each unit landed at
 	for _, g := range groupByMinion(units) {
-		branch := p.Encounter + "/" + g.Minion
+		branch := plan.FindLaneBranch(p.Repo, p.Encounter, g.Minion)
 		ids := make([]string, 0, len(g.Units))
 		for _, u := range g.Units {
 			ids = append(ids, u.ID)
