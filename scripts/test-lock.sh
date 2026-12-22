@@ -31,6 +31,17 @@
 # (the Go side's), or a host with no /proc is the normal path: take the lock
 # and run.
 #
+# The child pid cannot be written before the child exists, so the line has two
+# phases to close the last gap: `phase=start` (the wrapper's own pid and
+# starttime, no child yet) is written before the child starts, and the final
+# `phase=run child=<pid> cstart=<starttime>` line replaces it once the child
+# exists. A `kill -9` on the wrapper inside that window leaves a phase=start
+# line whose wrapper is dead, and the next run fails closed on it: it refuses,
+# says an earlier run may have left an orphan, and says how to check. A clean
+# run always ends with its phase=run line (or a cleared phase=idle line from
+# the trap when no child had started), so the ambiguous shape only appears
+# after a kill in the gap.
+#
 # TEST_LOCK_WAIT sets the wait in seconds, matching the Go side: unset is a
 # ten-minute bound, and 0 refuses at once, naming the holder and saying how to
 # wait.
@@ -61,10 +72,20 @@ fi
 
 wait=${TEST_LOCK_WAIT:-600}
 
-# holder_line prints the current holder line, newline stripped. A missing or
-# unreadable file is an empty line, which every caller reads as "no holder".
+# started is when this wrapper began, in unix seconds. Both holder lines carry
+# it as at=, so a refusal names the time an earlier run started.
+started=$(date +%s)
+
+# cmd is the wrapped command line as the holder line records it. It is captured
+# here because $* inside the trap function is the function's own argument list,
+# which is empty.
+cmd=$*
+
+# holder_line prints the current holder line, newline and padding spaces
+# stripped. A missing or unreadable file is an empty line, which every caller
+# reads as "no holder".
 holder_line() {
-	tr -d '\n' <"$lock_path" 2>/dev/null || true
+	tr -d '\n' <"$lock_path" 2>/dev/null | sed 's/[[:space:]]*$//' || true
 }
 
 # field_of prints the value of one key from a holder line: field_of "pid=1 at=2" at -> 2.
@@ -95,27 +116,40 @@ starttime_of() {
 	local pid=$1 stat rest
 	local -a fields=()
 	[ -r "/proc/$pid/stat" ] || return 0
-	stat=$(cat "/proc/$pid/stat" 2>/dev/null) || return 0
+	# $(<file) is a builtin read, no fork: this sits inside the window between
+	# the child starting and its pid being written down, so every fork there
+	# widens it.
+	stat=$(<"/proc/$pid/stat") || return 0
 	rest=${stat##*) }
 	read -ra fields <<<"$rest"
 	printf '%s' "${fields[19]}"
 	return 0
 }
 
-# orphan_alive reports whether pid is still the process that recorded start,
-# and still running rather than a zombie. kill -0 alone would match a reused
-# pid, so the starttime is the identity.
-orphan_alive() {
+# orphan_is_orphan reports whether the recorded child is still running, so the
+# caller must refuse. Three answers:
+#   pid dead, or a zombie          -> no orphan: the child is gone.
+#   pid alive, start recorded      -> orphan when /proc's starttime matches the
+#                                     recorded one, a reused pid when it does not.
+#   pid alive, start empty/missing -> orphan: fail closed. An instant command
+#                                     leaves cstart empty, so a stale line can
+#                                     name a live pid with no starttime to check
+#                                     it against; refuse rather than skip.
+# The zombie check comes first: a zombie has exited and only waits to be reaped.
+orphan_is_orphan() {
 	local pid=$1 want=$2 stat rest
 	local -a fields=()
-	[ -r "/proc/$pid/stat" ] || return 1
 	kill -0 "$pid" 2>/dev/null || return 1
-	stat=$(cat "/proc/$pid/stat" 2>/dev/null) || return 1
+	[ -r "/proc/$pid/stat" ] || return 1
+	stat=$(<"/proc/$pid/stat") || return 1
 	rest=${stat##*) }
 	read -ra fields <<<"$rest"
 	case ${fields[0]} in
 	Z | X) return 1 ;;
 	esac
+	if [ -z "$want" ]; then
+		return 0
+	fi
 	[ "${fields[19]}" = "$want" ]
 }
 
@@ -123,6 +157,39 @@ orphan_alive() {
 cmdline_of() {
 	[ -r "/proc/$1/cmdline" ] || return 0
 	tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | sed 's/[[:space:]]*$//'
+}
+
+# write_holder replaces the holder line with one built from the arguments.
+#
+# It writes in place with 1<> so the lock file's INODE never changes: flock(2)
+# is held on that inode, and replacing the file by rename would drop the lock
+# (measured: a temp file mv'd over the lock path lets a second wrapper take the
+# lock while the first still runs). It does not use > either, because > opens
+# with O_TRUNC: a kill -9 between the truncate and the write leaves the file
+# EMPTY, an empty line has no phase, and the next run would start a second
+# suite beside the orphan (measured). With 1<> there is no truncate step: the
+# line is one write(2) at offset 0 of a small record, so the file always holds
+# one run's complete line or the other, never nothing.
+#
+# Padding: the new line is space padded to at least the length of the old one,
+# so a shorter line completely covers the longer line it replaces. Without
+# that, the old tail would stay in the file and parse as extra fields (an old
+# child= or cstart= would still be readable). Trailing spaces parse as nothing:
+# field_of splits on whitespace and holder_line trims them.
+#
+# 2>/dev/null: the command substitutions here are the first place bash notices
+# a child that has died by a signal, and it prints a job line ("line N: PID
+# Killed ...") on stderr when it does.
+write_holder() {
+	{
+		local rec=$1 cur n
+		cur=$(<"$lock_path") || cur=""
+		n=${#cur}
+		if [ "$n" -gt "${#rec}" ]; then
+			printf -v rec "%s%*s" "$rec" "$((n - ${#rec}))" ""
+		fi
+		printf '%s\n' "$rec" 1<>"$lock_path"
+	} 2>/dev/null
 }
 
 # fd 9 is the lock descriptor. >> so opening the file never truncates a holder's
@@ -149,14 +216,44 @@ fi
 # command that outlived its wrapper, because kill -9 on the wrapper pid frees
 # flock but leaves the command running. If its child is alive and still that
 # same process, refuse rather than start a second suite beside it.
+#
+# An empty cstart does not skip the check: an instant command leaves cstart
+# empty when its /proc entry is already gone by the time the line is written,
+# and a stale line like that can name a live pid (measured). A live child whose
+# recorded starttime is empty or unreadable is therefore treated as still the
+# orphan: fail closed, never open.
 prev=$(holder_line)
+phase=$(field_of "$prev" phase)
 orphan_pid=$(field_of "$prev" child)
 orphan_start=$(field_of "$prev" cstart)
-if [ -n "$orphan_pid" ] && [ -n "$orphan_start" ] && orphan_alive "$orphan_pid" "$orphan_start"; then
+if [ -n "$orphan_pid" ] && orphan_is_orphan "$orphan_pid" "$orphan_start"; then
 	printf 'test-lock: refusing: the previous holder left an orphan still running: pid %s (%s).\n' \
 		"$orphan_pid" "$(cmdline_of "$orphan_pid")" >&2
 	printf 'test-lock: it kept the suite lock until its wrapper died; kill %s and run again.\n' \
 		"$orphan_pid" >&2
+	exit 1
+fi
+
+# Fail closed on the gap: a phase=start line means the previous wrapper died
+# before it wrote its child down, so it may or may not have started one. A phase
+# value that is neither run nor idle (a line cut off mid-write by a kill) is the
+# same class. Refuse rather than guess, and say how to check. The shape only
+# exists after a kill: a clean run ends with its phase=run line, or a phase=idle
+# line from the trap when no child had started. The Go side writes no phase, so
+# its line is the normal path too.
+if [ -n "$phase" ] && [ "$phase" != "run" ] && [ "$phase" != "idle" ]; then
+	prev_pid=$(field_of "$prev" pid)
+	prev_at=$(field_of "$prev" at)
+	# cmd is the last field and holds spaces, so take the rest of the line after
+	# cmd= rather than the first word field_of would return.
+	prev_cmd=${prev#*cmd=}
+	prev_when=$(date -d "@$prev_at" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || printf 'at=%s' "$prev_at")
+	printf 'test-lock: refusing: the previous holder died before it wrote its child down: wrapper pid %s, started %s, cmd %s.\n' \
+		"$prev_pid" "$prev_when" "$prev_cmd" >&2
+	printf 'test-lock: it may have left a command running. The wrapper is gone, so pgrep -P %s finds nothing: look for a child started at that time:\n' \
+		"$prev_pid" >&2
+	printf "test-lock:   ps -eo pid,ppid,lstart,args | grep -- '%s'\n" "$prev_cmd" >&2
+	printf 'test-lock: if nothing matches, remove %s and run again.\n' "$lock_path" >&2
 	exit 1
 fi
 
@@ -174,13 +271,36 @@ fi
 child=0
 forward() {
 	trap - TERM INT HUP
-	if [ "$child" -gt 0 ]; then
-		kill -TERM "$child" 2>/dev/null || true
-		wait "$child" 2>/dev/null || true
+	# A signal can land between the fork and the child= assignment, so child may
+	# still be 0 while the command is already running. jobs -rp names every
+	# running background job, and the wrapped command is the only one this
+	# wrapper starts, so it finds the child either way.
+	local target=$child j
+	if [ "$target" -le 0 ]; then
+		for j in $(jobs -rp); do
+			target=$j
+			break
+		done
 	fi
+	if [ "$target" -gt 0 ]; then
+		# Record the child before waiting: a second signal that kills this shell
+		# mid-wait then leaves a phase=run line the next run can check, not the
+		# ambiguous phase=start line.
+		write_holder "pid=$$ phase=run child=$target cstart=$(starttime_of "$target") at=$started cmd=$cmd"
+		kill -TERM "$target" 2>/dev/null || true
+		wait "$target" 2>/dev/null || true
+	fi
+	# The child is gone or never started, so leave a line that says exactly that:
+	# a clean exit must never look like the gap a kill leaves behind.
+	write_holder "pid=$$ phase=idle at=$started cmd=$cmd"
 	exit 143
 }
 trap forward TERM INT HUP
+
+# Write the phase=start line before the child exists, so a kill -9 in the gap
+# between starting the child and recording it is not silent: the line names this
+# wrapper, and the next run fails closed on it.
+write_holder "pid=$$ phase=start at=$started cmd=$cmd"
 
 # <&0 because bash points a background command's stdin at /dev/null unless it
 # is redirected: without it a wrapped `cat` or `go test -v` reading stdin
@@ -188,22 +308,20 @@ trap forward TERM INT HUP
 "$@" 9>&- <&0 &
 child=$!
 
-# Now the child pid is known, write this run's holder line: the same three
-# fields the Go side writes, plus the child and its starttime. A separate open
-# with > so the previous holder's line is replaced, not appended to.
-#
-# 2>/dev/null on the block: the command substitution here is the first place
-# bash notices a child that has already died by a signal, and it prints a job
-# line ("line N: PID Killed ...") on stderr when it does. That is why the
-# redirect sits on the block and not only on the wait below.
-{
-	holder="pid=$$ child=$child cstart=$(starttime_of "$child") at=$(date +%s) cmd=$*"
-	printf '%s\n' "$holder" >"$lock_path"
-} 2>/dev/null
+# Now the child pid is known: replace the phase=start line with the final one,
+# the same three fields the Go side writes plus the child and its starttime.
+write_holder "pid=$$ phase=run child=$child cstart=$(starttime_of "$child") at=$started cmd=$cmd"
 
-# 2>/dev/null again: a child killed by a signal makes bash print a job line on
-# stderr as the wait reaps it, and the exit status below already carries that
-# fact. The status is re-reported from $?, so a signal death still exits 137.
+# 2>/dev/null: a child killed by a signal makes bash print a job line on stderr
+# as the wait reaps it, and the exit status below already carries that fact. The
+# status is re-reported from $?, so a signal death still exits 137.
 status=0
 wait "$child" 2>/dev/null || status=$?
+
+# The child is gone: leave a line that names no child. A finished run must not
+# leave a dead child pid behind, because the orphan check treats a live pid with
+# no cstart as an orphan, and a pid the kernel later reuses would then refuse a
+# clean run. An instant command leaves cstart empty for exactly that reason, so
+# clearing the child here is what keeps that refusal tied to a real orphan.
+write_holder "pid=$$ phase=idle at=$started cmd=$cmd"
 exit "$status"

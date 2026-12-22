@@ -399,8 +399,18 @@ The wrapper runs your command as a child so its daemons do not inherit the
 lock. That means a `kill -9` on the wrapper's own pid frees the lock while the
 command keeps running, so the wrapper records the child's pid and start time in
 the holder line and the next run refuses, naming the orphan to kill, until it
-is gone. A `kill -TERM` or a Ctrl-C forwards to the command, so use that
-instead of `kill -9`.
+is gone. A finished run clears the child from the line, so only a run that was
+killed leaves one behind. A `kill -TERM` or a Ctrl-C forwards to the command,
+so use that instead of `kill -9`.
+
+There is a few-millisecond gap between the wrapper starting its child and
+recording it. A `kill -9` in that gap cannot say whether a command was started,
+so the wrapper writes a provisional holder line first and the next run fails
+closed on it: it refuses, names the dead wrapper and the time, and tells you to
+look for a child started then with `ps -eo pid,ppid,lstart,args`. It cannot say
+for certain; if nothing matches, remove `$DM_STATE/test.lock` and run again. A
+clean run, including one that exits non-zero or is killed with `kill -TERM`,
+never leaves that provisional line, so this refusal only follows a `kill -9`.
 
 `make test` is also capped at `TEST_PARALLEL` (2 by default): `go test -p
 $(TEST_PARALLEL) -parallel $(TEST_PARALLEL)`, so a run leaves the machine
