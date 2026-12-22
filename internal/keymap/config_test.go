@@ -1330,6 +1330,57 @@ func TestConfigShelfPlacement(t *testing.T) {
 	}
 }
 
+// TestConfigScrollSize reads a scroll mode column's share of the view width:
+// the node, the default that fills the view, and the bounds it rejects.
+func TestConfigScrollSize(t *testing.T) {
+	sizes := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"absent", `prefix "ctrl+b"`, defaultScrollSize},
+		{"fifty", `scroll-size 50`, 50},
+		{"floor", `scroll-size 10`, 10},
+		{"ceiling", `scroll-size 100`, 100},
+	}
+	for _, c := range sizes {
+		t.Run(c.name, func(t *testing.T) {
+			cfg, err := parseConfig(c.src)
+			if err != nil {
+				t.Fatalf("parseConfig: %v", err)
+			}
+			if got := cfg.ScrollSize(); got != c.want {
+				t.Fatalf("ScrollSize() = %d, want %d", got, c.want)
+			}
+		})
+	}
+	if got := LoadDefault().ScrollSize(); got != defaultScrollSize {
+		t.Fatalf("LoadDefault().ScrollSize() = %d, want %d", got, defaultScrollSize)
+	}
+	if defaultScrollSize != 100 {
+		t.Fatalf("defaultScrollSize = %d, want the whole view", defaultScrollSize)
+	}
+	// A nil config and a config with no node both report the default, so a
+	// caller that never read a file still fills the view.
+	var nilCfg *Config
+	if got := nilCfg.ScrollSize(); got != defaultScrollSize {
+		t.Fatalf("a nil config reports ScrollSize() = %d, want %d", got, defaultScrollSize)
+	}
+	if got := (*Config)(nil).ScrollSize(); got != 100 {
+		t.Fatalf("a nil config reports ScrollSize() = %d, want 100", got)
+	}
+	for _, bad := range []string{
+		`scroll-size 9`, `scroll-size 101`, `scroll-size "wide"`, `scroll-size`,
+	} {
+		if _, err := parseConfig(bad); err == nil {
+			t.Fatalf("parseConfig accepted %q", bad)
+		}
+	}
+	if _, err := parseConfig("scroll-size 30\nscroll-size 40"); err == nil {
+		t.Fatal("parseConfig accepted two scroll-size nodes")
+	}
+}
+
 // TestConfigPaletteRows reads the command palette's row cap: the node, the
 // default, and the bounds it rejects.
 func TestConfigPaletteRows(t *testing.T) {

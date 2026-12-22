@@ -1,7 +1,9 @@
 package layout
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -1142,34 +1144,45 @@ func TestEffectiveRailLiftsAStoredThinWidth(t *testing.T) {
 	}
 }
 
-// TestStripColWidth pins the one width rule: half the view, rounded down, and
-// never under the floor. A view too narrow for the floor still floors, and the
-// width is never zero or negative.
+// TestStripColWidth pins the one width rule: a share of the view width, a
+// percent, rounded down, and never under the floor. The default share fills the
+// view with one column, a share past either end clamps, and the width is never
+// zero or negative however narrow the view.
 func TestStripColWidth(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		view int
-		want int
+		name  string
+		view  int
+		share int
+		want  int
 	}{
-		{"a 200 column view", 200, 100},
-		{"a 60 column view", 60, 30},
-		{"a 12 column view", 12, MinColWidth},
-		{"an odd view rounds down", 61, 30},
-		{"the floor itself", 2 * MinColWidth, MinColWidth},
-		{"one under the floor", 2*MinColWidth - 1, MinColWidth},
-		{"a zero view", 0, MinColWidth},
-		{"a negative view", -20, MinColWidth},
+		{"the default share fills the view", 100, DefaultColShare, 100},
+		{"the default share of a 200 column view", 200, DefaultColShare, 200},
+		{"half the view", 100, 50, 50},
+		{"half an odd view rounds down", 101, 50, 50},
+		{"one percent of a 100 column view", 100, 1, MinColWidth},
+		{"a narrow view under the floor", 12, 100, MinColWidth},
+		{"a share past the ceiling clamps", 100, 150, 100},
+		{"a zero share clamps to one percent", 100, 0, MinColWidth},
+		{"a negative share clamps to one percent", 100, -50, MinColWidth},
+		{"a one percent share of a wide view", 3000, 1, 30},
+		{"a zero view", 0, 100, MinColWidth},
+		{"a negative view", -20, 100, MinColWidth},
 	} {
-		got := ColWidth(tc.view)
+		got := ColWidth(tc.view, tc.share)
 		if got != tc.want {
-			t.Fatalf("%s: ColWidth(%d) = %d, want %d", tc.name, tc.view, got, tc.want)
+			t.Fatalf("%s: ColWidth(%d, %d) = %d, want %d", tc.name, tc.view, tc.share, got, tc.want)
 		}
 		if got < MinColWidth {
-			t.Fatalf("%s: ColWidth(%d) = %d, under the floor %d", tc.name, tc.view, got, MinColWidth)
+			t.Fatalf("%s: ColWidth(%d, %d) = %d, under the floor %d", tc.name, tc.view, tc.share, got, MinColWidth)
 		}
 	}
-	if ColShare != 0.5 || MinColWidth != 24 {
-		t.Fatalf("the rule's constants changed: share %v, floor %d", ColShare, MinColWidth)
+	// An omitted share is the default: the call the client makes when it reads
+	// its columns off the rects alone.
+	if got := ColWidth(100); got != 100 {
+		t.Fatalf("ColWidth(100) = %d, want the default share's whole view", got)
+	}
+	if DefaultColShare != 100 || MinColWidth != 24 {
+		t.Fatalf("the rule's constants changed: default share %d, floor %d", DefaultColShare, MinColWidth)
 	}
 	// A new strip takes the rule for every column and the one cell gap.
 	s := NewStrip([]string{"a", "b", "c"}, 60)
@@ -1177,15 +1190,75 @@ func TestStripColWidth(t *testing.T) {
 		t.Fatalf("strip %+v", s)
 	}
 	for i, w := range s.Widths {
-		if w != 30 {
-			t.Fatalf("column %d is %d wide, want 30", i, w)
+		if w != 60 {
+			t.Fatalf("column %d is %d wide, want the whole 60 wide view", i, w)
 		}
 	}
 	if s.Gap != StripGap {
 		t.Fatalf("strip gap = %d, want the one cell visible gap", s.Gap)
 	}
+	// A strip built with no share names none: zero reads as the default, so the
+	// json field stays omitted and a strip off the wire at zero still fills the
+	// view.
+	if s.Share != 0 {
+		t.Fatalf("a strip built with no share named holds %d, want zero, the default", s.Share)
+	}
+	if got := shareOf(s); got != DefaultColShare {
+		t.Fatalf("a strip at share zero reads as %d, want the default %d", got, DefaultColShare)
+	}
 	if StripGap != 1 {
 		t.Fatalf("StripGap = %d, want the one cell visible gap two adjacent boxes make", StripGap)
+	}
+	// A named share lands on the strip and sizes every column.
+	half := NewStrip([]string{"a", "b"}, 100, 50)
+	if half.Share != 50 {
+		t.Fatalf("the strip holds share %d, want 50", half.Share)
+	}
+	for i, w := range half.Widths {
+		if w != 50 {
+			t.Fatalf("column %d is %d wide at share 50, want 50", i, w)
+		}
+	}
+	// A strip with no widths in it falls back to the rule at its own share.
+	held := Strip{Panes: []string{"a"}, Gap: StripGap, Share: 50}
+	rects := map[string]Rect{}
+	StripRects(held, Rect{W: 100, H: 10}, held.Gap, 0, rects)
+	if box := BoxRect(rects["a"], 1); box.W != 50 {
+		t.Fatalf("a strip holding share 50 laid its column %d wide, want 50", box.W)
+	}
+}
+
+// TestStripShareJSON pins the share on the wire: a strip with a share carries
+// it, a strip at the default omits it because zero reads as the default.
+func TestStripShareJSON(t *testing.T) {
+	b, err := json.Marshal(NewStrip([]string{"a", "b"}, 100))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(b), "share") {
+		t.Fatalf("a default share landed on the wire: %s", b)
+	}
+	b, err = json.Marshal(NewStrip([]string{"a", "b"}, 100, 50))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(b), `"share":50`) {
+		t.Fatalf("a named share did not land on the wire: %s", b)
+	}
+	var got Strip
+	if err := json.Unmarshal([]byte(`{"panes":["a"],"share":50}`), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if shareOf(got) != 50 {
+		t.Fatalf("a strip sent with share 50 reads as %d", shareOf(got))
+	}
+	// A strip off the wire with no share field still fills the view.
+	var bare Strip
+	if err := json.Unmarshal([]byte(`{"panes":["a"]}`), &bare); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got := ColWidth(100, shareOf(bare)); got != 100 {
+		t.Fatalf("a strip sent with no share laid its column %d wide, want the whole view", got)
 	}
 }
 
@@ -1229,11 +1302,31 @@ func TestStripRectsAdvance(t *testing.T) {
 	for _, off := range []int{0, 60} {
 		check(fmt.Sprintf("off %d", off), off)
 	}
+	// A five column strip at the default share in a 100 wide view: every column
+	// box is the whole 100 wide, the content rect inside it is 98, and each
+	// column starts one gap past the last.
+	rects := map[string]Rect{}
+	StripRects(s, area, gap, 0, rects)
+	for i, id := range panes {
+		box := BoxRect(rects[id], 1)
+		if box.W != 100 {
+			t.Fatalf("column %d (%s) is %d wide, want the whole 100 wide view", i, id, box.W)
+		}
+		if box.X != i*(100+gap) {
+			t.Fatalf("column %d (%s) starts at %d, want %d", i, id, box.X, i*(100+gap))
+		}
+		if got := rects[id].W; got != 98 {
+			t.Fatalf("column %d (%s) content rect is %d wide, want 98: %+v", i, id, got, rects[id])
+		}
+		if rects[id].X != box.X+1 {
+			t.Fatalf("column %d (%s) content starts at %d, want one cell inside its box at %d",
+				i, id, rects[id].X, box.X+1)
+		}
+	}
 	// Off the end: the columns left of the view keep a negative X, the ones
 	// past the view keep an X beyond it, and every one still has its rect.
 	end := StripPan(1<<20, StripWidth(s, gap), area.W)
 	check(fmt.Sprintf("clamped off %d", end), end)
-	rects := map[string]Rect{}
 	StripRects(s, area, gap, end, rects)
 	if first := BoxRect(rects[panes[0]], 1); first.X+first.W > area.X {
 		t.Fatalf("at the end of the strip the first column is still in view: %+v", first)
@@ -1246,29 +1339,36 @@ func TestStripRectsAdvance(t *testing.T) {
 	StripRects(s, area, gap, 0, nil)
 }
 
-// TestStripWidthAndPan pins the strip total and both clamp ends.
+// TestStripWidthAndPan pins the strip total and both clamp ends at the default
+// share, where one column is the whole view.
 func TestStripWidthAndPan(t *testing.T) {
 	s := NewStrip([]string{"a", "b", "c", "d", "e"}, 100)
 	gap := s.Gap
 	total := StripWidth(s, gap)
-	if want := 5*s.Widths[0] + 4*gap; total != want {
+	if want := 5*100 + 4*gap; total != want {
 		t.Fatalf("StripWidth = %d, want %d", total, want)
 	}
-	if s.Widths[0] != 50 {
-		t.Fatalf("a column of a 100 wide view is %d wide, want 50", s.Widths[0])
+	if total != 504 {
+		t.Fatalf("a five column strip of full width columns is %d wide, want 504", total)
+	}
+	if s.Widths[0] != 100 {
+		t.Fatalf("a column of a 100 wide view is %d wide, want the whole 100", s.Widths[0])
 	}
 	if got := StripWidth(Strip{}, gap); got != 0 {
 		t.Fatalf("an empty strip is %d wide, want 0", got)
 	}
 	view := 100
 	hi := total - view
+	if hi != 404 {
+		t.Fatalf("the clamp of a five column strip in a 100 wide view is %d, want 404", hi)
+	}
 	for _, tc := range []struct {
 		name string
 		off  int
 		want int
 	}{
 		{"zero", 0, 0},
-		{"inside", 60, 60},
+		{"inside", 101, 101},
 		{"the far end", hi, hi},
 		{"past the far end", hi + 500, hi},
 		{"a huge offset", 1 << 30, hi},
@@ -1289,17 +1389,18 @@ func TestStripWidthAndPan(t *testing.T) {
 	}
 }
 
-// TestStripEnsureVisible covers the focus rule: the least pan that brings the
-// column into the view, the pin for a column wider than the view, and the
-// unchanged offset for a pane already in view or not in the strip.
+// TestStripEnsureVisible covers the focus rule at the default share: a column
+// the width of the view, so focus one column right pans by exactly one column
+// width plus the gap. It also covers the pin for a column wider than the view,
+// and the unchanged offset for a pane already in view or not in the strip.
 func TestStripEnsureVisible(t *testing.T) {
 	panes := []string{"a", "b", "c", "d", "e"}
 	s := NewStrip(panes, 100)
 	area := Rect{X: 0, Y: 1, W: 100, H: 28}
 	rects := map[string]Rect{}
 	StripRects(s, area, s.Gap, 0, rects)
-	// The columns of this strip at off 0: a [0,50), b [51,101), c [102,152),
-	// d [153,203), e [204,254). The strip is 254 wide, so the clamp is 154.
+	// The columns of this strip at off 0: a [0,100), b [101,201), c [202,302),
+	// d [303,403), e [404,504). The strip is 504 wide, so the clamp is 404.
 	col := func(id string) Rect { return BoxRect(rects[id], 1) }
 	at := func(off int) map[string]Rect {
 		out := map[string]Rect{}
@@ -1307,31 +1408,41 @@ func TestStripEnsureVisible(t *testing.T) {
 		return out
 	}
 	viewR := area.X + area.W
+	step := col("a").W + s.Gap
+	if step != 101 {
+		t.Fatalf("one column plus the gap is %d, want 101", step)
+	}
 
-	// Already in view: a whole column inside the view leaves the offset alone.
+	// Already in view: the focused column is whole inside the view, so the
+	// offset stays.
 	if got := StripEnsureVisible(s, rects, "a", area, 0); got != 0 {
 		t.Fatalf("a already in view panned to %d, want 0", got)
 	}
-	if got := StripEnsureVisible(s, at(51), "b", area, 51); got != 51 {
-		t.Fatalf("b already in view at off 51 panned to %d, want 51", got)
+	if got := StripEnsureVisible(s, at(step), "b", area, step); got != step {
+		t.Fatalf("b already in view at off %d panned to %d, want %d", step, got, step)
 	}
 	// Right of the view: the least pan puts the column's right edge on the
-	// view's right edge.
-	if want := col("c").X + col("c").W - viewR; want != 52 {
-		t.Fatalf("the fixture moved: c sits %d past the view's right edge, want 52", want)
+	// view's right edge, and a column equal to the view pans by exactly one
+	// column width plus the gap per column to the right.
+	if want := col("c").X + col("c").W - viewR; want != 202 {
+		t.Fatalf("the fixture moved: c sits %d past the view's right edge, want 202", want)
 	}
-	if got := StripEnsureVisible(s, rects, "c", area, 0); got != 52 {
-		t.Fatalf("c right of the view panned to %d, want 52", got)
+	for i, id := range panes {
+		want := i * step
+		if got := StripEnsureVisible(s, rects, id, area, 0); got != want {
+			t.Fatalf("%s, %d columns right of the view, panned to %d, want %d", id, i, got, want)
+		}
 	}
-	// Partly right of the view: b hides one cell, so the pan is one cell.
-	if got := StripEnsureVisible(s, rects, "b", area, 0); got != 1 {
-		t.Fatalf("b one cell past the view panned to %d, want 1", got)
+	// Partly right of the view: at off 100 b hides one cell past the view's
+	// right edge, so the pan is one cell.
+	if got := StripEnsureVisible(s, at(100), "b", area, 100); got != 101 {
+		t.Fatalf("b one cell past the view panned to %d, want 101", got)
 	}
 	// At the far clamp, e is the last column and the pan lands exactly on the
 	// clamp, with no blank column at the end.
 	end := StripPan(1<<20, StripWidth(s, s.Gap), area.W)
-	if end != 154 {
-		t.Fatalf("the strip clamp = %d, want 154", end)
+	if end != 404 {
+		t.Fatalf("the strip clamp = %d, want 404", end)
 	}
 	if got := StripEnsureVisible(s, rects, "e", area, 0); got != end {
 		t.Fatalf("e at the end of the strip panned to %d, want the clamp %d", got, end)
@@ -1355,7 +1466,9 @@ func TestStripEnsureVisible(t *testing.T) {
 	if got := StripEnsureVisible(s, map[string]Rect{}, "a", area, 37); got != 37 {
 		t.Fatalf("a pane with no rect panned to %d, want 37", got)
 	}
-	// A column wider than the view pins its left edge to the view's left.
+	// A column wider than the view pins its left edge to the view's left: a
+	// share past the ceiling still reads as 100 percent, and a strip sent with
+	// a width of its own wider than the view keeps that width.
 	wide := Strip{Panes: []string{"w"}, Widths: []int{200}, Gap: StripGap}
 	for _, off := range []int{0, 80, 150} {
 		wrects := map[string]Rect{}

@@ -137,6 +137,12 @@ var ConfigNodes = []ConfigNode{
 		Desc:    "Set the share of the pane area a centred shelf takes, in percent. The strip and at least three rows of screen are always kept.",
 	},
 	{
+		Name:    "scroll-size",
+		Value:   "an integer from 10 to 100",
+		Default: "100",
+		Desc:    "Set the share of the view width a scroll mode column takes, in percent. 100 fills the pane area with one pane; 50 shows two columns side by side. A reload resizes the columns on the next resync.",
+	},
+	{
 		Name:    "float-shadow",
 		Value:   `"off" or "on"`,
 		Default: `"off"`,
@@ -251,7 +257,7 @@ var Files = []File{
 	},
 	{
 		Path:  "$XDG_CONFIG_HOME/dm/config.kdl",
-		Desc:  "Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-width, padding, history-lines, glyphs, window-label, dashboard-preview, palette-rows, ask-rows, ask-cols, ask-split, diff-command, web-addr, web-token, web-auto, plan-harness, dashboard-layout, dashboard-peek, shelf-layout, shelf-size, float-shadow and theme name; written on first run.",
+		Desc:  "Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-width, padding, history-lines, glyphs, window-label, dashboard-preview, palette-rows, ask-rows, ask-cols, ask-split, diff-command, web-addr, web-token, web-auto, plan-harness, dashboard-layout, dashboard-peek, shelf-layout, shelf-size, scroll-size, float-shadow and theme name; written on first run.",
 		Write: true,
 	},
 	{

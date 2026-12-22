@@ -182,11 +182,11 @@ func TestScrollModeRects(t *testing.T) {
 	if len(rects) != len(ids) {
 		t.Fatalf("scroll mode dropped panes: %d rects for %d panes", len(rects), len(ids))
 	}
-	// The view is 100 wide, so a column is half of it: a 50 cell box, a 48 cell
-	// content rect.
-	col := layout.ColWidth(area.W)
-	if col != area.W/2 {
-		t.Fatalf("ColWidth(%d) = %d, want half the view", area.W, col)
+	// The view is 100 wide and the default share is the whole view: a 100 cell
+	// box, a 98 cell content rect, so one pane is on screen at a time.
+	col := layout.ColWidth(area.W, s.cfg.ScrollSize())
+	if col != area.W {
+		t.Fatalf("ColWidth(%d, %d) = %d, want the whole view", area.W, s.cfg.ScrollSize(), col)
 	}
 	colX := area.X
 	prevX := 0
@@ -212,13 +212,15 @@ func TestScrollModeRects(t *testing.T) {
 		prevX = box.X
 		colX += col + layout.StripGap
 	}
-	// The second column starts past the first column plus the gap.
-	if want := rects[ids[0]].X + col + layout.StripGap; rects[ids[1]].X <= want-col {
-		t.Fatalf("the second pane rect X = %d, not past the first column plus the gap %d",
+	// The second column starts past the first column plus the gap: one column
+	// width plus the gap, so exactly one pane is on screen.
+	if want := rects[ids[0]].X + col + layout.StripGap; rects[ids[1]].X != want {
+		t.Fatalf("the second pane rect X = %d, want the first column plus the gap %d",
 			rects[ids[1]].X, want)
 	}
 	// The last column hangs off the right edge of the screen and still has a
-	// rect: the server sizes it, the client clips it.
+	// rect: the server sizes it, the client clips it. Each column is the whole
+	// view wide at the default share, so only one is ever on screen.
 	last := rects[ids[len(ids)-1]]
 	if last.X <= s.cols {
 		t.Fatalf("the last pane rect X = %d, want it past the screen edge at %d", last.X, s.cols)
@@ -261,8 +263,8 @@ func TestScrollModeSinglePaneRects(t *testing.T) {
 		t.Fatalf("a 24 column view gave %+v in scroll mode, want the tree rect %+v",
 			scroll[ids[0]], tree[ids[0]])
 	}
-	// A wider view: the column is half of it, so every edge but the width is
-	// the same as the tree's.
+	// A wider view at the default share: the column is the whole view, so a
+	// single pane's rect is the tree rect exactly, every edge and the width.
 	s.mu.Lock()
 	s.cols, s.st.Cols = 80, 80
 	s.st.ActiveWindow().Scroll = true
@@ -272,12 +274,12 @@ func TestScrollModeSinglePaneRects(t *testing.T) {
 	area := layout.PaneAreaForWithTabBar(s.cols, s.rows, s.railLocked())
 	s.mu.Unlock()
 	a, b := wide[ids[0]], wideTree[ids[0]]
-	if a.X != b.X || a.Y != b.Y || a.H != b.H {
-		t.Fatalf("scroll mode moved the single pane's origin or height: %+v, want %+v", a, b)
+	if a != b {
+		t.Fatalf("scroll mode at the default share gave %+v, want the tree rect %+v", a, b)
 	}
-	if a.W != layout.ColWidth(area.W)-2 {
+	if a.W != layout.ColWidth(area.W, layout.DefaultColShare)-2 {
 		t.Fatalf("the single pane's content width = %d, want its column's %d cells",
-			a.W, layout.ColWidth(area.W)-2)
+			a.W, layout.ColWidth(area.W, layout.DefaultColShare)-2)
 	}
 }
 
@@ -308,9 +310,9 @@ func TestScrollModeSyncSizesOffscreenColumn(t *testing.T) {
 			t.Fatalf("pane %d (%s) pty is %dx%d, want its column content rect %dx%d",
 				i, id, ps.Cols, ps.Rows, want.W, want.H)
 		}
-		if ps.Cols != layout.ColWidth(100)-2 {
+		if ps.Cols != layout.ColWidth(100, layout.DefaultColShare)-2 {
 			t.Fatalf("pane %d (%s) pty width = %d, want the column content width %d",
-				i, id, ps.Cols, layout.ColWidth(100)-2)
+				i, id, ps.Cols, layout.ColWidth(100, layout.DefaultColShare)-2)
 		}
 	}
 	last := rects[ids[len(ids)-1]]

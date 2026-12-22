@@ -319,8 +319,11 @@ func extractSelection(term *vt.Term, w int, lo, hi int) string {
 // drawGrips marks every divider at its midpoint, so a handle is visible before
 // the pointer finds it. The hover paints over the whole divider. A zoomed pane
 // covers every divider, so a grip would be a lie over a hidden split.
+//
+// Scroll mode paints no grip: a column is not a split, so there is no handle
+// to mark and no divider to drag.
 func drawGrips(buf *bytes.Buffer, th theme.Theme, snap *wire.Snapshot) {
-	if snap == nil || snap.Root == nil || snap.Rail < 0 || snap.Zoom != "" {
+	if snap == nil || snap.Root == nil || snap.Rail < 0 || snap.Zoom != "" || snap.Scroll {
 		return
 	}
 	buf.WriteString("\x1b[0m\x1b[90m")

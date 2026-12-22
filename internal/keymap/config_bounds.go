@@ -19,6 +19,15 @@ const (
 	minShelfSize         = 20
 )
 
+// The scroll mode column's share of the view width, in percent. The whole view
+// is the default, so one pane is on screen at a time with its border filling
+// the pane area. minScrollSize is the floor the parser accepts, so the operator
+// can narrow the column but never ask for a sliver.
+const (
+	defaultScrollSize = 100
+	minScrollSize     = 10
+)
+
 // defaultPaletteRows is the built-in command palette row cap.
 const defaultPaletteRows = 10
 

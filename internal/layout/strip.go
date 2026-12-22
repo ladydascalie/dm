@@ -1,15 +1,15 @@
 package layout
 
-import "math"
-
 // MinColWidth is the narrowest a strip column may be, in cells. A column the
 // share rule would take below it keeps the floor, so a narrow screen still
 // shows a box it can paint.
 const MinColWidth = 24
 
-// ColShare is the share of the view width a column asks for. Half the view
-// leaves the neighbouring column in sight while the focused one still reads.
-const ColShare = 0.5
+// DefaultColShare is the share of the view width a scroll mode column takes
+// when nothing names one: the whole view, so the column fills the pane area,
+// border included, and one pane is on screen at a time. The operator sets
+// another share with the scroll-size node.
+const DefaultColShare = 100
 
 // StripGap is the blank cells between two strip columns: one, the same visible
 // gap two adjacent boxes make, where each box brings its own border cell. See
@@ -25,32 +25,69 @@ type Strip struct {
 	Panes  []string `json:"panes,omitempty"`
 	Widths []int    `json:"widths,omitempty"`
 	Gap    int      `json:"gap,omitempty"`
+	// Share is the column share of the view width, in percent. A strip saved or
+	// sent carries it; zero, the value a strip with no share to name holds,
+	// means DefaultColShare.
+	Share int `json:"share,omitempty"`
 }
 
-// ColWidth is the one width rule: the column's share of the view, rounded
-// down, and never under MinColWidth. It never returns zero or a negative
-// width, however narrow the view.
-func ColWidth(viewWidth int) int {
-	w := int(math.Floor(float64(viewWidth) * ColShare))
+// clampShare keeps a share inside 1 to 100 percent: a share past either end
+// lands on the end, so a column is never asked for at zero percent or at more
+// than the whole view.
+func clampShare(share int) int {
+	if share < 1 {
+		return 1
+	}
+	if share > 100 {
+		return 100
+	}
+	return share
+}
+
+// shareOf is the share a strip asks for: its own Share when it names one, else
+// the default.
+func shareOf(s Strip) int {
+	if s.Share == 0 {
+		return DefaultColShare
+	}
+	return clampShare(s.Share)
+}
+
+// ColWidth is the one width rule: the column's share of the view width, in
+// percent, rounded down, and never under MinColWidth. The share is clamped to 1
+// to 100, and an omitted share is the default, so a caller that reads its
+// columns off the rects, as the client does, needs none. It never returns zero
+// or a negative width, however narrow the view.
+func ColWidth(viewWidth int, share ...int) int {
+	pct := DefaultColShare
+	if len(share) > 0 {
+		pct = clampShare(share[0])
+	}
+	w := viewWidth * pct / 100
 	if w < MinColWidth {
 		w = MinColWidth
 	}
 	return w
 }
 
-// NewStrip builds a strip holding one column per pane at viewWidth. Every
-// column takes ColWidth(viewWidth), and the gap is StripGap.
-func NewStrip(panes []string, viewWidth int) Strip {
-	w := ColWidth(viewWidth)
+// NewStrip builds a strip holding one column per pane at viewWidth and the
+// given share of it. Every column takes ColWidth(viewWidth, share), the gap is
+// StripGap, and the share lands on the strip so it travels with it. An omitted
+// share is the default, which fills the view with one column. Only the server
+// names a share; the client rebuilds a strip from rects, and a fixture with no
+// share to set takes the default.
+func NewStrip(panes []string, viewWidth int, share ...int) Strip {
+	st := Strip{Panes: append([]string(nil), panes...), Gap: StripGap}
+	if len(share) > 0 {
+		st.Share = share[0]
+	}
+	w := ColWidth(viewWidth, shareOf(st))
 	widths := make([]int, len(panes))
 	for i := range widths {
 		widths[i] = w
 	}
-	return Strip{
-		Panes:  append([]string(nil), panes...),
-		Widths: widths,
-		Gap:    StripGap,
-	}
+	st.Widths = widths
+	return st
 }
 
 // stripColWidth is column i's width: the width the strip holds, or the share
@@ -59,7 +96,7 @@ func stripColWidth(s Strip, i, areaW int) int {
 	if i < len(s.Widths) && s.Widths[i] > 0 {
 		return s.Widths[i]
 	}
-	return ColWidth(areaW)
+	return ColWidth(areaW, shareOf(s))
 }
 
 // StripRects assigns each pane of a strip its box. X starts at area.X minus

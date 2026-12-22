@@ -362,6 +362,28 @@ func parseShelfSize(toks []kdl.Token, i int, cfg *Config) (int, error) {
 	return i + 2, nil
 }
 
+// parseScrollSize reads a scroll mode column's share of the view width.
+func parseScrollSize(toks []kdl.Token, i int, cfg *Config) (int, error) {
+	t := toks[i]
+	if cfg.scrollSizeSet {
+		return i, fmt.Errorf("line %d: duplicate scroll-size node", t.Line)
+	}
+	if i+1 >= len(toks) || (toks[i+1].Kind != kdl.Ident && toks[i+1].Kind != kdl.String) {
+		return i, fmt.Errorf("line %d: expected a number after scroll-size", t.Line)
+	}
+	v := toks[i+1]
+	n, err := strconv.Atoi(v.Value)
+	if err != nil {
+		return i, fmt.Errorf("line %d: scroll-size must be a number, got %q", v.Line, v.Value)
+	}
+	if n < minScrollSize || n > 100 {
+		return i, fmt.Errorf("line %d: scroll-size must be %d to 100, got %d", v.Line, minScrollSize, n)
+	}
+	cfg.scrollSize = n
+	cfg.scrollSizeSet = true
+	return i + 2, nil
+}
+
 // parseDiffCommand reads the shell command the dashboard diff key runs.
 func parseDiffCommand(toks []kdl.Token, i int, cfg *Config) (int, error) {
 	t := toks[i]
