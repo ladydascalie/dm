@@ -280,7 +280,10 @@ func TestHorizontalWheelPansWithNoModifier(t *testing.T) {
 		t.Fatalf("the answering snapshot moved the camera to %d/%d, want %d at rest",
 			tu.pan, tu.panTo, right)
 	}
-	// 66 is the horizontal wheel left, back to the first column.
+	// 66 is the horizontal wheel left, back to the first column. A gesture
+	// window has to pass first: the wheel pans one column per gesture, so a
+	// notch inside the window the right notch opened is dropped.
+	passWheelWindow(tu)
 	feed(tu, fmt.Sprintf("\x1b[<66;%d;%dM", r.X+2, r.Y+2))
 	if tu.panTo >= right {
 		t.Fatalf("the horizontal wheel left left the pan at %d, want it under %d", tu.panTo, right)
@@ -519,3 +522,8 @@ func TestSnapshotMidEaseDoesNotRestartIt(t *testing.T) {
 		t.Fatalf("the ease stopped at %d/%d, want %d at rest", tu.pan, tu.panTo, want)
 	}
 }
+
+// passWheelWindow ends the wheel gesture window on a fixture with no pinned
+// clock, so a second notch is a gesture of its own. A test that drives the
+// window proper advances the clock instead.
+func passWheelWindow(tu *tui) { tu.panWheelAt = time.Time{} }

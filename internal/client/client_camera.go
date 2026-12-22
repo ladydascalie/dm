@@ -14,6 +14,16 @@ import (
 // as motion and short enough that a second keypress arrives mid flight.
 const panEase = 140 * time.Millisecond
 
+// panWindow is the wheel gesture window: the wheel pans at most one column in
+// it, however many notches the terminal reports. A trackpad swipe or a fast
+// wheel arrives as a burst of notches, sometimes all in one read, and a gesture
+// is one move rather than one move per report. The window is panEase long, so
+// at most one ease is ever in flight and the next notch lands on a camera at
+// rest. Notches inside the window are dropped, not queued: the first notch of
+// the window decides the direction and the column, so a jittery trackpad
+// cannot cancel itself out and end still.
+const panWindow = panEase
+
 // easePan is the one piece of ease arithmetic: the drawn pan from -> to at t in
 // 0..1, on a cubic ease out. t is clamped, 0 gives from and 1 gives to, and the
 // curve is monotonic, so the pan never steps backwards. It is pure, so a test
@@ -49,6 +59,7 @@ func (t *tui) applyCamera(snap *wire.Snapshot) {
 		// Leaving scroll mode forgets the camera: the rects the server sends
 		// are the whole story again.
 		t.pan, t.panTo, t.panFrom = 0, 0, 0
+		t.panWheelAt = time.Time{}
 		t.strip, t.stripOrder, t.stripTotal, t.stripGap, t.stripSnap = nil, nil, 0, 0, nil
 		return
 	}
@@ -195,6 +206,10 @@ func (t *tui) stepPan(now time.Time) bool {
 }
 
 // panColumn pans one column: right when step is positive, left when negative.
+// It is the one place a pan step lands and it throttles nothing: the pan keys
+// are discrete presses and take one column each, so three presses are three
+// columns. The wheel gesture reaches it through panWheel, which drops the
+// notches inside panWindow, so one gesture is one call.
 // It lands on the next column along the strip and parks the camera at that
 // column's own offset, the offset the focus rule answers for it, so a pan, a
 // focus-dir, a rail click and a wheel notch all come to rest in one place.
@@ -254,9 +269,14 @@ func (t *tui) focusPane(id string) {
 
 // panWheel claims the wheel over the pane area while scroll mode is on: the
 // horizontal wheel with no modifier, and the vertical wheel with ctrl for a
-// terminal that reports no horizontal wheel. One notch pans one column. It
-// reports whether the mux took the event, the way railWheel does, so a pane that
-// claims the mouse still loses the gesture.
+// terminal that reports no horizontal wheel. One gesture pans one column, and
+// the notches inside the gesture window are dropped. It reports whether the mux
+// took the event, the way railWheel does, so a pane that claims the mouse still
+// loses the gesture, and a dropped notch is claimed too: the pane must not see
+// it as scrollback.
+//
+// The pan keys do not come through here: they are discrete presses and call
+// panColumn directly, so three presses in a row are three columns.
 //
 // In tiled mode the wheel stays the pane's scrollback exactly as it was, and a
 // wheel with no ctrl in scroll mode is still the pane's scrollback too.
@@ -284,6 +304,14 @@ func (t *tui) panWheel(ev mouseEvent, x, y int) bool {
 		// The vertical wheel turning up walks the strip back to the left.
 		step = -1
 	}
+	now := t.panNow()
+	if !t.panWheelAt.IsZero() && now.Sub(t.panWheelAt) < panWindow {
+		// A notch inside the gesture window is dropped, whatever way it turns:
+		// the first notch of the window already moved the camera.
+		t.disarm()
+		return true
+	}
+	t.panWheelAt = now
 	t.panColumn(step)
 	t.disarm()
 	return true
