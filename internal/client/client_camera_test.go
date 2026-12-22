@@ -3,6 +3,7 @@ package client
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"dm/internal/keymap"
 	"dm/internal/layout"
@@ -376,5 +377,159 @@ func TestApplyingTheSameSnapshotTwiceKeepsTheRawRects(t *testing.T) {
 			t.Fatalf("a second apply rewrote the raw rect of %s: %+v, want %+v",
 				p.ID, tu.strip[p.ID], raw[p.ID])
 		}
+	}
+}
+
+// camIDs are the five columns the focus follow tests walk. The fixture sizes
+// each column to the whole view, so a focus move of one column is one step of
+// column width plus gap.
+var camIDs = []string{"w1p1", "w1p2", "w1p3", "w1p4", "w1p5"}
+
+// cameraSnap is a fresh five column scroll snapshot focused on foc, the way the
+// server re-sends one on every resync.
+func cameraSnap(foc string) *wire.Snapshot {
+	snap := scrollSnap(100, 30, 0, camIDs...)
+	snap.Focus = foc
+	return snap
+}
+
+// cameraStep is one column of camera travel: that column's box width plus the
+// gap. A focus move of k columns is k of these.
+func cameraStep(tu *tui, id string) int {
+	return layout.BoxRect(tu.strip[id], 1).W + tu.stripGap
+}
+
+// applyFocus applies n fresh snapshots naming the same focus and lands the
+// ease, the way a stream of resyncs arrives with nothing changed in between.
+func applyFocus(tu *tui, foc string, n int) {
+	for i := 0; i < n; i++ {
+		tu.apply(wire.Msg{Type: "snapshot", Snap: cameraSnap(foc)})
+	}
+	landPan(tu)
+}
+
+// TestFocusFollowIsStableAcrossSnapshots: a snapshot applied ten times with no
+// change keeps the same target and the same drawn pan. The focus rule is asked
+// from the offset the rects were laid out at, so a resync never ratchets the
+// target past the column the focus names.
+func TestFocusFollowIsStableAcrossSnapshots(t *testing.T) {
+	t.Parallel()
+	tu := cameraTUI(cameraSnap("w1p3"))
+	want := 2 * cameraStep(tu, "w1p3")
+	if tu.panTo != want {
+		t.Fatalf("focus on the third column set the target to %d, want %d", tu.panTo, want)
+	}
+	for i := 0; i < 10; i++ {
+		tu.apply(wire.Msg{Type: "snapshot", Snap: cameraSnap("w1p3")})
+		if tu.panTo != want {
+			t.Fatalf("snapshot %d moved the target to %d, want %d", i+1, tu.panTo, want)
+		}
+	}
+	landPan(tu)
+	if tu.pan != want {
+		t.Fatalf("the drawn pan landed at %d, want %d", tu.pan, want)
+	}
+	// A resync after the ease landed leaves the drawn pan where it is.
+	tu.apply(wire.Msg{Type: "snapshot", Snap: cameraSnap("w1p3")})
+	if tu.pan != want || tu.panEasing() {
+		t.Fatalf("a resync after the ease set the pan to %d, want %d at rest", tu.pan, want)
+	}
+}
+
+// TestFocusFollowMovesOneStepPerColumn: focus moving from the first column to
+// the third sets the target to exactly two steps, and focus back to the first
+// returns it to zero. Each focus lands on its own column, not past it.
+func TestFocusFollowMovesOneStepPerColumn(t *testing.T) {
+	t.Parallel()
+	tu := cameraTUI(cameraSnap("w1p1"))
+	step := cameraStep(tu, "w1p1")
+	applyFocus(tu, "w1p1", 2)
+	if tu.panTo != 0 || tu.pan != 0 {
+		t.Fatalf("focus on the first column rests at %d/%d, want 0", tu.panTo, tu.pan)
+	}
+	applyFocus(tu, "w1p3", 2)
+	if tu.panTo != 2*step {
+		t.Fatalf("focus on the third column set the target to %d, want two steps %d", tu.panTo, 2*step)
+	}
+	if tu.pan != 2*step {
+		t.Fatalf("the drawn pan landed at %d, want %d", tu.pan, 2*step)
+	}
+	applyFocus(tu, "w1p1", 2)
+	if tu.panTo != 0 || tu.pan != 0 {
+		t.Fatalf("focus back on the first column rests at %d/%d, want 0", tu.panTo, tu.pan)
+	}
+	// Focus on the last column pins the strip to its clamp, and a resync there
+	// leaves it on the clamp.
+	applyFocus(tu, "w1p5", 2)
+	hi := layout.StripPan(1<<30, tu.stripTotal, viewArea(tu.snap).W)
+	if tu.panTo != hi || tu.pan != hi {
+		t.Fatalf("focus on the last column rests at %d/%d, want the clamp %d",
+			tu.panTo, tu.pan, hi)
+	}
+	if hi != 4*step {
+		t.Fatalf("the fixture clamp is %d, want four steps %d", hi, 4*step)
+	}
+}
+
+// TestRailClickFocusLandsOnTheClickedColumn: a rail click answers with a
+// snapshot whose Focus names another column. The camera lands on that column's
+// own offset, not past it, and stays there while the same snapshot resyncs.
+func TestRailClickFocusLandsOnTheClickedColumn(t *testing.T) {
+	t.Parallel()
+	const rail = 20
+	first := scrollSnap(100, 30, rail, camIDs...)
+	first.Focus = "w1p1"
+	tu := cameraTUI(first)
+	step := cameraStep(tu, "w1p1")
+	for _, tc := range []struct {
+		id   string
+		cols int
+	}{{"w1p2", 1}, {"w1p4", 3}, {"w1p1", 0}} {
+		for i := 0; i < 2; i++ {
+			next := scrollSnap(100, 30, rail, camIDs...)
+			next.Focus = tc.id
+			tu.apply(wire.Msg{Type: "snapshot", Snap: next})
+		}
+		landPan(tu)
+		want := tc.cols * step
+		if tu.panTo != want || tu.pan != want {
+			t.Fatalf("rail click on %s landed at %d/%d, want %d", tc.id, tu.panTo, tu.pan, want)
+		}
+		col := layout.BoxRect(tu.strip[tc.id], 1)
+		if got := col.X - tu.pan; got != viewArea(tu.snap).X {
+			t.Fatalf("rail click on %s left its column at %d, want the view's left edge %d",
+				tc.id, got, viewArea(tu.snap).X)
+		}
+	}
+}
+
+// TestFocusDirLandsOnTheNextColumn: focus-dir right asks the session to move
+// the focus, and the snapshot that answers names the next column. The camera
+// lands one step on, on that column's own left edge, not past it.
+func TestFocusDirLandsOnTheNextColumn(t *testing.T) {
+	t.Parallel()
+	tu, got := scrollPointerTUI(t)
+	step := cameraStep(tu, "w1p1")
+	tu.runAction("focus-right")
+	select {
+	case m := <-got:
+		if m.Action != "focus-dir" || m.Dir != "right" {
+			t.Fatalf("focus-right sent %+v, want a focus-dir right", m)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("focus-right sent the session nothing")
+	}
+	for i := 0; i < 2; i++ {
+		next := scrollSnap(100, 30, 0, camIDs...)
+		next.Focus = "w1p2"
+		tu.apply(wire.Msg{Type: "snapshot", Snap: next})
+	}
+	landPan(tu)
+	if tu.panTo != step || tu.pan != step {
+		t.Fatalf("focus-dir right landed at %d/%d, want one step %d", tu.panTo, tu.pan, step)
+	}
+	col := layout.BoxRect(tu.strip["w1p2"], 1)
+	if got := col.X - tu.pan; got != viewArea(tu.snap).X {
+		t.Fatalf("the focused column sits at %d, want the view's left edge %d", got, viewArea(tu.snap).X)
 	}
 }

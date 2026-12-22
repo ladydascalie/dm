@@ -420,3 +420,56 @@ func TestWheelOnChromeDoesNotPan(t *testing.T) {
 		t.Fatalf("a wheel on the tab bar panned the strip to %d", tu.panTo)
 	}
 }
+
+// TestSnapshotMidEaseDoesNotRestartIt: a snapshot that lands while the ease is
+// half way and names the same focus leaves the ease running from where it
+// started, so a resync never snaps the drawn pan back to the old offset.
+func TestSnapshotMidEaseDoesNotRestartIt(t *testing.T) {
+	t.Parallel()
+	tu, pace, sink, _, clk := motionTUI(t)
+	now := clk.now
+	tu.dirty = true
+	tu.tick(now, pace, sink)
+
+	// Focus on the third column starts an ease from 0 to two steps.
+	step := layout.BoxRect(tu.strip["w1p3"], 1).W + tu.stripGap
+	apply := func() {
+		next := scrollSnap(100, 20, 0, "w1p1", "w1p2", "w1p3", "w1p4", "w1p5")
+		next.Focus = "w1p3"
+		tu.apply(wire.Msg{Type: "snapshot", Snap: next})
+	}
+	apply()
+	want := 2 * step
+	if tu.panTo != want {
+		t.Fatalf("focus on the third column set the target to %d, want %d", tu.panTo, want)
+	}
+	// Half way through the ease the drawn pan is in between.
+	now = now.Add(panEase / 2)
+	clk.now = now
+	tu.tick(now, pace, sink)
+	mid := tu.pan
+	if mid == 0 || mid == want {
+		t.Fatalf("half way through the ease the drawn pan is %d, want an offset in between", mid)
+	}
+	from, at := tu.panFrom, tu.panAt
+	// The same focus arrives again mid flight: the target does not change, so
+	// the ease keeps its origin and its clock.
+	apply()
+	if tu.panTo != want {
+		t.Fatalf("a mid ease resync moved the target to %d, want %d", tu.panTo, want)
+	}
+	if tu.panFrom != from || !tu.panAt.Equal(at) {
+		t.Fatalf("a mid ease resync restarted the ease at %d/%v, want %d/%v",
+			tu.panFrom, tu.panAt, from, at)
+	}
+	if tu.pan != mid {
+		t.Fatalf("a mid ease resync moved the drawn pan from %d to %d", mid, tu.pan)
+	}
+	// The ease still lands on its own clock without a further restart.
+	now = now.Add(panEase)
+	clk.now = now
+	tu.tick(now, pace, sink)
+	if tu.pan != want || tu.panEasing() {
+		t.Fatalf("the ease stopped at %d/%d, want %d at rest", tu.pan, tu.panTo, want)
+	}
+}

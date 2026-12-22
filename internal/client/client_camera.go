@@ -58,12 +58,11 @@ func (t *tui) applyCamera(snap *wire.Snapshot) {
 		t.recordStrip(snap)
 	}
 	area := viewArea(snap)
-	// Focus follow: the least pan that puts the focused column inside the
-	// view. StripEnsureVisible answers the offset it was given when the column
-	// already sits inside, so this runs on every snapshot and costs nothing.
-	// It starts from the target, not the drawn pan, so a snapshot that lands
-	// mid ease still aims at the right column.
-	target := layout.StripEnsureVisible(t.stripSpec(), t.strip, snap.Focus, area, t.panTo)
+	// Focus follow: the least pan that puts the focused column inside the view.
+	// StripEnsureVisible takes the offset its rects were laid out at, and the
+	// server lays them out at 0, so the target depends on the focus alone and
+	// every snapshot answers the same one.
+	target := layout.StripEnsureVisible(t.stripSpec(), t.strip, snap.Focus, area, 0)
 	target = layout.StripPan(target, t.stripTotal, area.W)
 	if target != t.panTo {
 		t.panTo, t.panFrom, t.panAt = target, t.pan, t.panNow()
