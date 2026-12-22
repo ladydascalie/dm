@@ -296,12 +296,19 @@ or sets it from `on` (`internal/server/server_mutate.go#server.scrollLayout`).
 An old state file carries no key, so the mode opens off.
 
 While the flag is on, the window is a strip: one pane per column, in tree order,
-each column a fixed width at its own absolute X. A column is
-`max(MinColWidth, area.W*ColShare)` cells wide, rounded down, with the share 0.5
-and the floor 24 (`internal/layout/strip.go#ColWidth`). So a 100 column view
-gives 50 cell columns, and a 12 column view still gives 24. Columns sit one cell
-apart, `StripGap`, the visible gap two adjacent boxes make
-(`internal/layout/layout.go#PadRect`).
+each column a fixed width at its own absolute X. A column takes a share of the
+view width, in percent, rounded down, with the floor 24
+(`internal/layout/strip.go#ColWidth`). The share is the `scroll-size` node in
+`config.kdl`, an integer from 10 to 100. It is 100 by default, so a column fills
+the pane area, border included, and one pane is on screen at a time. A narrow
+view under the floor still gets 24 cells, so a column is never narrower than
+`MinColWidth`. Columns sit one cell apart, `StripGap`, the visible gap two
+adjacent boxes make (`internal/layout/layout.go#PadRect`).
+
+Scroll mode paints no divider grips and shows no divider hover, because a column
+is not a split and there is no divider to drag
+(`internal/client/render_pane.go#drawGrips`,
+`internal/client/client_input_rail.go#dragPress`).
 
 `StripRects` is the geometry (`internal/layout/strip.go#StripRects`). X starts at
 the area's left edge minus the offset and advances by the column width plus the

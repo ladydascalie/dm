@@ -38,6 +38,7 @@ Every node is optional, and each one overrides its built-in value.
 | `dashboard-preview` | an integer from 0 to 100 | `40` | the share of the dashboard body the preview opens at |
 | `shelf-layout` | `"centered"` or `"pane"` | `"centered"` | where the shelved pane tray lands |
 | `shelf-size` | an integer from 20 to 100 | `80` | the share of the pane area a centred shelf takes |
+| `scroll-size` | an integer from 10 to 100 | `100` | the share of the view width a scroll mode column takes |
 | `float-shadow` | `"off"` or `"on"` | `"off"` | the drop shadow a floating pane paints |
 | `palette-rows` | an integer of at least 1 | `10` | the rows the command palette shows before it scrolls |
 | `ask-rows` | an integer from 8 to 64 | `30` | the fewest interior rows the question panel reserves |
