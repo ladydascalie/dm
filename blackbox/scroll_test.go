@@ -418,6 +418,49 @@ func TestScrollViewport(t *testing.T) {
 		t.Fatalf("scroll mode painted a divider grip %q on row %d at scroll-size 50: %q",
 			gripGlyph, row, rows[row])
 	}
+
+	// Step 3b: the share is the operator's, so the pan and the focus follow
+	// have to agree on it too. Two pan-rights at scroll-size 50 walk the camera
+	// two columns along, and the server's focus goes with them. The row alone
+	// would not prove it: the answering snapshot must not pull the camera back.
+	for i := 2; i <= 3; i++ {
+		a.write(prefixKey + "J")
+		mark := fmt.Sprintf("COL-%d", i)
+		waitScroll(t, a, area, "showed "+mark+" at scroll-size 50", func(rows []string) bool {
+			return scrollRowOf(rows, mark) >= 0
+		})
+	}
+	waitScroll(t, a, area, "read PAN 3/5 at scroll-size 50", func(_ []string) bool {
+		bar := scrollRows(a)[len(scrollRows(a))-1]
+		return strings.Contains(bar, "PAN 3/5")
+	})
+	waitScrollFocus(t, h, session, order[2], "the third column's pane after two pan-rights at scroll-size 50")
+	rows = scrollClip(scrollRows(a), area)
+	t.Logf("after two pan-rights at scroll-size 50:\n%s", numberedRows(rows))
+	if bar := scrollRows(a)[len(scrollRows(a))-1]; !strings.Contains(bar, "PAN 3/5") {
+		t.Fatalf("the status bar does not read PAN 3/5 after two pan-rights at scroll-size 50: %q", bar)
+	}
+	if got := h.focus(session); got != order[2] {
+		t.Fatalf("the session focus is %s after two pan-rights at scroll-size 50, want %s",
+			got, order[2])
+	}
+	if scrollRowOf(rows, "COL-3") < 0 {
+		t.Fatalf("the third column is not on screen after two pan-rights at scroll-size 50; pane area:\n%s",
+			numberedRows(rows))
+	}
+	// Pan back to the first column before the next step, so the share is left
+	// where the rest of the test expects it.
+	for i := 2; i >= 1; i-- {
+		a.write(prefixKey + "H")
+		mark := fmt.Sprintf("COL-%d", i)
+		waitScroll(t, a, area, "returned to "+mark+" at scroll-size 50", func(rows []string) bool {
+			return scrollRowOf(rows, mark) >= 0
+		})
+	}
+	waitScroll(t, a, area, "showed the first column again at scroll-size 50", func(rows []string) bool {
+		return scrollRowOf(rows, "COL-1") >= 0
+	})
+
 	// Restore the default share, so the mode is left the way it was found.
 	writeReloadConfig(t, cfgPath, "prefix \"ctrl+b\"\n")
 	if res := h.rpc(session, map[string]any{"action": "reload"}); res["error"] != nil {

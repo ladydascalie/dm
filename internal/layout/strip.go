@@ -159,11 +159,14 @@ func StripPan(off, total, viewWidth int) int {
 	return off
 }
 
-// StripEnsureVisible is the focus rule: it returns the offset that pans the
-// least to put the pane's column inside [area.X, area.X+area.W]. A column
-// wider than the view pins its left edge to the left edge of the view. It
-// returns off unchanged when the pane is not in the strip, has no rect, or is
-// already in view. The result is clamped by StripPan with the strip's own Gap.
+// StripEnsureVisible is the focus rule: it returns the offset that parks the
+// pane's column at the left edge of [area.X, area.X+area.W], the pan a step
+// lands on, so a pan, a focus-dir, a rail click and a wheel notch all come to
+// rest on the same place. A column wider than the view pins its left edge
+// there too. A strip no wider than the view shows every column at once, so it
+// keeps the offset 0 and nothing is parked. It returns off unchanged when the
+// pane is not in the strip or has no rect. The result is clamped by StripPan
+// with the strip's own Gap.
 func StripEnsureVisible(s Strip, rects map[string]Rect, pane string, area Rect, off int) int {
 	i := stripIndexOf(s, pane)
 	if i < 0 {
@@ -173,22 +176,19 @@ func StripEnsureVisible(s Strip, rects map[string]Rect, pane string, area Rect, 
 	if !ok {
 		return off
 	}
+	total := StripWidth(s, s.Gap)
+	if total <= area.W {
+		// Every column is in view: there is no column off screen to park.
+		return StripPan(0, total, area.W)
+	}
 	// The rect is the column's content rect, so the column box sits one border
 	// cell outside it: BoxRect is InsetBox's inverse.
 	col := BoxRect(r, 1)
-	left, right := col.X, col.X+col.W
-	viewL, viewR := area.X, area.X+area.W
-	switch {
-	case col.W > area.W || left < viewL:
-		// A column wider than the view pins its left edge to the view's left;
-		// so does a column that starts left of the view.
-		off += left - viewL
-	case right > viewR:
-		off += right - viewR
-	default:
-		return off
-	}
-	return StripPan(off, StripWidth(s, s.Gap), area.W)
+	// The rects were laid out at off, so the column's own start in strip
+	// coordinates is its box X less the laid out origin, and the offset that
+	// parks it is that start. It does not depend on off, so the same focus
+	// answers the same offset every time.
+	return StripPan(off+col.X-area.X, total, area.W)
 }
 
 // stripIndexOf is the pane's column, or -1 when the strip does not hold it.
