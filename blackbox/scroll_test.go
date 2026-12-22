@@ -99,6 +99,71 @@ func waitSessionSize(t *testing.T, h *harness, session string, cols, rows int) {
 	}
 }
 
+// paneGeometry is one pane as the session snapshot reports it: the rect the
+// client draws it in and the grid its pty holds.
+type paneGeometry struct {
+	id           string
+	rectW, rectH int
+	cols, rows   int
+}
+
+// panesOf reads every pane's drawn rect and pty size out of the session
+// snapshot, so an assertion can compare the two numbers the client and the
+// pane daemon each own.
+func panesOf(t *testing.T, h *harness, session string) []paneGeometry {
+	t.Helper()
+	snap := snapOf(t, h, session)
+	raw, _ := snap["panes"].([]any)
+	out := make([]paneGeometry, 0, len(raw))
+	for _, r := range raw {
+		m, ok := r.(map[string]any)
+		if !ok || m["shelf"] == true {
+			continue
+		}
+		id, _ := m["id"].(string)
+		rect, _ := m["rect"].(map[string]any)
+		num := func(v any) int {
+			f, _ := v.(float64)
+			return int(f)
+		}
+		out = append(out, paneGeometry{
+			id:    id,
+			rectW: num(rect["W"]), rectH: num(rect["H"]),
+			cols: num(m["cols"]), rows: num(m["rows"]),
+		})
+	}
+	return out
+}
+
+// waitPaneWidthsMatchRects polls the session until every pane's pty size is the
+// size of the rect it is drawn in. A resync sends the resize and broadcasts the
+// snapshot without waiting for the pane to take it, so the two numbers agree
+// only after the resize has landed; a mismatch that never clears is the bug.
+func waitPaneWidthsMatchRects(t *testing.T, h *harness, session string) {
+	t.Helper()
+	deadline := time.Now().Add(waitBudget)
+	var last []paneGeometry
+	for {
+		last = panesOf(t, h, session)
+		agree := len(last) > 0
+		for _, p := range last {
+			if p.cols != p.rectW || p.rows != p.rectH {
+				agree = false
+			}
+		}
+		if agree {
+			return
+		}
+		if time.Now().After(deadline) {
+			for _, p := range last {
+				t.Logf("pane %s: rect %dx%d, pty %dx%d", p.id, p.rectW, p.rectH, p.cols, p.rows)
+			}
+			t.Fatalf("no pane's pty reached the width it is drawn at within the %s budget", waitBudget)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // numberedRows prints the frame with row numbers, so a failure names the row
 // that was wrong.
 func numberedRows(rows []string) string {
@@ -177,8 +242,9 @@ func TestScrollViewport(t *testing.T) {
 		t.Fatalf("the last column is already on screen, so the strip did not run off the edge; pane area:\n%s",
 			numberedRows(rows))
 	}
-	// The pane area holds two columns of a 66 column view, so the third is off
-	// screen too: the strip is wider than the view.
+	// A scroll mode column fills the pane area by default, so one pane is on
+	// screen at a time and the third column is off screen too: the strip is
+	// wider than the view.
 	if scrollRowOf(rows, "COL-3") >= 0 {
 		t.Fatalf("the third column is on screen before any pan; pane area:\n%s", numberedRows(rows))
 	}
@@ -245,6 +311,20 @@ func TestScrollViewport(t *testing.T) {
 	}
 	if bar := scrollRows(a)[len(scrollRows(a))-1]; strings.Contains(bar, "PAN") {
 		t.Fatalf("the status bar still carries a PAN row after leaving scroll mode: %q", bar)
+	}
+
+	// Every pane's pty must have taken the tiled width it is now drawn at. A
+	// pane left at the scroll column width keeps the line wrapped for that
+	// width, and the frame reads one cell short:: the recorded failure read
+	// OL-2 and OL-3 for COL-2 and COL-3. The snapshot carries both numbers, so
+	// this catches the mismatch whatever the client paints.
+	waitPaneWidthsMatchRects(t, h, session)
+	for _, p := range panesOf(t, h, session) {
+		t.Logf("pane %s: rect %dx%d, pty %dx%d", p.id, p.rectW, p.rectH, p.cols, p.rows)
+		if p.cols != p.rectW || p.rows != p.rectH {
+			t.Errorf("pane %s: drawn rect %dx%d, pty %dx%d: the pty is not at the width the pane is drawn at",
+				p.id, p.rectW, p.rectH, p.cols, p.rows)
+		}
 	}
 
 	t.Logf("TestScrollViewport took %s", time.Since(started).Round(time.Millisecond))
