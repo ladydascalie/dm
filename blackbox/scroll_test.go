@@ -218,6 +218,25 @@ func numberedRows(rows []string) string {
 	return b.String()
 }
 
+// waitScrollFocus polls the session until its focus is the given pane, so a
+// test waits on the server's own answer rather than on a fixed sleep.
+func waitScrollFocus(t *testing.T, h *harness, session, want, what string) {
+	t.Helper()
+	deadline := time.Now().Add(waitBudget)
+	var got string
+	for {
+		got = h.focus(session)
+		if got == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the session focus is %s, never reached %s within the %s wait budget: %s",
+				got, want, waitBudget, what)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // TestScrollViewport proves the scrolling strip with a real client: the first
 // column is on screen and the last is not, panning walks the camera and brings
 // the next column in, panning back returns the first, and turning the mode off
@@ -334,6 +353,14 @@ func TestScrollViewport(t *testing.T) {
 	// of five.
 	if bar := scrollRows(a)[len(scrollRows(a))-1]; !strings.Contains(bar, "PAN 3/5") {
 		t.Fatalf("the status bar does not read PAN 3/5 after two pan-rights: %q", bar)
+	}
+	// A pan focuses the column it lands on, so the session's own focus is the
+	// third column's pane. Read from the server, not from the client row: a
+	// client that painted PAN 3/5 and never asked would pass the row alone.
+	waitScrollFocus(t, h, session, order[2], "the third column's pane after two pan-rights")
+	if got := h.focus(session); got != order[2] {
+		t.Fatalf("the session focus is %s after two pan-rights, want the third column's pane %s",
+			got, order[2])
 	}
 
 	// Pan-left twice: the first column comes back and the third leaves.
