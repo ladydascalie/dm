@@ -196,6 +196,11 @@ func (t *tui) stepPan(now time.Time) bool {
 // panColumn pans one column: right when step is positive, left when negative.
 // The column's width is the focused pane's own, plus the gap, so a pan lands on
 // the next column's edge rather than a few cells into it.
+//
+// A pan that moves also focuses the column it lands on: panColumnIndex names
+// that column, the same rule the PAN row reads, so the row and the focus never
+// disagree. A pan clamped to no movement sends nothing, and the focus stays
+// where it was.
 func (t *tui) panColumn(step int) {
 	if t.snap == nil || !t.snap.Scroll || t.strip == nil {
 		return
@@ -207,8 +212,29 @@ func (t *tui) panColumn(step int) {
 	if w <= 0 {
 		w = layout.ColWidth(viewArea(t.snap).W) + t.stripGap
 	}
-	t.setPan(t.panTo + step*w)
+	if !t.setPan(t.panTo + step*w) {
+		t.disarm()
+		return
+	}
+	// The camera lands on the column panColumnIndex names, and the focus goes
+	// with it. The target is the rest the pan is walking to, so the column is
+	// named before the ease draws it: the operator asked for one column, not
+	// for whatever the ease passes through.
+	if i := t.panColumnIndexAt(t.panTo); i >= 0 && i < len(t.stripOrder) {
+		if id := t.stripOrder[i]; id != t.snap.Focus {
+			t.focusPane(id)
+		}
+	}
 	t.disarm()
+}
+
+// focusPane asks the session to focus a pane, the way a rail click does: the
+// one focus request the pan, the wheel and the row all share.
+func (t *tui) focusPane(id string) {
+	if t.conn == nil || id == "" {
+		return
+	}
+	_ = t.conn.Send(wire.Msg{Type: "req", Action: "focus", Target: id})
 }
 
 // panWheel claims the wheel over the pane area while scroll mode is on: the
@@ -260,14 +286,20 @@ func (t *tui) panInfo() string {
 
 // panColumnIndex is the column the camera rests on: the column whose left edge
 // sits nearest the view's left edge at the drawn pan.
-func (t *tui) panColumnIndex() int {
+func (t *tui) panColumnIndex() int { return t.panColumnIndexAt(t.pan) }
+
+// panColumnIndexAt is the one column rule, read at an offset: the column whose
+// left edge sits nearest the view's left edge at off. The PAN row reads it at
+// the drawn pan, and a pan reads it at the target it lands on, so the row and
+// the focus cannot disagree.
+func (t *tui) panColumnIndexAt(off int) int {
 	if len(t.stripOrder) == 0 {
 		return 0
 	}
 	viewL := viewArea(t.snap).X
 	best, bestD := 0, math.MaxInt
 	for i, id := range t.stripOrder {
-		d := layout.BoxRect(t.strip[id], 1).X - t.pan - viewL
+		d := layout.BoxRect(t.strip[id], 1).X - off - viewL
 		if d < 0 {
 			d = -d
 		}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"dm/internal/layout"
+	"dm/internal/testutil"
 	"dm/internal/theme"
 	"dm/internal/transport"
 	"dm/internal/vt"
@@ -200,9 +201,34 @@ func TestPanInterruptedStartsFromTheDrawnOffset(t *testing.T) {
 	}
 }
 
+// wheelFocus is the focus request a wheel notch sends: a pan focuses the column
+// it lands on, and it sends no key frame to any pane.
+func wheelFocus(t *testing.T, got chan wire.Msg) string {
+	t.Helper()
+	select {
+	case m := <-got:
+		if m.Type != "req" || m.Action != "focus" {
+			t.Fatalf("the wheel reached the pane as %+v, want the focus request it panned to", m)
+		}
+		return m.Target
+	case <-time.After(time.Second):
+		t.Fatal("the wheel sent the session nothing, want a focus request for the column it landed on")
+	}
+	return ""
+}
+
+// focusedSnap is a fresh scroll mode snapshot naming one pane as the focus, the
+// shape the server sends back in answer to a focus request. The strip is the
+// same five columns the scroll pointer fixtures use.
+func focusedSnap(focus string) *wire.Snapshot {
+	snap := scrollSnap(100, 30, 0, "w1p1", "w1p2", "w1p3", "w1p4", "w1p5")
+	snap.Focus = focus
+	return snap
+}
+
 // TestCtrlWheelPansAndSendsThePaneNothing: ctrl plus the vertical wheel over a
-// pane in scroll mode pans the strip and reaches no pane, even one that claims
-// the mouse.
+// pane in scroll mode pans the strip, focuses the column it lands on, and
+// reaches no pane, even one that claims the mouse.
 func TestCtrlWheelPansAndSendsThePaneNothing(t *testing.T) {
 	t.Parallel()
 	tu, got := scrollPointerTUI(t)
@@ -212,11 +238,15 @@ func TestCtrlWheelPansAndSendsThePaneNothing(t *testing.T) {
 	if tu.panTo == 0 {
 		t.Fatal("ctrl wheel down panned nothing")
 	}
-	select {
-	case m := <-got:
-		t.Fatalf("the ctrl wheel reached the pane: %+v", m)
-	default:
+	// The one request is the focus of the column the wheel landed on, and once
+	// the wheel lands, it names the column the PAN row reads.
+	focused := wheelFocus(t, got)
+	landPan(tu)
+	if id := focused; id != tu.stripOrder[tu.panColumnIndex()] {
+		t.Fatalf("the ctrl wheel focused %q, want the column the PAN row reads %q",
+			id, tu.stripOrder[tu.panColumnIndex()])
 	}
+	testutil.NoMsg(t, got)
 	// The vertical wheel with no ctrl is the pane's scrollback, not the mux's.
 	before := tu.panTo
 	feed(tu, fmt.Sprintf("\x1b[<65;%d;%dM", r.X+2, r.Y+2))
@@ -237,17 +267,31 @@ func TestHorizontalWheelPansWithNoModifier(t *testing.T) {
 		t.Fatal("the horizontal wheel right panned nothing")
 	}
 	right := tu.panTo
+	focused := wheelFocus(t, got)
 	landPan(tu)
-	// 66 is the horizontal wheel left.
+	if id := focused; id != tu.stripOrder[tu.panColumnIndex()] {
+		t.Fatalf("the horizontal wheel focused %q, want the column the PAN row reads %q",
+			id, tu.stripOrder[tu.panColumnIndex()])
+	}
+	// The server answers the focus with a snapshot naming that column, the way
+	// a live client sees it.
+	tu.apply(wire.Msg{Type: "snapshot", Snap: focusedSnap(focused)})
+	if tu.panTo != right || tu.pan != right || tu.panEasing() {
+		t.Fatalf("the answering snapshot moved the camera to %d/%d, want %d at rest",
+			tu.pan, tu.panTo, right)
+	}
+	// 66 is the horizontal wheel left, back to the first column.
 	feed(tu, fmt.Sprintf("\x1b[<66;%d;%dM", r.X+2, r.Y+2))
 	if tu.panTo >= right {
 		t.Fatalf("the horizontal wheel left left the pan at %d, want it under %d", tu.panTo, right)
 	}
-	select {
-	case m := <-got:
-		t.Fatalf("the horizontal wheel reached the pane: %+v", m)
-	default:
+	focused = wheelFocus(t, got)
+	landPan(tu)
+	if id := focused; id != tu.stripOrder[tu.panColumnIndex()] {
+		t.Fatalf("the horizontal wheel left focused %q, want the column the PAN row reads %q",
+			id, tu.stripOrder[tu.panColumnIndex()])
 	}
+	testutil.NoMsg(t, got)
 }
 
 // TestTiledWheelStillScrollsThePane: in tiled mode the same wheel is the pane's
@@ -295,11 +339,13 @@ func TestPaneThatClaimsTheMouseLosesTheGesture(t *testing.T) {
 	if tu.panTo == 0 {
 		t.Fatal("a pane that claims the mouse swallowed the horizontal wheel")
 	}
-	select {
-	case m := <-got:
-		t.Fatalf("the wheel reached a pane that claims the mouse: %+v", m)
-	default:
+	focused := wheelFocus(t, got)
+	landPan(tu)
+	if id := focused; id != tu.stripOrder[tu.panColumnIndex()] {
+		t.Fatalf("the wheel focused %q, want the column the PAN row reads %q",
+			id, tu.stripOrder[tu.panColumnIndex()])
 	}
+	testutil.NoMsg(t, got)
 }
 
 // TestStatusBarCarriesThePanRow: the bar says which column the camera is on

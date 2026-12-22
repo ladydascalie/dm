@@ -2,11 +2,13 @@ package client
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
 	"dm/internal/keymap"
 	"dm/internal/layout"
+	"dm/internal/testutil"
 	"dm/internal/vt"
 	"dm/internal/wire"
 )
@@ -296,9 +298,11 @@ func TestNonScrollSnapshotNeverChangesARect(t *testing.T) {
 	}
 }
 
-// TestPanKeysAreClientOnly: pan-left and pan-right are bound in the main keymap
-// to H and J, move the camera one column, and send the session nothing.
-func TestPanKeysAreClientOnly(t *testing.T) {
+// TestPanKeysMoveTheCameraAndFocusTheColumn: pan-left and pan-right are bound in
+// the main keymap to H and J and move the camera one column. A pan focuses the
+// column it lands on, so the one request it sends is that focus, and it sends
+// no key frame to any pane.
+func TestPanKeysMoveTheCameraAndFocusTheColumn(t *testing.T) {
 	t.Parallel()
 	km := builtinKeymap()
 	bound := map[string]string{}
@@ -337,6 +341,22 @@ func TestPanKeysAreClientOnly(t *testing.T) {
 	if tui.pan == 0 {
 		t.Fatal("pan-right moved no camera")
 	}
+	select {
+	case m := <-got:
+		if m.Type != "req" || m.Action != "focus" || m.Target != "w1p2" {
+			t.Fatalf("pan-right sent %+v, want a focus request for w1p2", m)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pan-right sent the session nothing, want a focus request for w1p2")
+	}
+	// The snapshot that answers the focus is the server's, so the test applies
+	// one: the same column the camera already rests on, with no second ease.
+	next := snap3(t)
+	next.Focus = "w1p2"
+	tui.apply(wire.Msg{Type: "snapshot", Snap: next})
+	if tui.panTo != tui.pan {
+		t.Fatalf("the answering snapshot restarted the ease: %d/%d", tui.pan, tui.panTo)
+	}
 	tui.runAction("pan-left")
 	landPan(tui)
 	if tui.pan != 0 {
@@ -344,8 +364,18 @@ func TestPanKeysAreClientOnly(t *testing.T) {
 	}
 	select {
 	case m := <-got:
-		t.Fatalf("a pan sent the session %+v, want nothing", m)
-	default:
+		if m.Type != "req" || m.Action != "focus" || m.Target != "w1p1" {
+			t.Fatalf("pan-left sent %+v, want a focus request for w1p1", m)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pan-left sent the session nothing, want a focus request for w1p1")
+	}
+	// At the first column a pan leftward cannot move, so it asks for nothing.
+	tui.runAction("pan-left")
+	select {
+	case m := <-got:
+		t.Fatalf("a pan clamped at the first column sent %+v, want nothing", m)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
 
@@ -532,4 +562,180 @@ func TestFocusDirLandsOnTheNextColumn(t *testing.T) {
 	if got := col.X - tu.pan; got != viewArea(tu.snap).X {
 		t.Fatalf("the focused column sits at %d, want the view's left edge %d", got, viewArea(tu.snap).X)
 	}
+}
+
+// panFocusTUI is a scroll mode five column client focused on the named column,
+// over a real net.Pipe, so a test can name the focus request a pan sends. The
+// snapshot is the server's own shape, applied once, and the camera is landed so
+// the test starts at rest.
+func panFocusTUI(t *testing.T, focus string) (*tui, chan wire.Msg) {
+	t.Helper()
+	tu, got := scrollPointerTUI(t)
+	tu.apply(wire.Msg{Type: "snapshot", Snap: focusedSnap(focus)})
+	landPan(tu)
+	if tu.panEasing() {
+		t.Fatalf("the fixture camera never came to rest: %d/%d", tu.pan, tu.panTo)
+	}
+	return tu, got
+}
+
+// oneFocus is the one focus request a pan sends, and no other message.
+func oneFocus(t *testing.T, got chan wire.Msg, want string) {
+	t.Helper()
+	select {
+	case m := <-got:
+		if m.Type != "req" || m.Action != "focus" || m.Target != want {
+			t.Fatalf("the pan sent %+v, want a focus request for %s", m, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("the pan sent the session nothing, want a focus request for %s", want)
+	}
+	testutil.NoMsg(t, got)
+}
+
+// TestPanRightFocusesTheSecondColumn: a pan-right from the first column moves
+// the camera one column and sends exactly one focus request, for the pane the
+// camera lands on.
+func TestPanRightFocusesTheSecondColumn(t *testing.T) {
+	t.Parallel()
+	tu, got := panFocusTUI(t, "w1p1")
+	step := cameraStep(tu, "w1p2")
+	tu.panColumn(1)
+	landPan(tu)
+	if tu.pan != step {
+		t.Fatalf("pan-right landed at %d, want one step %d", tu.pan, step)
+	}
+	oneFocus(t, got, "w1p2")
+}
+
+// TestPanLeftFocusesTheSecondColumn: a pan-left from the third column sends one
+// focus request, for the column it lands on, and the PAN row agrees.
+func TestPanLeftFocusesTheSecondColumn(t *testing.T) {
+	t.Parallel()
+	tu, got := panFocusTUI(t, "w1p3")
+	step := cameraStep(tu, "w1p3")
+	tu.panColumn(-1)
+	landPan(tu)
+	if tu.pan != step {
+		t.Fatalf("pan-left landed at %d, want one step %d", tu.pan, step)
+	}
+	if row := tu.panInfo(); row != "PAN 2/5" {
+		t.Fatalf("the PAN row reads %q after a pan-left to the second column, want PAN 2/5", row)
+	}
+	oneFocus(t, got, "w1p2")
+}
+
+// TestPanAtTheEndsSendsNoFocus: a pan that cannot move sends nothing, at either
+// end of the strip, and the focus stays where it was.
+func TestPanAtTheEndsSendsNoFocus(t *testing.T) {
+	t.Parallel()
+	// The first column panned left.
+	tu, got := panFocusTUI(t, "w1p1")
+	tu.panColumn(-1)
+	if tu.pan != 0 || tu.panTo != 0 {
+		t.Fatalf("a pan-left at the first column moved the camera to %d/%d", tu.pan, tu.panTo)
+	}
+	testutil.NoMsg(t, got)
+	// The last column panned right.
+	tu, got = panFocusTUI(t, "w1p5")
+	hi := layout.StripPan(1<<30, tu.stripTotal, viewArea(tu.snap).W)
+	if tu.pan != hi {
+		t.Fatalf("the fixture camera rests at %d, want the last column's clamp %d", tu.pan, hi)
+	}
+	tu.panColumn(1)
+	if tu.pan != hi || tu.panTo != hi {
+		t.Fatalf("a pan-right at the last column moved the camera to %d/%d, want the clamp %d",
+			tu.pan, tu.panTo, hi)
+	}
+	testutil.NoMsg(t, got)
+}
+
+// TestPanFocusAgreesWithThePanRow: after a pan the PAN row and the focus name
+// the same column, whether the focus was sent from the keyboard or the wheel.
+func TestPanFocusAgreesWithThePanRow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		start string
+		steps int
+		row   string
+		id    string
+	}{
+		{"right from the first", "w1p1", 1, "PAN 2/5", "w1p2"},
+		{"right twice", "w1p1", 2, "PAN 3/5", "w1p3"},
+		{"left from the third", "w1p3", -1, "PAN 2/5", "w1p2"},
+	} {
+		tu, got := panFocusTUI(t, tc.start)
+		step := 1
+		if tc.steps < 0 {
+			step = -1
+		}
+		n := tc.steps * step
+		if n < 0 {
+			n = -n
+		}
+		for i := 0; i < n; i++ {
+			tu.panColumn(step)
+			landPan(tu)
+			// Each step focuses the column it lands on, so the request walks
+			// with the camera.
+			want := tu.stripOrder[tu.panColumnIndex()]
+			oneFocus(t, got, want)
+		}
+		if row := tu.panInfo(); row != tc.row {
+			t.Fatalf("%s: the PAN row reads %q, want %q", tc.name, row, tc.row)
+		}
+		if id := tu.stripOrder[tu.panColumnIndex()]; id != tc.id {
+			t.Fatalf("%s: the PAN row names %s, want %s", tc.name, id, tc.id)
+		}
+	}
+}
+
+// TestPanFocusFollowsTheWheelOurOwnRow: a wheel notch focuses the column it
+// lands on, by the same path as the pan key, and sends no key frame to a pane.
+func TestPanFocusFollowsTheWheelOurOwnRow(t *testing.T) {
+	t.Parallel()
+	tu, got := panFocusTUI(t, "w1p1")
+	r := tu.snap.Panes[0].Rect
+	// 67 is the horizontal wheel right.
+	feed(tu, fmt.Sprintf("\x1b[<67;%d;%dM", r.X+2, r.Y+2))
+	landPan(tu)
+	if row := tu.panInfo(); row != "PAN 2/5" {
+		t.Fatalf("the PAN row reads %q after a wheel notch right, want PAN 2/5", row)
+	}
+	oneFocus(t, got, "w1p2")
+}
+
+// TestPanFocusAnswerLandsWithoutASecondEase: the snapshot that answers a pan's
+// focus request names the column the camera has already come to rest on, so
+// focus follow sets the same target and the ease is not restarted. If the two
+// rules disagreed the camera would ease a second time.
+func TestPanFocusAnswerLandsWithoutASecondEase(t *testing.T) {
+	t.Parallel()
+	tu, got := panFocusTUI(t, "w1p1")
+	step := cameraStep(tu, "w1p2")
+	tu.panColumn(1)
+	landPan(tu)
+	oneFocus(t, got, "w1p2")
+	if tu.pan != step || tu.panTo != step {
+		t.Fatalf("the pan came to rest at %d/%d, want %d", tu.pan, tu.panTo, step)
+	}
+	from, at := tu.panFrom, tu.panAt
+	// The server answers the focus request with a snapshot naming the pane the
+	// camera landed on.
+	tu.apply(wire.Msg{Type: "snapshot", Snap: focusedSnap("w1p2")})
+	if tu.panTo != step {
+		t.Fatalf("the answering snapshot moved the target to %d, want the %d the pan landed on",
+			tu.panTo, step)
+	}
+	if tu.panEasing() {
+		t.Fatalf("the answering snapshot started a second ease: %d/%d", tu.pan, tu.panTo)
+	}
+	if tu.panFrom != from || !tu.panAt.Equal(at) {
+		t.Fatalf("the answering snapshot restarted the ease clock: %d/%v, want %d/%v",
+			tu.panFrom, tu.panAt, from, at)
+	}
+	// The answering snapshot focuses the column the pan already landed on, so
+	// the pan's own focus and the focus follow agree and nothing is re-sent.
+	testutil.NoMsg(t, got)
 }
