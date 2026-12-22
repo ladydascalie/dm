@@ -54,7 +54,8 @@ func usage(w io.Writer) {
       Spawn a workspace, a tab per role and a pane per minion. Panes grow to the
       right by default, because tall and narrow beats short and wide; the plan's
       split: field or --split changes it. A writer gets its own worktree on
-      <encounter>/<minion>. Worktrunk cuts it when wt is installed, plain git
+      its lane branch, ai/<encounter>/<minion>, because the ai/ prefix keeps
+      commit signing off it. Worktrunk cuts it when wt is installed, plain git
       otherwise. Idempotent: a live minion is left alone.
       --all spawns every encounter under .dungeon, one workspace each, then runs
       one next --all round. --only names the encounters it means.
@@ -72,11 +73,11 @@ func usage(w io.Writer) {
 
   dm plan land   [--all [--only name] [--branch name]] [--no-gate] [--plan path]
                  [--state path] [--force] [--accept-timeout 10m]
-      Merge the done units into <encounter>/integration in declaration order,
+      Merge the done units into ai/<encounter>/integration in declaration order,
       then run each unit's accept command against the merged result. It never
       touches the base branch and never pushes.
       --all lands every encounter. When two or more plans merged something it
-      cuts --branch (default fleet/integration) from the base, merges each
+      cuts --branch (default ai/fleet/integration) from the base, merges each
       plan's integration branch in plan-path order, and runs every merged unit's
       accept against the combined tree. Every plan must share one repo root and
       one base. --only names the encounters it means.
@@ -96,7 +97,7 @@ func usage(w io.Writer) {
       and the sessions stay, because they are the record of what was done;
       --remove deletes those too, including the run of a plan cleared
       earlier. --remove-worktrees deletes the lane worktrees and the
-      <encounter>/<minion> branches, which can hold work that never landed,
+      ai/<encounter>/<minion> branches, which can hold work that never landed,
       so it is never implied. A directory goes only when it is empty, so a
       named encounter leaves nothing behind and the default one leaves
       .dungeon itself alone.

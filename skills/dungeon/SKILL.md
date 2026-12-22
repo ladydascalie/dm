@@ -16,8 +16,10 @@ land the result. A unit is done by a minion in its own worktree, never by you.
 unit asks for a plan, you are the lane, not the parent: report blocked and stop.
 A spawned lane carries `DM_ENCOUNTER`, `DM_MINION` and `DM_UNIT` in its pane
 environment, and `dm plan init`, `up`, `next` and `land` refuse on it. They also
-refuse in a lane worktree whose `<encounter>/<minion>` branch the main checkout's
-state records, so a lane with no environment marker is still caught.
+refuse in a lane worktree whose branch, `ai/<encounter>/<minion>`, the main
+checkout's state records, so a lane with no environment marker is still caught.
+The `ai/` prefix is not decoration: commit signing is off on `ai/` branches, so
+a lane on any other shape asks for a signature on every commit.
 
 If you catch yourself opening a source file to change it, stop. That is a unit
 that needs a minion.
@@ -432,15 +434,16 @@ withholds the combined branch for the live work, so a sweep must be able to say
 `--only a,b`.
 
 `land --all` merges the fleet's integration branches under one gate. It lands
-each plan as `land` does, then cuts `--branch` (default `fleet/integration`) and
-re-runs every merged unit's accept against the combined tree. `--accept-timeout`
-bounds every gate it runs, the per-plan one and the combined one.
+each plan as `land` does, then cuts `--branch` (default
+`ai/fleet/integration`) and re-runs every merged unit's accept against the
+combined tree. `--accept-timeout` bounds every gate it runs, the per-plan one
+and the combined one.
 
 It refuses with exit 2 when the plans do not share one repo root and one base,
 because land merges in one checkout. It also refuses `--branch` when it is a
-base branch, a plan's own `<encounter>/integration`, a lane branch, a branch
-that already exists, or a worktree holding another branch: each of those would
-move someone's work. An encounter named `fleet` therefore needs `--branch`. A
+base branch, a plan's own `ai/<encounter>/integration`, a lane branch in either
+shape, a branch that already exists, or a worktree holding another branch: each
+of those would move someone's work. An encounter named `fleet` therefore needs `--branch`. A
 conflict names the plan and stops, and the fleet branch is never reported as
 good.
 
@@ -766,7 +769,7 @@ lane is live. It deletes the plan and nothing else, because a brief and a report
 are the record of what was done. Add `--remove` to delete the state, the briefs,
 the reports and the sessions too, and to sweep the run of a plan cleared earlier.
 Add `--remove-worktrees` to delete the lane worktrees and their
-`<encounter>/<minion>` branches; it is never implied by `--remove`, because a
+`ai/<encounter>/<minion>` branches; it is never implied by `--remove`, because a
 lane branch can hold work that never landed. It sweeps every encounter under
 `.dungeon` unless `--plan` names one, and `--dry-run` says what would go without
 touching anything. A plan with a live lane is refused: run `dm plan down` first.
