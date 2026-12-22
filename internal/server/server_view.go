@@ -93,14 +93,18 @@ func (s *server) paneRectsLocked() map[string]layout.Rect {
 // snapshot, the pty sizing, the claims and focus-dir all agree on where a pane
 // sits. A window with the scroll flag on is a horizontal strip of columns: one
 // pane per column in tree order, filled from the left at offset zero, so the
-// strip runs past the screen edge and every pane keeps a rect. The client owns
+// strip runs past the screen edge and every pane keeps a rect. Each column
+// takes the config's scroll-size share of the area width, so the default fills
+// the view with one pane and a reload changes the width on the next resync. The client owns
 // the camera and clips; the server sizes each off-screen column to its column
 // width before anybody sees it. With the flag off this is the split tree,
 // exactly as it was. The caller holds s.mu.
 func (s *server) windowRectsLocked(win *session.Window, area layout.Rect) map[string]layout.Rect {
 	rects := map[string]layout.Rect{}
 	if win.Scroll {
-		s := layout.NewStrip(layout.AllPanes(win.Root), area.W)
+		// The column share comes from the config, so a reload that changes
+		// scroll-size resizes every column on the next resync.
+		s := layout.NewStrip(layout.AllPanes(win.Root), area.W, s.cfg.ScrollSize())
 		layout.StripRects(s, area, s.Gap, 0, rects)
 		return rects
 	}

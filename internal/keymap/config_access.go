@@ -207,6 +207,23 @@ func (c *Config) ShelfSize() int {
 	return c.shelfSize
 }
 
+// ScrollSize returns a scroll mode column's share of the view width, in
+// percent, clamped to the range the parser accepts. A config without the node
+// reports the built-in default, the whole view, so one pane fills the pane
+// area.
+func (c *Config) ScrollSize() int {
+	if c == nil || !c.scrollSizeSet {
+		return defaultScrollSize
+	}
+	if c.scrollSize < minScrollSize {
+		return minScrollSize
+	}
+	if c.scrollSize > 100 {
+		return 100
+	}
+	return c.scrollSize
+}
+
 // DiffCommand returns the shell command the dashboard diff key runs in a
 // floating pane. It runs through sh -c in the selected pane's folder. A config
 // without the node reports the built-in default.

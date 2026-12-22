@@ -159,6 +159,7 @@ func TestConfigNodesParse(t *testing.T) {
 		"dashboard-peek":    `dashboard-peek "right"`,
 		"shelf-layout":      `shelf-layout "pane"`,
 		"shelf-size":        `shelf-size 35`,
+		"scroll-size":       `scroll-size 60`,
 		"float-shadow":      `float-shadow "on"`,
 		"plan-harness":      `plan-harness "sin"`,
 		"theme":             `theme "probe"`,
@@ -258,6 +259,9 @@ func TestConfigNodesParse(t *testing.T) {
 	if got := cfg.ShelfSize(); got != 35 {
 		t.Errorf("ShelfSize = %d, want 35", got)
 	}
+	if got := cfg.ScrollSize(); got != 60 {
+		t.Errorf("ScrollSize = %d, want 60", got)
+	}
 	if got := cfg.Key("main", "detach"); got != "D" {
 		t.Errorf("Key(main, detach) = %q, want D", got)
 	}
@@ -322,6 +326,7 @@ func TestConfigNodeDefaults(t *testing.T) {
 		"dashboard-peek":    either(cfg.DashboardPeekDown(), `"down"`, `"right"`),
 		"shelf-layout":      either(cfg.ShelfCentered(), `"centered"`, `"pane"`),
 		"shelf-size":        strconv.Itoa(cfg.ShelfSize()),
+		"scroll-size":       strconv.Itoa(cfg.ScrollSize()),
 		"float-shadow":      either(cfg.FloatShadow(), `"on"`, `"off"`),
 		"plan-harness":      cfg.PlanHarness(),
 		"theme":             "",

@@ -119,6 +119,10 @@ type Config struct {
 	// shelfSizeSet separates the default from a config that never named it.
 	shelfSize    int
 	shelfSizeSet bool
+	// scrollSize is a scroll mode column's share of the view width, in percent.
+	// scrollSizeSet separates the default from a config that never named it.
+	scrollSize    int
+	scrollSizeSet bool
 	// diffCommand is the shell command the dashboard diff key runs in a
 	// floating pane. An empty value means the config never named the node.
 	diffCommand string
