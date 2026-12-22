@@ -1390,9 +1390,11 @@ func TestStripWidthAndPan(t *testing.T) {
 }
 
 // TestStripEnsureVisible covers the focus rule at the default share: a column
-// the width of the view, so focus one column right pans by exactly one column
+// the width of the view, so focus one column right parks at exactly one column
 // width plus the gap. It also covers the pin for a column wider than the view,
-// and the unchanged offset for a pane already in view or not in the strip.
+// the park at the view's left edge when more than one column fits, the zero
+// offset for a strip inside the view, and the unchanged offset for a pane not
+// in the strip.
 func TestStripEnsureVisible(t *testing.T) {
 	panes := []string{"a", "b", "c", "d", "e"}
 	s := NewStrip(panes, 100)
@@ -1413,17 +1415,16 @@ func TestStripEnsureVisible(t *testing.T) {
 		t.Fatalf("one column plus the gap is %d, want 101", step)
 	}
 
-	// Already in view: the focused column is whole inside the view, so the
-	// offset stays.
+	// The first column parks at 0, and a column parks at its own offset on the
+	// strip, the same answer from any offset it is asked from.
 	if got := StripEnsureVisible(s, rects, "a", area, 0); got != 0 {
-		t.Fatalf("a already in view panned to %d, want 0", got)
+		t.Fatalf("a parked at %d, want 0", got)
 	}
 	if got := StripEnsureVisible(s, at(step), "b", area, step); got != step {
-		t.Fatalf("b already in view at off %d panned to %d, want %d", step, got, step)
+		t.Fatalf("b asked from off %d parked at %d, want %d", step, got, step)
 	}
-	// Right of the view: the least pan puts the column's right edge on the
-	// view's right edge, and a column equal to the view pans by exactly one
-	// column width plus the gap per column to the right.
+	// One column per step along the strip: a column equal to the view parks at
+	// exactly one column width plus the gap per column of distance.
 	if want := col("c").X + col("c").W - viewR; want != 202 {
 		t.Fatalf("the fixture moved: c sits %d past the view's right edge, want 202", want)
 	}
@@ -1433,10 +1434,10 @@ func TestStripEnsureVisible(t *testing.T) {
 			t.Fatalf("%s, %d columns right of the view, panned to %d, want %d", id, i, got, want)
 		}
 	}
-	// Partly right of the view: at off 100 b hides one cell past the view's
-	// right edge, so the pan is one cell.
+	// Asked from an offset one cell short of b's park, the answer is still b's
+	// own park: 101, not the offset it was asked from.
 	if got := StripEnsureVisible(s, at(100), "b", area, 100); got != 101 {
-		t.Fatalf("b one cell past the view panned to %d, want 101", got)
+		t.Fatalf("b asked from off 100 parked at %d, want 101", got)
 	}
 	// At the far clamp, e is the last column and the pan lands exactly on the
 	// clamp, with no blank column at the end.
@@ -1447,14 +1448,14 @@ func TestStripEnsureVisible(t *testing.T) {
 	if got := StripEnsureVisible(s, rects, "e", area, 0); got != end {
 		t.Fatalf("e at the end of the strip panned to %d, want the clamp %d", got, end)
 	}
-	// Left of the view: at the far clamp a is wholly left, so the least pan
-	// puts its left edge on the view's left edge, off 0.
+	// Left of the view: at the far clamp a is wholly left, so the park puts its
+	// left edge back on the view's left edge, off 0.
 	far := at(end)
 	if got := StripEnsureVisible(s, far, "a", area, end); got != 0 {
-		t.Fatalf("a left of the view panned to %d, want 0", got)
+		t.Fatalf("a left of the view parked at %d, want 0", got)
 	}
-	// A column wholly left but not the first lands its left edge on the view's
-	// left edge, which is the pan of its own left coordinate.
+	// A column wholly left but not the first parks its left edge on the view's
+	// left edge, the offset of its own left coordinate.
 	farC := BoxRect(far["c"], 1)
 	if got, want := StripEnsureVisible(s, far, "c", area, end), end+farC.X; got != want {
 		t.Fatalf("c left of the view panned to %d, want %d", got, want)
@@ -1475,6 +1476,63 @@ func TestStripEnsureVisible(t *testing.T) {
 		StripRects(wide, area, wide.Gap, off, wrects)
 		if got := StripEnsureVisible(wide, wrects, "w", area, off); got != 0 {
 			t.Fatalf("a column wider than the view at off %d panned to %d, want 0", off, got)
+		}
+	}
+
+	// A share where more than one column fits: the rule parks the focused
+	// column at the view's left edge, the offset a pan step lands on, so the
+	// answering snapshot does not pull the camera back.
+	half := NewStrip(panes, 100, 50)
+	halfArea := Rect{X: 0, Y: 1, W: 100, H: 28}
+	halfRects := map[string]Rect{}
+	StripRects(half, halfArea, half.Gap, 0, halfRects)
+	halfStep := BoxRect(halfRects["a"], 1).W + half.Gap
+	if halfStep != 51 {
+		t.Fatalf("at share 50 one column plus the gap is %d, want 51", halfStep)
+	}
+	halfTotal := StripWidth(half, half.Gap)
+	if halfTotal != 254 {
+		t.Fatalf("the share 50 strip is %d wide, want 254", halfTotal)
+	}
+	for i, id := range panes {
+		want := i * halfStep
+		if i == len(panes)-1 {
+			// The last column is clamped, so the strip does not open a blank
+			// column at the end.
+			want = StripPan(1<<20, halfTotal, halfArea.W)
+		}
+		if got := StripEnsureVisible(half, halfRects, id, halfArea, 0); got != want {
+			t.Fatalf("at share 50 %s parks at %d, want %d", id, got, want)
+		}
+	}
+	// The second column travels the whole way to the left edge, not one cell,
+	// which is the defect this rule replaces: the least pan was 1.
+	if got := StripEnsureVisible(half, halfRects, "b", halfArea, 0); got != halfStep {
+		t.Fatalf("at share 50 b parks at %d, want the left edge %d", got, halfStep)
+	}
+	// The answer does not depend on the offset it is asked from, so the same
+	// focus answers the same park on every snapshot.
+	for _, off := range []int{0, 51, 102, halfStep * 3} {
+		from := map[string]Rect{}
+		StripRects(half, halfArea, half.Gap, off, from)
+		if got := StripEnsureVisible(half, from, "c", halfArea, off); got != 2*halfStep {
+			t.Fatalf("at share 50 c asked from off %d parks at %d, want %d", off, got, 2*halfStep)
+		}
+	}
+	// A strip no wider than the view shows every column at once, so nothing is
+	// parked and the offset stays 0 however far it is asked from.
+	narrow := NewStrip([]string{"a", "b"}, 40, 50)
+	narrowArea := Rect{X: 0, Y: 1, W: 100, H: 28}
+	narrowRects := map[string]Rect{}
+	StripRects(narrow, narrowArea, narrow.Gap, 0, narrowRects)
+	if got := StripWidth(narrow, narrow.Gap); got > narrowArea.W {
+		t.Fatalf("the narrow fixture strip is %d wide, want it inside the %d view", got, narrowArea.W)
+	}
+	for _, off := range []int{0, 5} {
+		for _, id := range []string{"a", "b"} {
+			if got := StripEnsureVisible(narrow, narrowRects, id, narrowArea, off); got != 0 {
+				t.Fatalf("a strip inside the view asked at off %d parked %s at %d, want 0", off, id, got)
+			}
 		}
 	}
 }

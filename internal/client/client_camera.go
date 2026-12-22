@@ -58,10 +58,11 @@ func (t *tui) applyCamera(snap *wire.Snapshot) {
 		t.recordStrip(snap)
 	}
 	area := viewArea(snap)
-	// Focus follow: the least pan that puts the focused column inside the view.
-	// StripEnsureVisible takes the offset its rects were laid out at, and the
-	// server lays them out at 0, so the target depends on the focus alone and
-	// every snapshot answers the same one.
+	// Focus follow: the pan that parks the focused column at the view's left
+	// edge, the offset a pan step lands on, so the answering snapshot leaves
+	// the camera where the pan put it. StripEnsureVisible takes the offset its
+	// rects were laid out at, and the server lays them out at 0, so the target
+	// depends on the focus alone and every snapshot answers the same one.
 	target := layout.StripEnsureVisible(t.stripSpec(), t.strip, snap.Focus, area, 0)
 	target = layout.StripPan(target, t.stripTotal, area.W)
 	if target != t.panTo {
@@ -194,38 +195,52 @@ func (t *tui) stepPan(now time.Time) bool {
 }
 
 // panColumn pans one column: right when step is positive, left when negative.
-// The column's width is the focused pane's own, plus the gap, so a pan lands on
-// the next column's edge rather than a few cells into it.
+// It lands on the next column along the strip and parks the camera at that
+// column's own offset, the offset the focus rule answers for it, so a pan, a
+// focus-dir, a rail click and a wheel notch all come to rest in one place.
 //
-// A pan that moves also focuses the column it lands on: panColumnIndex names
-// that column, the same rule the PAN row reads, so the row and the focus never
-// disagree. A pan clamped to no movement sends nothing, and the focus stays
-// where it was.
+// A pan that moves also focuses the column it lands on, so the row and the
+// focus never disagree. A strip the view holds whole never pans: every column
+// is already on screen. A pan that cannot move, at either end of the strip,
+// sends nothing and leaves the focus where it was.
 func (t *tui) panColumn(step int) {
-	if t.snap == nil || !t.snap.Scroll || t.strip == nil {
+	if t.snap == nil || !t.snap.Scroll || t.strip == nil || len(t.stripOrder) == 0 {
 		return
 	}
-	w := 0
-	if r, ok := t.strip[t.snap.Focus]; ok {
-		w = layout.BoxRect(r, 1).W + t.stripGap
-	}
-	if w <= 0 {
-		w = layout.ColWidth(viewArea(t.snap).W) + t.stripGap
-	}
-	if !t.setPan(t.panTo + step*w) {
+	if t.stripTotal <= viewArea(t.snap).W {
+		// Every column is on screen, so there is no column to pan to.
 		t.disarm()
 		return
 	}
-	// The camera lands on the column panColumnIndex names, and the focus goes
-	// with it. The target is the rest the pan is walking to, so the column is
-	// named before the ease draws it: the operator asked for one column, not
-	// for whatever the ease passes through.
-	if i := t.panColumnIndexAt(t.panTo); i >= 0 && i < len(t.stripOrder) {
-		if id := t.stripOrder[i]; id != t.snap.Focus {
-			t.focusPane(id)
+	next := t.panColumnIndexAt(t.panTo) + step
+	if next < 0 || next >= len(t.stripOrder) {
+		t.disarm()
+		return
+	}
+	// The camera may already rest at the offset the next column parks at: at a
+	// share narrow enough that the strip clamp pins two columns to one offset,
+	// the walk still advances the column and the focus goes with it.
+	moved := t.setPan(t.parkPan(next))
+	if id := t.stripOrder[next]; id != t.snap.Focus {
+		t.focusPane(id)
+		if !moved {
+			t.dirty = true
 		}
 	}
 	t.disarm()
+}
+
+// parkPan is the offset that parks column i at the view's left edge, clamped so
+// neither end of the strip opens a blank column. It is the offset the focus
+// rule answers for that column, so the place a pan comes to rest and the place
+// the focus follow aims at are one number.
+func (t *tui) parkPan(i int) int {
+	if i < 0 || i >= len(t.stripOrder) {
+		return 0
+	}
+	area := viewArea(t.snap)
+	x := layout.BoxRect(t.strip[t.stripOrder[i]], 1).X
+	return layout.StripPan(x-area.X, t.stripTotal, area.W)
 }
 
 // focusPane asks the session to focus a pane, the way a rail click does: the
@@ -289,21 +304,24 @@ func (t *tui) panInfo() string {
 func (t *tui) panColumnIndex() int { return t.panColumnIndexAt(t.pan) }
 
 // panColumnIndexAt is the one column rule, read at an offset: the column whose
-// left edge sits nearest the view's left edge at off. The PAN row reads it at
-// the drawn pan, and a pan reads it at the target it lands on, so the row and
-// the focus cannot disagree.
+// parked offset sits nearest off, the first of them when two share one, because
+// a narrow share clamps the last columns to the same offset. The PAN row reads
+// it at the drawn pan, and a pan reads it at the target it lands on, so the row
+// and the focus cannot disagree.
 func (t *tui) panColumnIndexAt(off int) int {
 	if len(t.stripOrder) == 0 {
 		return 0
 	}
-	viewL := viewArea(t.snap).X
 	best, bestD := 0, math.MaxInt
-	for i, id := range t.stripOrder {
-		d := layout.BoxRect(t.strip[id], 1).X - off - viewL
+	for i := range t.stripOrder {
+		d := t.parkPan(i) - off
 		if d < 0 {
 			d = -d
 		}
-		if d < bestD {
+		// Two columns pinned to one offset by the clamp: the focused column of
+		// the two is the one the camera rests on, so the row reads it and a pan
+		// from it advances to the other.
+		if d < bestD || (d == bestD && t.stripOrder[i] == t.snap.Focus) {
 			best, bestD = i, d
 		}
 	}

@@ -15,10 +15,18 @@ import (
 
 // scrollSnap builds the snapshot a server sends in scroll mode: one column per
 // pane at absolute strip X, from the server's own geometry, so the client is
-// tested against the shape it really receives.
+// tested against the shape it really receives. It is the default share, where
+// one column fills the view.
 func scrollSnap(cols, rows, rail int, ids ...string) *wire.Snapshot {
+	return shareSnap(cols, rows, rail, layout.DefaultColShare, ids...)
+}
+
+// shareSnap is scrollSnap at a column share, the way the server's scroll-size
+// config sizes the strip: the same geometry with each column at that share of
+// the pane area. A share below 100 fits more than one column in the view.
+func shareSnap(cols, rows, rail, share int, ids ...string) *wire.Snapshot {
 	area := layout.PaneAreaForWithTabBar(cols, rows, rail)
-	s := layout.NewStrip(ids, area.W)
+	s := layout.NewStrip(ids, area.W, share)
 	raw := map[string]layout.Rect{}
 	layout.StripRects(s, area, s.Gap, 0, raw)
 	snap := &wire.Snapshot{Cols: cols, Rows: rows, Rail: rail, Focus: ids[0], Scroll: true}
@@ -738,4 +746,218 @@ func TestPanFocusAnswerLandsWithoutASecondEase(t *testing.T) {
 	// The answering snapshot focuses the column the pan already landed on, so
 	// the pan's own focus and the focus follow agree and nothing is re-sent.
 	testutil.NoMsg(t, got)
+}
+
+// shareTUI is a scroll mode five column client at a column share, focused on
+// the named pane, over a real net.Pipe so a test can read the focus requests a
+// pan sends and answer them the way the server does.
+func shareTUI(t *testing.T, share int, focus string) (*tui, chan wire.Msg) {
+	t.Helper()
+	tu, got := scrollPointerTUI(t)
+	tu.apply(wire.Msg{Type: "snapshot", Snap: shareSnap(100, 30, 0, share, camIDs...)})
+	// The focus the fixture opens on, landed before the test starts.
+	answer := shareSnap(100, 30, 0, share, camIDs...)
+	answer.Focus = focus
+	tu.apply(wire.Msg{Type: "snapshot", Snap: answer})
+	landPan(tu)
+	return tu, got
+}
+
+// answerFocus is the server's answer to a pan's focus request: the snapshot
+// naming the pane the pan focused, applied the way a live client sees it.
+func answerFocus(tu *tui, share int, focus string) {
+	snap := shareSnap(100, 30, 0, share, camIDs...)
+	snap.Focus = focus
+	tu.apply(wire.Msg{Type: "snapshot", Snap: snap})
+	landPan(tu)
+}
+
+// panPark is the offset a column parks at: its box left edge on the view's left
+// edge, clamped so the strip does not open a blank column at either end.
+func panPark(tu *tui, id string) int {
+	area := viewArea(tu.snap)
+	return layout.StripPan(layout.BoxRect(tu.strip[id], 1).X-area.X, tu.stripTotal, area.W)
+}
+
+// TestPanAtShare50ParksColumnAtTheLeftEdge: at scroll-size 50 two columns fit in
+// the view. A pan-right from the first column parks the second column at the
+// view's left edge, the answering snapshot does not move the camera back, and
+// the PAN row reads the column the camera landed on.
+func TestPanAtShare50ParksColumnAtTheLeftEdge(t *testing.T) {
+	t.Parallel()
+	for _, share := range []int{50, 33} {
+		tu, got := shareTUI(t, share, "w1p1")
+		area := viewArea(tu.snap)
+		want := panPark(tu, "w1p2")
+		if want <= 0 {
+			t.Fatalf("share %d: the fixture does not pan at all: park %d", share, want)
+		}
+		tu.panColumn(1)
+		oneFocus(t, got, "w1p2")
+		landPan(tu)
+		if tu.panTo != want || tu.pan != want {
+			t.Fatalf("share %d: a pan-right parked the camera at %d/%d, want %d",
+				share, tu.pan, tu.panTo, want)
+		}
+		col := layout.BoxRect(tu.strip["w1p2"], 1)
+		if got := col.X - tu.pan; got != area.X {
+			t.Fatalf("share %d: the column sits at %d, want the view's left edge %d",
+				share, got, area.X)
+		}
+		// The server answers the focus request with the snapshot it sends. The
+		// camera must not move: the pan and the focus rule park one place.
+		answerFocus(tu, share, "w1p2")
+		if tu.panTo != want || tu.pan != want || tu.panEasing() {
+			t.Fatalf("share %d: the answering snapshot moved the camera to %d/%d, want %d at rest",
+				share, tu.pan, tu.panTo, want)
+		}
+		if row := tu.panInfo(); row != "PAN 2/5" {
+			t.Fatalf("share %d: the PAN row reads %q, want PAN 2/5", share, row)
+		}
+	}
+}
+
+// TestPanWalkAtShare50: five pan-rights at scroll-size 50 walk the columns 1 to
+// 5, each press landing on the next column with the answering snapshot leaving
+// the camera where it is, and five pan-lefts walk back to the first. A press
+// past the last column at the strip clamp still advances the focus, so the walk
+// reaches the last column even when two of them share one offset.
+func TestPanWalkAtShare50(t *testing.T) {
+	t.Parallel()
+	tu, got := shareTUI(t, 50, "w1p1")
+	walk := func(step int, want []string) {
+		for _, id := range want {
+			tu.panColumn(step)
+			oneFocus(t, got, id)
+			landPan(tu)
+			answerFocus(tu, 50, id)
+			if want := panPark(tu, id); tu.pan != want || tu.panTo != want {
+				t.Fatalf("the walk rested at %d/%d on %s, want %d", tu.pan, tu.panTo, id, want)
+			}
+			if row := tu.panInfo(); row != "PAN "+fmt.Sprintf("%d/5", indexOf(camIDs, id)+1) {
+				t.Fatalf("the PAN row reads %q on %s", row, id)
+			}
+		}
+	}
+	walk(1, []string{"w1p2", "w1p3", "w1p4", "w1p5"})
+	// A fifth pan-right at the last column cannot move the column and asks for
+	// nothing.
+	tu.panColumn(1)
+	if row := tu.panInfo(); row != "PAN 5/5" {
+		t.Fatalf("a pan-right at the last column read %q, want PAN 5/5", row)
+	}
+	testutil.NoMsg(t, got)
+	walk(-1, []string{"w1p4", "w1p3", "w1p2", "w1p1"})
+	// At the first column a pan-left cannot move and asks for nothing.
+	tu.panColumn(-1)
+	if row := tu.panInfo(); row != "PAN 1/5" {
+		t.Fatalf("a pan-left at the first column read %q, want PAN 1/5", row)
+	}
+	testutil.NoMsg(t, got)
+}
+
+// TestPanAtShare100Unchanged: at the default share nothing about the pan or the
+// focus follow changes: one column fills the view and a step parks the next
+// column at the left edge.
+func TestPanAtShare100Unchanged(t *testing.T) {
+	t.Parallel()
+	tu, got := shareTUI(t, 100, "w1p1")
+	step := cameraStep(tu, "w1p1")
+	for i, id := range camIDs[1:4] {
+		tu.panColumn(1)
+		oneFocus(t, got, id)
+		landPan(tu)
+		answerFocus(tu, 100, id)
+		want := (i + 1) * step
+		if tu.pan != want || tu.panTo != want || tu.panEasing() {
+			t.Fatalf("at share 100 the step to %s rested at %d/%d, want %d at rest",
+				id, tu.pan, tu.panTo, want)
+		}
+		if row := tu.panInfo(); row != fmt.Sprintf("PAN %d/5", i+2) {
+			t.Fatalf("at share 100 the PAN row reads %q on %s", row, id)
+		}
+	}
+}
+
+// TestNarrowStripNeverPans: a strip the view holds whole has nothing off screen
+// to park, so a focus anywhere leaves the camera at 0 and a pan sends nothing.
+func TestNarrowStripNeverPans(t *testing.T) {
+	t.Parallel()
+	area := layout.PaneAreaForWithTabBar(100, 30, 0)
+	ids := []string{"w1p1", "w1p2"}
+	s := layout.NewStrip(ids, area.W, 25)
+	if layout.StripWidth(s, s.Gap) > area.W {
+		t.Fatalf("the fixture strip is wider than the view, so it is not the narrow case")
+	}
+	mk := func(focus string) *wire.Snapshot {
+		raw := map[string]layout.Rect{}
+		layout.StripRects(s, area, s.Gap, 0, raw)
+		snap := &wire.Snapshot{Cols: 100, Rows: 30, Rail: 0, Focus: focus, Scroll: true}
+		for _, id := range ids {
+			snap.Panes = append(snap.Panes, wire.PaneInfo{ID: id, Rect: raw[id]})
+		}
+		return snap
+	}
+	tu, got := scrollPointerTUI(t)
+	tu.apply(wire.Msg{Type: "snapshot", Snap: mk("w1p1")})
+	for _, id := range ids {
+		tu.apply(wire.Msg{Type: "snapshot", Snap: mk(id)})
+		landPan(tu)
+		if tu.pan != 0 || tu.panTo != 0 {
+			t.Fatalf("a strip inside the view parked the camera at %d/%d for %s",
+				tu.pan, tu.panTo, id)
+		}
+	}
+	// A pan on a strip the view holds whole moves nothing and asks the session
+	// for nothing, in either direction.
+	for _, step := range []int{1, -1} {
+		tu.panColumn(step)
+		landPan(tu)
+		if tu.pan != 0 || tu.panTo != 0 {
+			t.Fatalf("a pan %d on a strip inside the view moved the camera to %d/%d",
+				step, tu.pan, tu.panTo)
+		}
+	}
+	testutil.NoMsg(t, got)
+}
+
+// TestRailClickParksTheColumnAtShare50: at scroll-size 50 a rail click answers
+// with a snapshot naming another column, and the focus rule parks that column at
+// the view's left edge, the same place a pan would land it.
+func TestRailClickParksTheColumnAtShare50(t *testing.T) {
+	t.Parallel()
+	tu, _ := shareTUI(t, 50, "w1p1")
+	for _, id := range []string{"w1p3", "w1p2", "w1p5"} {
+		answerFocus(tu, 50, id)
+		want := panPark(tu, id)
+		if tu.pan != want || tu.panTo != want {
+			t.Fatalf("a rail click on %s parked the camera at %d/%d, want %d",
+				id, tu.pan, tu.panTo, want)
+		}
+		col := layout.BoxRect(tu.strip[id], 1)
+		area := viewArea(tu.snap)
+		// The column is wholly inside the view, and sits on the left edge
+		// unless the strip clamp stopped the park short, the way it does at the
+		// far end where no blank column may show.
+		if left, right := col.X-tu.pan, col.X-tu.pan+col.W; left < area.X || right > area.X+area.W {
+			t.Fatalf("a rail click on %s left its column at %d..%d, outside the view %d..%d (pan %d)",
+				id, left, right, area.X, area.X+area.W, tu.pan)
+		}
+		if want != layout.StripPan(1<<20, tu.stripTotal, area.W) {
+			if got := col.X - tu.pan; got != area.X {
+				t.Fatalf("a rail click on %s left its column at %d, want the view's left edge %d",
+					id, got, area.X)
+			}
+		}
+	}
+}
+
+// indexOf is a pane's place in a fixed list of ids, or -1.
+func indexOf(ids []string, id string) int {
+	for i, x := range ids {
+		if x == id {
+			return i
+		}
+	}
+	return -1
 }

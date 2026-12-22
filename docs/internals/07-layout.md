@@ -316,7 +316,11 @@ gap. Y and H are the whole area, so every column spans the full view height. A
 column wholly left of the area or wholly right of it still gets its rect: the
 strip runs past the screen edge and nothing is dropped. `StripWidth` is the whole
 width, `StripPan` clamps an offset into `[0, max(0, total-viewWidth)]`, and
-`StripEnsureVisible` returns the least pan that puts one column inside the view
+`StripEnsureVisible` is the focus rule: the offset that parks the focused column
+at the view's left edge, the same offset a pan step lands on, so a pan, a
+`focus-dir`, a rail click and a wheel notch all come to rest in one place. A
+column wider than the view pins its left edge there too, and a strip no wider
+than the view keeps offset zero because every column is already on screen
 (`internal/layout/strip.go#StripWidth`,
 `internal/layout/strip.go#StripPan`,
 `internal/layout/strip.go#StripEnsureVisible`).
