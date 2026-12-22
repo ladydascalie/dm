@@ -123,7 +123,7 @@ func cutWorktree(repo, base, branch, path string, create bool) error {
 
 // EnsureWorktree cuts or attaches a lane's worktree and reports what it found.
 func EnsureWorktree(repo, base, encounter, minion, path string) (LaneCut, error) {
-	branch := encounter + "/" + minion
+	branch := FindLaneBranch(repo, encounter, minion)
 	lane := LaneCut{Path: path, Branch: branch}
 	if _, err := os.Stat(path); err == nil {
 		if err := fillLaneFacts(repo, base, &lane); err != nil {
@@ -136,11 +136,14 @@ func EnsureWorktree(repo, base, encounter, minion, path string) (LaneCut, error)
 		lane.Ahead = commitsAhead(repo, base, branch)
 		if lane.Ahead == 0 {
 			// No unique commits: the branch holds no work that base lacks, so
-			// replace it and start from base.
+			// replace it and start from base. The dead branch is gone, so the
+			// fresh cut takes the current shape.
 			if _, err := GitRun(repo, "branch", "-D", branch); err != nil {
 				return lane, err
 			}
 			lane.Recreated = true
+			branch = LaneBranch(encounter, minion)
+			lane.Branch = branch
 		} else {
 			lane.Resumed = true
 			create = false
@@ -168,6 +171,9 @@ func commitsAhead(repo, base, branch string) int {
 }
 
 func fillLaneFacts(repo, base string, lane *LaneCut) error {
+	// lane.Branch is the branch the lane recorded, resolved by the caller: a
+	// lane cut before the ai/ prefix holds the legacy shape, so recomputing it
+	// here would read a branch that does not exist.
 	head, err := GitRun(repo, "rev-parse", "--short", "refs/heads/"+lane.Branch)
 	if err != nil {
 		return err
