@@ -32,6 +32,7 @@ import (
 	"dm/internal/browser"
 	"dm/internal/clidoc"
 	"dm/internal/paths"
+	"dm/internal/pidsig"
 	"dm/internal/sin"
 )
 
@@ -235,12 +236,12 @@ func mcpStop(c *cmdFlags) error {
 	if err != nil || !pidAlive(pidPath) {
 		return fmt.Errorf("mcp stop: session %q is served at %s but no live pid is recorded in %s", session, sock, pidPath)
 	}
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+	if err := pidsig.Signal(pid, syscall.SIGTERM); err != nil {
 		return fmt.Errorf("mcp stop: %w", err)
 	}
 	if !mcpGoneWithin(pid, mcpStopWait) {
 		// The polite stop was ignored, so the process goes anyway.
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+		_ = pidsig.Signal(pid, syscall.SIGKILL)
 		if !mcpGoneWithin(pid, mcpStopWait) {
 			return fmt.Errorf("mcp stop: pid %d survived SIGKILL", pid)
 		}
@@ -512,11 +513,7 @@ func mcpGoneWithin(pid int, wait time.Duration) bool {
 // mcpProcessAlive reports whether a pid exists. Only ESRCH settles it, so a
 // pid this process may not signal still counts as alive.
 func mcpProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return pidsig.Alive(pid)
 }
 
 // mcpLogNote names the start's log and repeats its last lines, so a failure

@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"dm/internal/pane"
+	"dm/internal/pidsig"
 	"dm/internal/wire"
 
 	"dm/internal/ptyspawn"
@@ -278,6 +279,6 @@ func (f *floatProc) markDead() bool {
 // kill fail with ESRCH, which is the answer we want anyway.
 func (f *floatProc) signalGroup() {
 	if f.cmd != nil && f.cmd.Process != nil {
-		_ = syscall.Kill(-f.cmd.Process.Pid, syscall.SIGKILL)
+		_ = pidsig.SignalGroup(f.cmd.Process.Pid, syscall.SIGKILL)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"dm/internal/dispatch"
 	"dm/internal/fleet"
+	"dm/internal/pidsig"
 	"dm/internal/plan"
 	"dm/internal/testutil"
 	"errors"
@@ -481,7 +482,7 @@ func TestAnInterruptedLandSaysSoAndExitsNotZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForPid(t, pidFile) // the gate is running now
-	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != nil {
+	if err := pidsig.SignalGroup(cmd.Process.Pid, syscall.SIGTERM); err != nil {
 		t.Fatalf("signal the land: %v", err)
 	}
 	stopped := make(chan error, 1)

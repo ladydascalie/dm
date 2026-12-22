@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"dm/internal/pidsig"
 )
 
 // TestRunHelper is the supervisor's own process for startSupervisor: it runs
@@ -107,10 +109,10 @@ func TestRunListsALiveRecordWhileTheChildRuns(t *testing.T) {
 	if len(rec.Argv) != 3 || rec.Argv[0] != "sh" {
 		t.Fatalf("argv = %q, want the command as received", rec.Argv)
 	}
-	if err := syscall.Kill(rec.PID, 0); err != nil {
-		t.Fatalf("the recorded pid %d is not running: %v", rec.PID, err)
+	if !pidsig.Alive(rec.PID) {
+		t.Fatalf("the recorded pid %d is not running", rec.PID)
 	}
-	t.Cleanup(func() { _ = syscall.Kill(rec.PID, syscall.SIGKILL) })
+	t.Cleanup(func() { _ = pidsig.Signal(rec.PID, syscall.SIGKILL) })
 	// Kill the supervisor outright: it cannot remove its record, so the file
 	// stays and the lock dies with the only process that held it. The command
 	// outlives it, which is the stale record this test is about.

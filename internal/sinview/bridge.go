@@ -530,12 +530,18 @@ type sweepRow struct {
 // and the pane is spared. That is the safe direction: a sweep that cannot prove
 // an owner is dead must not close its pane. holdsFile answers "cannot check" for
 // a host with no fd question to ask, and lsof missing from PATH is one such host.
+//
+// The existence test is strict on purpose: any error, EPERM included, reads as
+// dead. An owner mark names this user's own sin process, so a pid this user may
+// not signal is not an owner. pidsig.Alive answers the other way (EPERM means
+// alive), which is right for a foreign process and wrong for an owner mark.
 func ownerAlive(o owner) bool {
 	if o.pid <= 0 {
 		return false
 	}
 	// Signal 0 asks whether the process exists without touching it.
-	if err := syscall.Kill(o.pid, 0); err != nil {
+	p, err := os.FindProcess(o.pid)
+	if err != nil || p.Signal(syscall.Signal(0)) != nil {
 		return false
 	}
 	held, known := holdsFile(o.pid, o.log)

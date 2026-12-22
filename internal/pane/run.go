@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dm/internal/paths"
+	"dm/internal/pidsig"
 	"dm/internal/vt"
 	"dm/internal/wire"
 
@@ -250,7 +251,7 @@ func (p *paneProc) reapOrphans(own os.FileInfo) {
 func (p *paneProc) reap(reason string) {
 	log.Printf("pane %s: %s, stopping", p.id, reason)
 	if _, cmd := p.shellProc(); cmd != nil && cmd.Process != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = pidsig.SignalGroup(cmd.Process.Pid, syscall.SIGKILL)
 	}
 	os.Exit(0)
 }

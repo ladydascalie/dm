@@ -6,12 +6,12 @@ package sin
 import (
 	"bytes"
 	"context"
-	"errors"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"dm/internal/pidsig"
 )
 
 // mcpCallConfig is one fake server in the file and nothing else.
@@ -137,7 +137,7 @@ func TestMCPCallLeavesNoProcess(t *testing.T) {
 		t.Fatal("call = nil, want a timeout")
 	}
 	pid := readMCPHelperPID(t, pidFile)
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Errorf("pid %d survives the door: %v", pid, err)
+	if pidsig.Alive(pid) {
+		t.Errorf("pid %d survives the door", pid)
 	}
 }

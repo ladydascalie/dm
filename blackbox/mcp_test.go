@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 
 	"dm/internal/paths"
+	"dm/internal/pidsig"
 )
 
 // mcpHostPIDs lists the processes serving root's pool as `dm mcp serve`, read
@@ -121,8 +121,8 @@ func TestMCPPoolEnsureTwiceThenStop(t *testing.T) {
 	if !mcpServeArgv(foreignArgs) {
 		t.Fatalf("the foreign host does not look like a pool host: %q", foreignArgs)
 	}
-	if err := syscall.Kill(foreign, 0); err != nil {
-		t.Fatalf("the foreign host is not running: %v", err)
+	if !pidsig.Alive(foreign) {
+		t.Fatal("the foreign host is not running")
 	}
 
 	// sin's state root for its own log, so nothing lands in the operator's home.
@@ -185,8 +185,8 @@ func TestMCPPoolEnsureTwiceThenStop(t *testing.T) {
 		t.Errorf("hosts survived the stop: %v", hosts)
 	}
 	// The stranger was never this harness's, so the stop left it running.
-	if err := syscall.Kill(foreign, 0); err != nil {
-		t.Errorf("the stop took the foreign host: %v", err)
+	if !pidsig.Alive(foreign) {
+		t.Error("the stop took the foreign host")
 	}
 
 	// A second stop says plainly that there is nothing to stop.

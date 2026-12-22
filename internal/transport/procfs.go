@@ -1,14 +1,15 @@
 package transport
 
 import (
-	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"dm/internal/pidsig"
 )
 
 // lockHolderPIDs returns the pids that have the session's lock file open. It
@@ -81,14 +82,16 @@ func childPIDs(pid int) []int {
 	return out
 }
 
-// readPID reads a pid file. A missing or malformed file is not a pid.
+// readPID reads a pid file. A missing or malformed file is not a pid, and
+// neither is a value above math.MaxInt32: the kernel reads a pid as a 32-bit
+// signed int, so 4294967295 would wrap to -1.
 func readPID(path string) (int, bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, false
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || pid <= 0 {
+	if err != nil || pid <= 0 || pid > math.MaxInt32 {
 		return 0, false
 	}
 	return pid, true
@@ -98,7 +101,7 @@ func readPID(path string) (int, bool) {
 // another user answers EPERM, which still means it is alive. A zombie has
 // exited and only waits to be reaped, so it is not alive.
 func processAlive(pid int) bool {
-	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
+	if !pidsig.Alive(pid) {
 		return false
 	}
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))

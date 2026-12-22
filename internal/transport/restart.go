@@ -2,6 +2,7 @@ package transport
 
 import (
 	"dm/internal/paths"
+	"dm/internal/pidsig"
 	"dm/internal/wire"
 	"errors"
 	"fmt"
@@ -103,7 +104,7 @@ func stopLockHolders(dir, name string) {
 		if !isDMProcess(pid, "__server") || !serverForSession(pid, name) {
 			continue
 		}
-		_ = syscall.Kill(pid, syscall.SIGKILL)
+		_ = pidsig.Signal(pid, syscall.SIGKILL)
 		waitGone(pid, time.Second)
 	}
 }
@@ -136,10 +137,10 @@ func stopServer(dir string) {
 	if !isDMProcess(pid, "__server") {
 		return
 	}
-	_ = syscall.Kill(pid, syscall.SIGTERM)
+	_ = pidsig.Signal(pid, syscall.SIGTERM)
 	if waitGone(pid, 2*time.Second) {
 		return
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = pidsig.Signal(pid, syscall.SIGKILL)
 	waitGone(pid, time.Second)
 }

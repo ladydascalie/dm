@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1553,6 +1554,21 @@ func TestOwnerAliveSparesWhatItCannotProve(t *testing.T) {
 	}
 	if !ownerAlive(o) {
 		t.Fatal("a live pid whose fd question cannot be answered read as dead; the sweep would close a live pane")
+	}
+}
+
+// TestOwnerAliveReadsAnUnsignalablePidAsDead pins the strict existence test an
+// owner mark needs. Owner marks name this user's own sin process, so a pid this
+// user may not signal is not an owner. pidsig.Alive answers the other way (EPERM
+// means alive), which is right for a foreign process and wrong here: pid 1 read
+// as alive would spare a pane whose owner is gone.
+func TestOwnerAliveReadsAnUnsignalablePidAsDead(t *testing.T) {
+	p, err := os.FindProcess(1)
+	if err == nil && p.Signal(syscall.Signal(0)) == nil {
+		t.Skip("this user may signal pid 1, so the EPERM premise does not hold")
+	}
+	if ownerAlive(owner{pid: 1, log: "/state/x.jsonl"}) {
+		t.Fatal("ownerAlive(pid 1) = true; a pid this user may not signal is not an owner")
 	}
 }
 
