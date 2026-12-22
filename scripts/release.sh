@@ -21,6 +21,12 @@
 # executable: a cgroup with a narrow cpuset. CPUQuota is a no-op on this kernel
 # (sched_ext), so AllowedCPUs is the knob that binds. A tree without the wrapper
 # says so and runs the capped go test alone.
+#
+# The gate also takes the machine-wide suite lock through scripts/test-lock.sh
+# when that script is executable, so a release gate and a make test cannot run
+# beside each other: the lock is per machine, the cgroup is per run. TEST_LOCK_WAIT
+# and the holder line are the same ones make test uses (docs/guide/dev.md). A
+# tree without the lock script says so and runs the bounded gate alone.
 set -euo pipefail
 
 say() { printf 'release: %s\n' "$*"; }
@@ -257,6 +263,12 @@ page_step() {
 # cpuset, because CPUQuota is a no-op under sched_ext on this kernel. When the
 # script is there the gate runs through it. A tree without it (an older
 # checkout, a fixture) runs the capped go test alone, and says so.
+#
+# The same goes for scripts/test-lock.sh, the machine-wide suite lock: the
+# cgroup bounds one run, the lock serialises two, so the gate takes both. The
+# lock wraps the scope (lock outside, scope inside): a second run waits on the
+# lock before it starts a cgroup of its own. A tree without the lock script
+# still runs the bounded gate.
 gate_step() {
 	if ! want_step gate; then
 		return 0
@@ -266,6 +278,11 @@ gate_step() {
 		cmd=(scripts/test-scope.sh "${cmd[@]}")
 	else
 		printf 'release: gate: scripts/test-scope.sh is absent, so this run is UNBOUNDED and may take every core\n' >&2
+	fi
+	if [ -x scripts/test-lock.sh ]; then
+		cmd=(scripts/test-lock.sh "${cmd[@]}")
+	else
+		printf 'release: gate: scripts/test-lock.sh is absent, so this gate may run beside another suite\n' >&2
 	fi
 	if ! "${cmd[@]}" >"$tmp/gate.log" 2>&1; then
 		report_failures "$tmp/gate.log" "release: gate:"

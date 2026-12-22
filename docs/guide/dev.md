@@ -384,6 +384,51 @@ does not refuse a second run. Two worktrees of one repo can both run, and
 A run started without `dm dev` is invisible to `dm dev ls`. `dm dev port` names
 it.
 
+## Tests
+
+One suite runs at a time per machine. `make test` takes an exclusive lock on
+`$DM_STATE/test.lock` before it starts, so two panes running the suite cannot
+overlap: a second run waits, prints one line naming the holder (its pid, how
+long it has held the lock and its command) and takes the lock when the first
+run lets go. `TEST_LOCK_WAIT=0` refuses instead, naming the holder and saying
+how to wait. The wait is bounded at ten minutes, and a holder that dies has its
+lock dropped by the kernel, so a killed run cannot wedge the box. A script that
+runs the suite takes the same lock with `scripts/test-lock.sh <command>`.
+
+The wrapper runs your command as a child so its daemons do not inherit the
+lock. That means a `kill -9` on the wrapper's own pid frees the lock while the
+command keeps running, so the wrapper records the child's pid and start time in
+the holder line and the next run refuses, naming the orphan to kill, until it
+is gone. A finished run clears the child from the line, so only a run that was
+killed leaves one behind. A `kill -TERM` or a Ctrl-C forwards to the command,
+so use that instead of `kill -9`.
+
+There is a few-millisecond gap between the wrapper starting its child and
+recording it. A `kill -9` in that gap cannot say whether a command was started,
+so the wrapper writes a provisional holder line first and the next run fails
+closed on it: it refuses, names the dead wrapper and the time, and tells you to
+look for a child started then with `ps -eo pid,ppid,lstart,args`. It cannot say
+for certain; if nothing matches, remove `$DM_STATE/test.lock` and run again. A
+clean run, including one that exits non-zero or is killed with `kill -TERM`,
+never leaves that provisional line, so this refusal only follows a `kill -9`.
+
+`make test` is also capped at `TEST_PARALLEL` (2 by default): `go test -p
+$(TEST_PARALLEL) -parallel $(TEST_PARALLEL)`, so a run leaves the machine
+usable instead of taking every core. Raise it when you want speed over comfort,
+with `make test TEST_PARALLEL=16` to opt back out. The blackbox package builds
+dm once per run and hard links that one build into each harness, so 114
+harnesses cost one build and one 40 MB inode rather than 114 copies.
+
+Every suite run goes through `scripts/test-scope.sh`, which puts the whole run
+inside a systemd scope: `scripts/test-scope.sh go test ./internal/sin/`. Three
+knobs come from the environment, so a heavy run widens them without editing a
+file: `DM_TEST_CPUS` (the cpuset, default `0-3`), `DM_TEST_MEM` (the memory
+cap, default `1G`) and `DM_TEST_QUOTA` (the CPU quota, default `50%`). The
+cgroup is what bounds the run, not the Go flags: `-p` and `-parallel` cap the
+tests `go test` schedules but not the `go build` processes each test starts,
+and on this kernel `CPUQuota` does not bind at all because sched_ext with
+scx_lavd is loaded, so the cpuset is the knob that holds.
+
 ## Where the rest is
 
 - [Durability](durability.md) explains the state root and what survives in it.

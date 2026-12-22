@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -807,6 +808,129 @@ func (rv *recViewer) digest() string {
 	return b.String()
 }
 
+// buildCount counts every `go build` this test binary runs, so a test can
+// prove a second caller adds none.
+var buildCount atomic.Int64
+
+// The shared build: one build per test binary, in one directory under the
+// system temp root, linked into each caller's own temp dir.
+var (
+	sharedDMMu   sync.Mutex
+	sharedDMDir  string // created on the first build, removed by TestMain
+	sharedDMPath string // the one built binary, empty until built
+)
+
+// sharedDM builds this module's binary once and returns the path of that one
+// build. The package's tests run two directories below the module root.
+func sharedDM() (string, error) {
+	sharedDMMu.Lock()
+	defer sharedDMMu.Unlock()
+	if sharedDMPath != "" {
+		return sharedDMPath, nil
+	}
+	dir, err := os.MkdirTemp("", "dmbuild-server-")
+	if err != nil {
+		return "", err
+	}
+	sharedDMDir = dir
+	bin := filepath.Join(dir, "dm")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Dir = "../.."
+	buildCount.Add(1)
+	if out, err := build.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("build dm: %v\n%s", err, out)
+	}
+	sharedDMPath = bin
+	return bin, nil
+}
+
+// removeSharedDM removes the shared build directory. TestMain calls it after
+// the last test, so a run leaves nothing under the temp root.
+func removeSharedDM() {
+	sharedDMMu.Lock()
+	dir := sharedDMDir
+	sharedDMMu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+}
+
+// linkDM gives a test its own path to the shared build, by hard link so the
+// 40 MB file is one inode rather than one copy per caller. A link fails only
+// when the test's temp dir sits on another filesystem, and a copy is the only
+// way across. Nothing writes through the link in place: a test that replaces
+// its own path swaps that directory entry and leaves the shared inode alone.
+func linkDM(shared, dir string) (string, error) {
+	dst := filepath.Join(dir, "dm")
+	if err := os.Link(shared, dst); err == nil {
+		return dst, nil
+	}
+	info, err := os.Stat(shared)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(shared)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dst, data, info.Mode().Perm()); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// buildDM builds this module's binary. The build runs once per test binary;
+// this returns a link to it in the test's own temp dir.
+func buildDM(t *testing.T) string {
+	t.Helper()
+	shared, err := sharedDM()
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	bin, err := linkDM(shared, t.TempDir())
+	if err != nil {
+		t.Fatalf("link the shared build: %v", err)
+	}
+	return bin
+}
+
+// TestBuildOnce is the regression the shared build answers: a second caller
+// builds nothing. It is sequential on purpose, so no other test moves
+// buildCount while this one reads it.
+func TestBuildOnce(t *testing.T) {
+	a := buildDM(t)
+	first := buildCount.Load()
+	if first < 1 {
+		t.Fatal("buildDM did not build: the count is 0")
+	}
+	b := buildDM(t)
+	if got := buildCount.Load(); got != first {
+		t.Fatalf("a second buildDM moved the count from %d to %d: it must build once per test binary", first, got)
+	}
+	shared, err := sharedDM()
+	if err != nil {
+		t.Fatalf("shared build: %v", err)
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		t.Fatalf("stat %s: %v", a, err)
+	}
+	fb, err := os.Stat(b)
+	if err != nil {
+		t.Fatalf("stat %s: %v", b, err)
+	}
+	fs, err := os.Stat(shared)
+	if err != nil {
+		t.Fatalf("stat %s: %v", shared, err)
+	}
+	if !os.SameFile(fa, fs) || !os.SameFile(fb, fs) {
+		t.Fatal("the caller's binary is not a link to the shared build")
+	}
+	if a == b {
+		t.Fatalf("two callers share one path %s", a)
+	}
+}
+
 // dmNewSession builds the real dm binary and creates a session through `dm new`,
 // which is the launch path an operator uses: the server spawns the pane daemon
 // from its own executable, with the flags the server passes. It returns the
@@ -815,12 +939,7 @@ func (rv *recViewer) digest() string {
 func dmNewSession(t *testing.T, sess string) (bin, root, paneID string) {
 	t.Helper()
 	root = t.TempDir()
-	binPath := filepath.Join(root, "dm")
-	build := exec.Command("go", "build", "-o", binPath, ".")
-	build.Dir = "../.."
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build dm: %v\n%s", err, out)
-	}
+	binPath := buildDM(t)
 	env := append(withoutEnvVar(os.Environ(), "DM_STATE"), "DM_STATE="+root, "SHELL=/bin/sh")
 	run := func(args ...string) string {
 		t.Helper()

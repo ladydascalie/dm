@@ -13,5 +13,7 @@ import (
 // popup that leaves the terminal must not read as a live one.
 func TestMain(m *testing.M) {
 	_ = os.Setenv(notify.EnvTag, "TESTSUITE")
-	os.Exit(m.Run())
+	code := m.Run()
+	removeSharedDM()
+	os.Exit(code)
 }

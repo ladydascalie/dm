@@ -69,6 +69,7 @@ worktree-path = "{{ repo_path }}/../{{ repo }}.worktrees/{{ branch | sanitize }}
 	mustSetenv("GIT_COMMITTER_EMAIL", "test@example.com")
 	mustSetenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	code := m.Run()
+	removeSharedDungeon()
 	for _, path := range []string{dir, state} {
 		if err := os.RemoveAll(path); err != nil {
 			fmt.Fprintln(os.Stderr, err)

@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -19,18 +21,121 @@ import (
 	"dm/internal/pidsig"
 )
 
-// buildOnce builds the dm binary under test. The test package lives one
-// directory below the module root, so the build runs with Dir set to "..".
-func buildOnce(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "dm")
-	cmd := exec.Command("go", "build", "-o", bin, ".")
+// buildCount counts every `go build` this test binary runs. It is the
+// regression the shared build answers: a second harness adds none.
+var buildCount atomic.Int64
+
+// The shared build directory. The suite calls newHarness 114 times, and a
+// build per harness was 114 concurrent `go build` runs over the same package.
+// One directory holds one build per stamp, and each harness links to it.
+var (
+	buildMu    sync.Mutex
+	buildDir   string                // created on the first build, removed by TestMain
+	buildPaths = map[string]string{} // linker stamp -> binary in buildDir
+)
+
+// sharedBuild returns the path of the one build for a linker stamp, building it
+// on first use. An empty stamp is the dev build the tests run; any other value
+// is the version a release stamps, passed to the linker the way buildStamped
+// does it. The build runs from "..", the module root, as before.
+func sharedBuild(stamp string) (string, error) {
+	buildMu.Lock()
+	defer buildMu.Unlock()
+	if p, ok := buildPaths[stamp]; ok {
+		return p, nil
+	}
+	if buildDir == "" {
+		dir, err := os.MkdirTemp("", "dmbuild")
+		if err != nil {
+			return "", err
+		}
+		buildDir = dir
+	}
+	name := "dm"
+	if stamp != "" {
+		name = "dm-" + stamp
+	}
+	bin := filepath.Join(buildDir, name)
+	args := []string{"build", "-o", bin}
+	if stamp != "" {
+		args = append(args, "-ldflags", "-X dm/internal/version.Version="+stamp)
+	}
+	args = append(args, ".")
+	cmd := exec.Command("go", args...)
 	cmd.Dir = ".."
+	buildCount.Add(1)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
+		return "", fmt.Errorf("build %q: %v\n%s", stamp, err, out)
+	}
+	buildPaths[stamp] = bin
+	return bin, nil
+}
+
+// linkBin gives a test its own path to a shared binary, by hard link so the
+// 40 MB file is one inode and 114 harnesses cost 114 directory entries rather
+// than 4.5 GB of tmpfs. A link fails only when the test's temp dir sits on
+// another filesystem, and a copy is the only way across.
+//
+// The link is safe because it is its own directory entry: a test that replaces
+// the file with os.Rename, as restart_test.go does to install a stamped
+// binary over h.bin, swaps that one entry and leaves the shared inode alone.
+// TestBuildOnceRenameKeepsTheSharedInode proves it; nothing writes through a
+// link in place.
+func linkBin(shared, dir string) (string, error) {
+	dst := filepath.Join(dir, "dm")
+	if err := os.Link(shared, dst); err == nil {
+		return dst, nil
+	}
+	info, err := os.Stat(shared)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(shared)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dst, data, info.Mode().Perm()); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// testBin returns a path to the named build inside t's own temp dir: the dev
+// build for an empty stamp, a release stamp otherwise.
+func testBin(t *testing.T, stamp string) string {
+	t.Helper()
+	shared, err := sharedBuild(stamp)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	bin, err := linkBin(shared, t.TempDir())
+	if err != nil {
+		t.Fatalf("link the shared build: %v", err)
 	}
 	return bin
+}
+
+// buildOnce builds the dm binary under test. The test package lives one
+// directory below the module root, so the build runs with Dir set to "..". The
+// build itself runs once per test binary; this returns a link to it in t's
+// temp dir.
+func buildOnce(t *testing.T) string {
+	t.Helper()
+	return testBin(t, "")
+}
+
+// TestMain removes the shared build directory after the last test, so a run
+// leaves nothing under the temp root. A t.Cleanup at the build site would fire
+// when its own test ended, while other tests still link from the directory.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	buildMu.Lock()
+	dir := buildDir
+	buildMu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+	os.Exit(code)
 }
 
 // testEnv is the parent environment with every dm and XDG override removed,

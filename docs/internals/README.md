@@ -220,7 +220,7 @@ change over.
 
 | Command | What it proves |
 | --- | --- |
-| `go test ./...` | The tree builds and every unit and integration test passes. |
+| `make test` | The tree builds and every unit and integration test passes. It runs the suite under `scripts/test-scope.sh` (a systemd scope: cpuset, memory, quota) and `scripts/test-lock.sh` (one suite at a time per machine), so do not run a bare `go test ./...` on a desktop: it bounds neither. |
 | `go test ./internal/arch/...` | Every package sits in one layer and no import points upward. A failure names the importer, the import and the rule. |
 | `go test ./internal/archdoc/...` | The generated graph is current, the table in 11 matches the model, and every citation in this tree resolves to a declaration. |
 | `bash -n scripts/perf-tier3.sh` | The tier-3 harness parses. Its numbers are recorded, never gated. |
