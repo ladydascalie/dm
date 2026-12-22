@@ -11,6 +11,7 @@ import (
 	"dm/internal/client"
 	"dm/internal/pane"
 	"dm/internal/server"
+	"dm/internal/version"
 )
 
 func main() {
@@ -41,6 +42,11 @@ func main() {
 			return
 		case "__update-check":
 			client.RunUpdateCheck()
+			return
+		case "__version-compare":
+			// The release script asks the module's own comparator rather than
+			// carrying a second semver in bash. It prints -1, 0 or 1.
+			exit(versionCompare(args[1:]))
 			return
 		case "-h", "--help", "help":
 			if len(args) == 1 {
@@ -89,4 +95,16 @@ func exit(err error) {
 		fmt.Fprintln(os.Stderr, "dm:", err)
 		os.Exit(1)
 	}
+}
+
+// versionCompare is the `dm __version-compare <a> <b>` process role: print -1, 0
+// or 1 from version.Compare and exit 0. The release script uses it so the
+// version order it enforces is the module's own, not a second semver in bash.
+// It reads no file and touches no state.
+func versionCompare(args []string) error {
+	if len(args) != 2 || args[0] == "" || args[1] == "" {
+		return fmt.Errorf("__version-compare takes two versions, got %d", len(args))
+	}
+	fmt.Println(version.Compare(args[0], args[1]))
+	return nil
 }

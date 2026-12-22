@@ -42,8 +42,9 @@ func String() string {
 }
 
 // IsRelease reports whether v is a bare semantic version: three dot-separated
-// integers, then an optional "-prerelease" and an optional "+build". A leading
-// "v" is not part of the version; a stamp drops it.
+// integers, then an optional "-prerelease" or git-describe stamp, and an
+// optional "+build". A leading "v" is not part of the version; a stamp drops
+// it.
 func IsRelease(v string) bool {
 	_, ok := parse(v)
 	return ok
@@ -53,9 +54,13 @@ func IsRelease(v string) bool {
 //
 // A prerelease sorts below the release it belongs to, build metadata is
 // ignored, and each numeric field is compared as a number rather than a
-// string, so 0.2.0 is below 0.10.0. When either side does not parse, Compare
-// falls back to string inequality rather than guess: equal strings compare
-// equal, otherwise the result is the sign of the string comparison.
+// string, so 0.2.0 is below 0.10.0. A git-describe suffix, "<digits>-g<hex>",
+// is a distance past the base tag rather than a prerelease, so it sorts above
+// the release it was stamped from: the smaller distance is the older build,
+// and a stamp sits above a prerelease of its own base. When either side does
+// not parse, Compare falls back to string inequality rather than guess: equal
+// strings compare equal, otherwise the result is the sign of the string
+// comparison.
 func Compare(a, b string) int {
 	x, xok := parse(a)
 	y, yok := parse(b)
@@ -69,8 +74,14 @@ func Compare(a, b string) int {
 type parsed struct {
 	// numbers holds major, minor and patch.
 	numbers [3]int
-	// pre holds the prerelease identifiers, empty for a release.
+	// pre holds the prerelease identifiers, empty for a release. A describe
+	// stamp leaves it empty.
 	pre []string
+	// describe reports a git-describe stamp, "<distance>-g<hex>" after the
+	// base version, so the build sits past its base tag.
+	describe bool
+	// distance is the commit count of a describe stamp.
+	distance int
 }
 
 // parse takes a bare semantic version apart. It refuses a leading "v", a
@@ -95,6 +106,13 @@ func parse(v string) (parsed, bool) {
 		if pre == "" {
 			return p, false
 		}
+		// A git-describe suffix is a distance, not a prerelease: it says the
+		// build is that many commits past the base tag. Any other suffix is a
+		// prerelease and keeps the semver rule.
+		if d, ok := describeDistance(pre); ok {
+			p.describe, p.distance = true, d
+			pre = ""
+		}
 	}
 	fields := strings.Split(v, ".")
 	if len(fields) != len(p.numbers) {
@@ -114,6 +132,40 @@ func parse(v string) (parsed, bool) {
 		}
 	}
 	return p, true
+}
+
+// describeDistance takes apart a git-describe suffix: a run of digits, then
+// literally "-g", then one or more lowercase hex digits, and nothing after
+// them. A suffix of any other shape is a prerelease, not a describe stamp.
+func describeDistance(s string) (int, bool) {
+	i := strings.Index(s, "-g")
+	if i < 0 {
+		return 0, false
+	}
+	digits, hex := s[:i], s[i+len("-g"):]
+	if digits == "" {
+		return 0, false
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+	if hex == "" {
+		return 0, false
+	}
+	for _, r := range hex {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f':
+		default:
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
 }
 
 // identifiers reports whether s is a dot-separated list of legal prerelease or
@@ -150,12 +202,29 @@ func (p parsed) compare(other parsed) int {
 			return c
 		}
 	}
+	// The base numbers are equal, so the suffix decides. A git-describe stamp
+	// is a build past its base tag: above the release and above a prerelease
+	// of the same base. Any other suffix is a prerelease and sits below the
+	// release, as semver says.
 	switch {
-	case len(p.pre) == 0 && len(other.pre) == 0:
+	case p.bare() && other.bare():
 		return 0
-	case len(p.pre) == 0:
+	case p.bare():
+		if other.describe {
+			return -1
+		}
 		return 1
-	case len(other.pre) == 0:
+	case other.bare():
+		if p.describe {
+			return 1
+		}
+		return -1
+	case p.describe && other.describe:
+		// Two stamps on one base: the smaller distance is the older build.
+		return compareInt(p.distance, other.distance)
+	case p.describe:
+		return 1
+	case other.describe:
 		return -1
 	}
 	for i := 0; i < len(p.pre) && i < len(other.pre); i++ {
@@ -164,6 +233,12 @@ func (p parsed) compare(other parsed) int {
 		}
 	}
 	return compareInt(len(p.pre), len(other.pre))
+}
+
+// bare reports a version with nothing after the base numbers: neither a
+// prerelease nor a git-describe stamp.
+func (p parsed) bare() bool {
+	return len(p.pre) == 0 && !p.describe
 }
 
 // compareIdentifier orders two prerelease identifiers: numeric identifiers

@@ -9,10 +9,10 @@ each page.
 
 ## What this covers
 
-dm is one Go binary that runs as one of five process roles: the CLI and the
+dm is one Go binary that runs as one of seven process roles: the CLI and the
 client it becomes on an attach, the session server, one pane daemon per pane,
-the terminal probe, and the one-shot release check that an attach leaves
-behind. The three long-lived roles share a unix socket protocol and a state
+the terminal probe, the one-shot release check that an attach leaves behind,
+and the version comparator the release script asks. The three long-lived roles share a unix socket protocol and a state
 file, and nothing else. That split decides where a change belongs.
 
 The pages follow the code in the order the code runs: entry, state, protocol,
@@ -67,7 +67,7 @@ before any change that crosses a process.
    inference against soft, and the boundary that decides whether a knob belongs
    to dm, to the plan or to sin. Read it before you decide where a change goes.
 
-1. [Entry point](01-entry-point.md). Which word starts which of the six roles,
+1. [Entry point](01-entry-point.md). Which word starts which of the seven roles,
    who spawns whom, and where the files live. Read it to learn which process
    runs the code you are changing.
 2. [Lifecycle and state](02-lifecycle.md). The four nouns, the state file and

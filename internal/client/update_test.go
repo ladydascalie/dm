@@ -116,6 +116,31 @@ func TestUpdateNoticeText(t *testing.T) {
 	}
 }
 
+// TestUpdateNoticeQuietForABuildAheadOfTheLatest pins the downgrade the
+// describe shape prevents: a build stamped one commit past the cached release
+// is newer than that release, so the notice says nothing. Before the describe
+// rule the stamp parsed as a prerelease of 0.19.0, the cached 0.19.0 read as
+// newer, and the attach told the operator to downgrade. A build behind the
+// cached release still prints the line.
+func TestUpdateNoticeQuietForABuildAheadOfTheLatest(t *testing.T) {
+	now := time.Now()
+
+	t.Run("ahead of the cached latest", func(t *testing.T) {
+		dir := seedCache(t, updateCache{CheckedAt: now, Latest: "0.19.0"})
+		if got := updateNotice(dir, "0.19.0-1-g306f7fa1", now); got != "" {
+			t.Fatalf("updateNotice = %q, want no line for a build past the cached release", got)
+		}
+	})
+
+	t.Run("behind the cached latest", func(t *testing.T) {
+		dir := seedCache(t, updateCache{CheckedAt: now, Latest: "0.19.0"})
+		got := updateNotice(dir, "0.18.9", now)
+		if want := "dm 0.19.0 is out, run dm upgrade"; got != want {
+			t.Fatalf("updateNotice = %q, want %q", got, want)
+		}
+	})
+}
+
 // TestUpdateNoticeQuiet pins the four reasons the notice says nothing: an
 // unreadable cache, a current that is not a release, a latest that is not a
 // release, and a latest that is not newer.

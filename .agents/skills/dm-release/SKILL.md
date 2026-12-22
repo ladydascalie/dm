@@ -59,13 +59,41 @@ the next one.
 
 ## Prove the tarballs
 
+One command runs every proof and prints the three git commands that follow it:
+
 ```sh
-make release-check                       # version + release tests, then the four builds
-go test ./...                            # the repo check, golden docs included
-(cd out && sha256sum -c checksums.txt)   # four OK
-VERSION=<next> make dist                 # the same four with the real stamp
-bash scripts/release-notes.sh "$prev" "v<next>"   # read the body before it is public
+make release VERSION=<next>
 ```
+
+It checks the tag shape, the version order, the tree, the release page, the repo
+gate, the release contract tests, the four artifacts and the stamped installer.
+The first thing wrong stops it with the reason. It never tags and never pushes:
+it reads the remote with `git ls-remote` and `git fetch`, and writes nothing
+there. The operator's part is the three git commands its last step prints,
+then `gh run watch`: `git push origin main`,
+`git tag -a v<next> -m "dm v<next>"`, `git push origin v<next>`.
+`docs/internals/12-release.md` has the step table.
+
+The manual commands, for a reader who needs to run one at a time:
+
+```sh
+make release-check                                     # version + release tests, then the four builds
+scripts/test-scope.sh go test -p 2 -parallel 2 ./...   # the repo check, golden docs included
+(cd out && sha256sum -c checksums.txt)                 # four OK
+VERSION=<next> make dist                               # the same four with the real stamp
+bash scripts/release-notes.sh "$prev" "v<next>"        # read the body before it is public
+```
+
+Run the repo check through `scripts/test-scope.sh`, which is what `make release`
+does. `-p 2 -parallel 2` alone is not enough: it bounds the packages and the
+tests, not the `go build` processes a test spawns. A blackbox harness builds dm
+once, so an uncapped `./...` on a big machine starts dozens of builds at once.
+The wrapper puts the run in a cgroup with a narrow cpuset: `CPUQuota` is a
+no-op on this kernel (sched_ext), so `AllowedCPUs` is the knob that binds.
+
+`scripts/test-scope.sh` lands with the test-load encounter. On a branch without
+it, both the manual command and the `gate` step take the fallback: the gate
+prints that the run is UNBOUNDED and runs the capped `go test` alone.
 
 `make dist` writes `out/dm_<goos>_<goarch>.tar.gz` and `out/checksums.txt`, and
 removes `out/dm`. A refused pair means the matrix disagrees with
@@ -96,6 +124,10 @@ The run ends with four tarballs on the run and no release.
 
 ## Cut the tag
 
+`make release VERSION=<next>` passes its checks and prints these, in this
+order. Run them last, after the script's last line. Tagging and pushing are the
+operator's part: no agent runs them.
+
 ```sh
 git push origin main
 git tag -a "v<next>" -m "dm v<next>"
@@ -108,6 +140,12 @@ The branch push comes first, so the tag names a commit the remote already holds.
 The tag shape is strict: `v<major>.<minor>.<patch>`, optional prerelease and
 build suffixes, semver identifiers only, no leading zero. A name outside that
 grammar stops the job before any tarball exists.
+
+A checkout build is stamped from `git describe`, so one commit past the newest
+tag reads `0.19.0-1-g306f7fa1`. That names commits past the release, so
+`dm upgrade` reports it current rather than replacing it. `make install` writes
+that stamp. Only a build with no stamp at all, the one a plain `go build .`
+makes, reports `dev` and is replaced by the next `dm upgrade`.
 
 ## Verify the release
 
