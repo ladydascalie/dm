@@ -352,12 +352,24 @@ the target, and the pacer holds at its floor while the pan is still moving. A
 new target mid ease starts from the drawn offset.
 
 The wheel pans: the horizontal wheel with no modifier, and ctrl plus the
-vertical wheel, one column per notch, over the pane area only
-(`internal/client/client_camera.go#tui.panWheel`). The mux claims both before the
-event reaches a pane, so a pane that claims the mouse still loses the gesture. In
-tiled mode the wheel is the pane's scrollback, as before. `prefix H` and `prefix
-J` pan a column each way with no wheel at all. The status bar carries a PAN row
-with the column the camera is on and the column count
+vertical wheel, over the pane area only
+(`internal/client/client_camera.go#tui.panWheel`). One gesture pans one column,
+not one notch: the camera takes at most one pan step per gesture window of
+140ms, `panWindow`, which is `panEase` long, and it drops the notches that land
+inside the window rather than queueing them. A trackpad swipe or a fast wheel
+reports several notches for one gesture, and a gesture is one move. The first
+notch of a window decides the direction, so a left notch inside a right window
+is dropped and a jittery trackpad cannot cancel itself out and end still. A
+gesture is therefore at most one column of cells: a column's box width plus the
+gap, `ColWidth` of the view at the operator's `scroll-size` plus `StripGap`, and
+one notch or a hundred notches inside the window is that same one column. The
+mux claims the wheel before the event reaches a pane, so a pane that claims the
+mouse still loses the gesture, and a dropped notch is claimed too: the pane
+never sees it. In tiled mode the wheel is the pane's scrollback, as before.
+`prefix H` and `prefix J` pan a column each way with no wheel at all, and they
+are not throttled: they are discrete presses, so three in a row are three
+columns (`internal/client/client_camera.go#tui.panColumn`). The status bar
+carries a PAN row with the column the camera is on and the column count
 (`internal/client/client_camera.go#tui.panInfo`).
 
 The PoC leaves out column stacks, so there is one pane per column; per column

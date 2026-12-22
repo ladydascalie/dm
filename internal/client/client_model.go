@@ -392,6 +392,10 @@ type tui struct {
 	panTo   int
 	panFrom int
 	panAt   time.Time
+	// panWheelAt is when the last wheel gesture panned. The next notch inside
+	// panWindow is dropped, so one gesture over the strip is one column however
+	// many notches the terminal reports. Zero until the wheel first pans.
+	panWheelAt time.Time
 	// clock is the time source the pan ease reads. Nil is time.Now. A test
 	// drives the ease with a synthetic clock, so the arithmetic is pinned
 	// without a sleep.

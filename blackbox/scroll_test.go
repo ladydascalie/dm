@@ -380,6 +380,39 @@ func TestScrollViewport(t *testing.T) {
 		t.Fatalf("the third column is still on screen after panning back; pane area:\n%s", numberedRows(rows))
 	}
 
+	// A wheel gesture is one column, however many notches the terminal
+	// delivers: three horizontal notches in one write pan the strip one column
+	// further and focus the next column's pane, not three.
+	waitScrollFocus(t, h, session, order[0], "the first column's pane after two pan-lefts")
+	notch := fmt.Sprintf("\x1b[<67;%d;%dM", area.X+4, area.Y+4)
+	a.write(notch + notch + notch)
+	waitScroll(t, a, area, "read PAN 2/5 after a three notch gesture", func(_ []string) bool {
+		bar := scrollRows(a)[len(scrollRows(a))-1]
+		return strings.Contains(bar, "PAN 2/5")
+	})
+	rows = scrollClip(scrollRows(a), area)
+	t.Logf("after three horizontal notches in one write:\n%s", numberedRows(scrollRows(a)))
+	if bar := scrollRows(a)[len(scrollRows(a))-1]; !strings.Contains(bar, "PAN 2/5") {
+		t.Fatalf("the status bar reads %q after three notches in one write, want PAN 2/5", bar)
+	}
+	if scrollRowOf(rows, "COL-2") < 0 {
+		t.Fatalf("the second column is not on screen after three notches in one write; pane area:\n%s",
+			numberedRows(rows))
+	}
+	if scrollRowOf(rows, "COL-1") >= 0 || scrollRowOf(rows, "COL-3") >= 0 {
+		t.Fatalf("three notches in one write is not one column: pane area:\n%s", numberedRows(rows))
+	}
+	waitScrollFocus(t, h, session, order[1], "the second column's pane after three notches in one write")
+	if got := h.focus(session); got != order[1] {
+		t.Fatalf("the session focus is %s after three notches in one write, want the second column's pane %s",
+			got, order[1])
+	}
+	// Back to the first column, so the rest of the test starts where it did.
+	a.write(prefixKey + "H")
+	waitScroll(t, a, area, "returned to COL-1 after the wheel gesture", func(rows []string) bool {
+		return scrollRowOf(rows, "COL-1") >= 0
+	})
+
 	// Step 3: scroll-size is the operator's, so widening the share back to two
 	// columns shows two at once. The harness writes its own config, so the node
 	// is set there and the reload action applies it.
