@@ -115,7 +115,7 @@ at the first refusal:
 | order | the tag above every existing tag, through `version.Compare` | `dm __version-compare` says the new tag is not above the newest one, or `git fetch --tags` failed |
 | tree | a clean checkout on `main`, level with `origin/main` | `git status --porcelain` prints a line, the branch is another, or `main` differs from `origin/main` |
 | page | `docs/releases/v<next>.md` exists | the body is missing. The refusal prints the generated body to write from |
-| gate | `go test -p 2 -parallel 2 ./...` under `scripts/test-scope.sh` | any test fails. `-p` and `-parallel` do not bound the `go build` processes a test starts, so the gate runs inside the wrapper's cpuset; a tree without the wrapper prints that the run is unbounded and runs the capped test alone |
+| gate | `go test -p 2 -parallel 2 ./...` under `scripts/test-lock.sh` and `scripts/test-scope.sh` | any test fails. `-p` and `-parallel` do not bound the `go build` processes a test starts, so the gate runs inside the wrapper's cpuset, and under the machine-wide suite lock so it cannot run beside `make test`. A tree without either wrapper prints what is missing and runs what it has |
 | contracts | the release and version tests | the tag grammar, the matrix or the nav rows disagree |
 | artifacts | `make dist`, four checksum lines, the stamp inside the tarball | a digest, a count, or the version inside the linux tarball |
 | install | the workflow's stamp over `scripts/install.sh`, then `sh -n` | a stamp line is missing or the script does not parse |
@@ -142,7 +142,10 @@ value that names no step is refused rather than running nothing. `GATE_PARALLEL`
 caps the gate, `go test -p` and `-parallel` both take it, and it defaults to 2.
 `scripts/test-scope.sh` is the bound that holds: it wraps the gate in a cgroup
 with a narrow cpuset, because `CPUQuota` does not bind under sched_ext and
-`-p`/`-parallel` do not bound the builds a test spawns. A refused gate names
+`-p`/`-parallel` do not bound the builds a test spawns. `scripts/test-lock.sh`
+wraps that in the machine-wide suite lock, the same one `make test` takes, so a
+release gate and a suite run cannot overlap: the cgroup is per run, the lock is
+per machine. A refused gate names
 each failing package and the first assertion that failed, not the last lines of
 the log.
 

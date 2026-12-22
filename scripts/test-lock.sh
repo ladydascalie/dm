@@ -171,11 +171,20 @@ cmdline_of() {
 # line is one write(2) at offset 0 of a small record, so the file always holds
 # one run's complete line or the other, never nothing.
 #
-# Padding: the new line is space padded to at least the length of the old one,
-# so a shorter line completely covers the longer line it replaces. Without
-# that, the old tail would stay in the file and parse as extra fields (an old
-# child= or cstart= would still be readable). Trailing spaces parse as nothing:
+# Padding: the new line is space padded to at least the BYTE length of the old
+# one, and the newline goes in the same write, so a shorter line completely
+# covers the longer line it replaces (its own newline included). Without that,
+# the old tail would stay in the file and parse as extra fields (an old child=
+# or cstart= would still be readable). Trailing spaces parse as nothing:
 # field_of splits on whitespace and holder_line trims them.
+#
+# The length is counted in BYTES, not characters. Bash counts characters in a
+# UTF-8 locale while printf writes bytes and 1<> overwrites n bytes, so a
+# multibyte old line (a cmd= holding a Japanese argument, say) measured in
+# characters left a byte tail past the new newline: the file became two lines
+# and the leftover bytes glued themselves to the holder line a waiter reads
+# (measured). LC_ALL=C makes ${#cur} and ${#rec} count bytes. It is local to
+# this function, so the rest of the script keeps the caller's locale.
 #
 # 2>/dev/null: the command substitutions here are the first place bash notices
 # a child that has died by a signal, and it prints a job line ("line N: PID
@@ -183,6 +192,7 @@ cmdline_of() {
 write_holder() {
 	{
 		local rec=$1 cur n
+		local LC_ALL=C
 		cur=$(<"$lock_path") || cur=""
 		n=${#cur}
 		if [ "$n" -gt "${#rec}" ]; then
