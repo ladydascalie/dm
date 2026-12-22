@@ -164,6 +164,50 @@ func waitPaneWidthsMatchRects(t *testing.T, h *harness, session string) {
 	}
 }
 
+// gripGlyph is the theme's divider grip mark: the glyph drawGrips paints at a
+// split's midpoint, and the one scroll mode must not paint.
+const gripGlyph = "\u2022"
+
+// scrollBoxTop describes the top border row of the leftmost pane box: where its
+// first corner glyph sits and how many cells the border spans. The box top is
+// the row above the first content row that carries a box corner, so a column
+// wider than the view still reports the width it was drawn at.
+type boxTopRow struct {
+	X, W int
+	text string
+}
+
+func scrollBoxTop(t *testing.T, rows []string, area paneRect) boxTopRow {
+	t.Helper()
+	clipped := scrollClip(rows, area)
+	for _, row := range clipped {
+		rs := []rune(row)
+		lo := -1
+		for i, r := range rs {
+			if r == '\u256d' || r == '\u250c' || r == '+' {
+				lo = i
+				break
+			}
+		}
+		if lo < 0 {
+			continue
+		}
+		hi := -1
+		for i := len(rs) - 1; i >= lo; i-- {
+			if rs[i] == '\u256e' || rs[i] == '\u2510' || rs[i] == '+' {
+				hi = i
+				break
+			}
+		}
+		if hi <= lo {
+			continue
+		}
+		return boxTopRow{X: area.X + lo, W: hi - lo + 1, text: row}
+	}
+	t.Fatalf("no pane box top border in the frame; pane area:\n%s", numberedRows(clipped))
+	return boxTopRow{}
+}
+
 // numberedRows prints the frame with row numbers, so a failure names the row
 // that was wrong.
 func numberedRows(rows []string) string {
@@ -229,24 +273,41 @@ func TestScrollViewport(t *testing.T) {
 	waitSessionSize(t, h, session, 100, 30)
 	area := h.paneAreaOf(session)
 
-	// Step 1: the first column is on screen and the last is not.
+	// Step 1: with the default scroll-size one column fills the pane area and
+	// no other column is on screen.
 	waitScroll(t, a, area, "showed the first column", func(rows []string) bool {
 		return scrollRowOf(rows, "COL-1") >= 0
 	})
 	rows := scrollClip(scrollRows(a), area)
-	t.Logf("before the pan:\n%s", numberedRows(scrollRows(a)))
+	t.Logf("one column at the default scroll-size:\n%s", numberedRows(scrollRows(a)))
 	if scrollRowOf(rows, "COL-1") < 0 {
 		t.Fatalf("the first column is not on screen; pane area:\n%s", numberedRows(rows))
 	}
-	if scrollRowOf(rows, "COL-5") >= 0 {
-		t.Fatalf("the last column is already on screen, so the strip did not run off the edge; pane area:\n%s",
-			numberedRows(rows))
+	for _, mark := range []string{"COL-2", "COL-3", "COL-4", "COL-5"} {
+		if scrollRowOf(rows, mark) >= 0 {
+			t.Fatalf("%s is on screen beside the first column at the default scroll-size, so the column does not fill the view; pane area:\n%s",
+				mark, numberedRows(rows))
+		}
 	}
-	// A scroll mode column fills the pane area by default, so one pane is on
-	// screen at a time and the third column is off screen too: the strip is
-	// wider than the view.
-	if scrollRowOf(rows, "COL-3") >= 0 {
-		t.Fatalf("the third column is on screen before any pan; pane area:\n%s", numberedRows(rows))
+	// The first column's box is the whole pane area: its top border runs from
+	// the area's left edge to its right edge. The box is one cell outside the
+	// content, so the row above the first content row is the border.
+	boxTop := scrollBoxTop(t, scrollRows(a), area)
+	t.Logf("the first column's box starts at column %d and is %d wide; the pane area is %d wide from column %d",
+		boxTop.X, boxTop.W, area.W, area.X)
+	if boxTop.W != area.W {
+		t.Fatalf("the first column's box is %d cells wide, want the whole pane area %d: %q",
+			boxTop.W, area.W, boxTop.text)
+	}
+	if boxTop.X != area.X {
+		t.Fatalf("the first column's box starts at column %d, want the pane area's left edge %d: %q",
+			boxTop.X, area.X, boxTop.text)
+	}
+	// No divider grip glyph is painted in scroll mode. The rail's own grip is
+	// not a divider and stays, so this reads the pane area only.
+	if row := scrollRowOf(scrollClip(scrollRows(a), area), gripGlyph); row >= 0 {
+		t.Fatalf("scroll mode painted a divider grip %q on row %d: %q",
+			gripGlyph, row, scrollClip(scrollRows(a), area)[row])
 	}
 
 	// Step 2: two pan-rights. The default keymap binds pan-right to J after the
@@ -263,12 +324,16 @@ func TestScrollViewport(t *testing.T) {
 	if scrollRowOf(rows, "COL-3") < 0 {
 		t.Fatalf("the third column is not on screen after two pan-rights; pane area:\n%s", numberedRows(rows))
 	}
+	if scrollRowOf(rows, "COL-2") >= 0 {
+		t.Fatalf("the second column is still on screen after two pan-rights; pane area:\n%s", numberedRows(rows))
+	}
 	if scrollRowOf(rows, "COL-1") >= 0 {
 		t.Fatalf("the first column is still on screen after two pan-rights; pane area:\n%s", numberedRows(rows))
 	}
-	// The status bar says where the camera stands.
-	if bar := scrollRows(a)[len(scrollRows(a))-1]; !strings.Contains(bar, "PAN") {
-		t.Fatalf("the status bar carries no PAN row in scroll mode: %q", bar)
+	// The status bar says where the camera stands: three panes along, the third
+	// of five.
+	if bar := scrollRows(a)[len(scrollRows(a))-1]; !strings.Contains(bar, "PAN 3/5") {
+		t.Fatalf("the status bar does not read PAN 3/5 after two pan-rights: %q", bar)
 	}
 
 	// Pan-left twice: the first column comes back and the third leaves.
@@ -288,7 +353,51 @@ func TestScrollViewport(t *testing.T) {
 		t.Fatalf("the third column is still on screen after panning back; pane area:\n%s", numberedRows(rows))
 	}
 
-	// Step 3: leaving scroll mode draws the split tree again, with all five
+	// Step 3: scroll-size is the operator's, so widening the share back to two
+	// columns shows two at once. The harness writes its own config, so the node
+	// is set there and the reload action applies it.
+	cfgPath := reloadConfigPath(t, h)
+	writeReloadConfig(t, cfgPath, "prefix \"ctrl+b\"\nscroll-size 50\n")
+	if res := h.rpc(session, map[string]any{"action": "reload"}); res["error"] != nil {
+		t.Fatalf("reload with scroll-size 50: %v", res["error"])
+	}
+	// Pan back to the first column, so the two columns on screen are the first
+	// two rather than the pair the camera happened to rest on.
+	for i := 2; i >= 1; i-- {
+		a.write(prefixKey + "H")
+		mark := fmt.Sprintf("COL-%d", i)
+		waitScroll(t, a, area, "returned to "+mark, func(rows []string) bool {
+			return scrollRowOf(rows, mark) >= 0
+		})
+	}
+	waitScroll(t, a, area, "showed two columns at scroll-size 50", func(rows []string) bool {
+		return scrollRowOf(rows, "COL-1") >= 0 && scrollRowOf(rows, "COL-2") >= 0
+	})
+	rows = scrollClip(scrollRows(a), area)
+	t.Logf("two columns at scroll-size 50:\n%s", numberedRows(scrollRows(a)))
+	for _, mark := range []string{"COL-1", "COL-2"} {
+		if scrollRowOf(rows, mark) < 0 {
+			t.Fatalf("%s is not on screen at scroll-size 50; pane area:\n%s", mark, numberedRows(rows))
+		}
+	}
+	// The share is the operator's, so the next column is off screen again: the
+	// strip runs past the view.
+	if scrollRowOf(rows, "COL-3") >= 0 {
+		t.Fatalf("the third column is on screen at scroll-size 50, so the share is not the operator's; pane area:\n%s",
+			numberedRows(rows))
+	}
+	// No divider grip at this share either: the mode still paints none.
+	if row := scrollRowOf(rows, gripGlyph); row >= 0 {
+		t.Fatalf("scroll mode painted a divider grip %q on row %d at scroll-size 50: %q",
+			gripGlyph, row, rows[row])
+	}
+	// Restore the default share, so the mode is left the way it was found.
+	writeReloadConfig(t, cfgPath, "prefix \"ctrl+b\"\n")
+	if res := h.rpc(session, map[string]any{"action": "reload"}); res["error"] != nil {
+		t.Fatalf("reload back to the default: %v", res["error"])
+	}
+
+	// Step 4: leaving scroll mode draws the split tree again, with all five
 	// panes visible.
 	if res := h.rpc(session, map[string]any{"action": "scroll-layout", "on": false}); res["error"] != nil {
 		t.Fatalf("scroll-layout off: %v", res["error"])
@@ -312,6 +421,20 @@ func TestScrollViewport(t *testing.T) {
 	if bar := scrollRows(a)[len(scrollRows(a))-1]; strings.Contains(bar, "PAN") {
 		t.Fatalf("the status bar still carries a PAN row after leaving scroll mode: %q", bar)
 	}
+
+	// The divider grips come back with the split tree: a pane column is a box
+	// with a divider beside it again, and the grip marks the divider midpoint.
+	// Scroll mode painted none, so this is the other half of that rule.
+	tiled := scrollClip(scrollRows(a), area)
+	gripRow := scrollRowOf(tiled, gripGlyph)
+	if gripRow < 0 {
+		t.Fatalf("tiled mode painted no divider grip %q; pane area:\n%s",
+			gripGlyph, numberedRows(tiled))
+	}
+	// Every grip sits on a divider: in tiled mode the divider runs the whole
+	// height of the split, so a grip cell is on a column where the row above
+	// and below carry the same heavy border, never inside a column of text.
+	t.Logf("tiled mode grip %q on row %d: %q", gripGlyph, gripRow, tiled[gripRow])
 
 	// Every pane's pty must have taken the tiled width it is now drawn at. A
 	// pane left at the scroll column width keeps the line wrapped for that
