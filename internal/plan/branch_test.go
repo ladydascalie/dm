@@ -185,3 +185,32 @@ func TestLanePathFindsAMovedLegacyWorktree(t *testing.T) {
 		t.Fatalf("LanePath got %q, want %q", got, moved)
 	}
 }
+
+// Both shapes exist as refs at once. The branch the worktree holds wins, or
+// the lane's work would never merge and the guard would miss the worktree.
+func TestEnsureWorktreeTrustsTheBranchItsWorktreeHolds(t *testing.T) {
+	repo := gitRepo(t)
+	hideWorktrunk(t)
+	path := filepath.Join(t.TempDir(), "enc-w1")
+	legacy := LegacyLaneBranch("enc", "w1")
+	if _, err := GitRun(repo, "worktree", "add", "-b", legacy, path, "main"); err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, path, "work.txt", "one\n", "w1 work")
+	// The ai/ ref is cut fresh from base beside the legacy one, with no work on
+	// it: what an older dm or another tool leaves behind.
+	if _, err := GitRun(repo, "branch", LaneBranch("enc", "w1"), "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	lane, err := EnsureWorktree(repo, "main", "enc", "w1", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lane.Branch != legacy {
+		t.Fatalf("branch %q, want %q: the worktree holds it", lane.Branch, legacy)
+	}
+	if lane.Ahead != 1 || lane.Subject != "w1 work" {
+		t.Fatalf("lane facts %+v", lane)
+	}
+}

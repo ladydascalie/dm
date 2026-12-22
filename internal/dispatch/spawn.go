@@ -390,11 +390,16 @@ func laneWorktreeReason(dir string) string {
 	return "this working directory is lane " + branch + ", recorded in " + state
 }
 
-// cutLaneBranch splits a lane branch name into encounter and minion. The ai/
-// prefix is optional so both shapes read the same way: ai/enc/w1 and enc/w1
-// name the same lane.
+// cutLaneBranch splits a lane branch name into encounter and minion. Both
+// shapes read the same way: ai/enc/w1 and enc/w1 name the same lane. The ai/
+// prefix is stripped only when a further slash follows it, so the legacy branch
+// of an encounter named ai (ai/w1) still reads as encounter ai, minion w1
+// rather than as a prefix with nothing behind it.
 func cutLaneBranch(branch string) (encounter, minion string, ok bool) {
-	rest := strings.TrimPrefix(branch, "ai/")
+	rest := branch
+	if after, found := strings.CutPrefix(rest, "ai/"); found && strings.Contains(after, "/") {
+		rest = after
+	}
 	encounter, minion, ok = strings.Cut(rest, "/")
 	if !ok || encounter == "" || minion == "" {
 		return "", "", false

@@ -366,6 +366,43 @@ func TestLandMergesALegacyLaneBranchOntoTheIntegrationBranch(t *testing.T) {
 	}
 }
 
+// Both lane shapes exist as refs at once, and the worktree holds the legacy
+// one. Land must merge the branch the lane is on, not the empty ref beside it.
+func TestLandMergesTheBranchTheWorktreeHolds(t *testing.T) {
+	repo := gitRepo(t)
+	fakeDM(t, "")
+	planPath, _, _ := encounter(t, repo, strings.Replace(oneWorkerTwoUnits, "%REPO%", repo, 1))
+	lane := plan.WorktreePath(repo, "enc", "w1")
+	legacy := plan.LegacyLaneBranch("enc", "w1")
+	if _, err := plan.GitRun(repo, "worktree", "add", "-b", legacy, lane, "main"); err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, lane, "a.txt", "one\n", "A")
+	commitIn(t, lane, "c.txt", "two\n", "C")
+	if _, err := plan.GitRun(repo, "branch", plan.LaneBranch("enc", "w1"), "main"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runCLI("up", "--no-dispatch", "--plan", planPath); code != 0 {
+		t.Fatalf("up: %s", stderr)
+	}
+	for _, u := range []string{"A", "C"} {
+		if code, _, stderr := runCLI("set", "unit", u, "done", "--plan", planPath); code != 0 {
+			t.Fatalf("set %s: %s", u, stderr)
+		}
+	}
+
+	code, stdout, stderr := runCLI("land", "--plan", planPath)
+	if code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
+	}
+	integration := plan.WorktreePath(repo, "enc", "integration")
+	for _, f := range []string{"a.txt", "c.txt"} {
+		if _, err := os.Stat(filepath.Join(integration, f)); err != nil {
+			t.Fatalf("%s should be in the integration worktree: %v", f, err)
+		}
+	}
+}
+
 // A passing review proves its fix. The fix was unproven, so land would skip it;
 // the promotion makes it done so land merges the branch and lists it.
 //
@@ -572,6 +609,9 @@ func TestLandRefusesBranchWithoutAll(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "land --all") {
 		t.Fatalf("the refusal must say where --branch belongs:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "ai/<encounter>/integration") {
+		t.Fatalf("the refusal must name the branch shape a single land merges onto:\n%s", stderr)
 	}
 	if strings.Contains(stdout, "merged") {
 		t.Fatalf("a refused land must merge nothing:\n%s", stdout)

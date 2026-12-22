@@ -165,3 +165,46 @@ func TestNestedLaneAllowsTheMainCheckout(t *testing.T) {
 		t.Fatalf("the main checkout must stay free: %q", reason)
 	}
 }
+
+// An encounter named ai has the new lane branch ai/ai/w1 and the legacy one
+// ai/w1. The legacy shape must not read as an ai/ prefix with nothing behind
+// it, or the guard would miss a recorded lane worktree.
+func TestNestedLaneRefusesARecordedLaneWorktreeNamedAIInTheLegacyShape(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "root")
+	lane := filepath.Join(t.TempDir(), "lane")
+	legacy := plan.LegacyLaneBranch("ai", "w1")
+	runGit(t, repo, "worktree", "add", "-q", "-b", legacy, lane, "main")
+	recordLane(t, repo, "ai", legacy)
+
+	reason := nestedLane(lane, noEnv)
+	if !strings.Contains(reason, legacy) {
+		t.Fatalf("the reason must name the legacy branch: %q", reason)
+	}
+}
+
+// The new shape of an encounter named ai still reads as ai / w1.
+func TestCutLaneBranchReadsBothShapes(t *testing.T) {
+	for _, tc := range []struct{ branch, encounter, minion string }{
+		{"ai/enc/w1", "enc", "w1"},
+		{"enc/w1", "enc", "w1"},
+		{"ai/ai/w1", "ai", "w1"},
+		{"ai/w1", "ai", "w1"},
+	} {
+		encounter, minion, ok := cutLaneBranch(tc.branch)
+		if !ok || encounter != tc.encounter || minion != tc.minion {
+			t.Fatalf("cutLaneBranch(%q) = %q, %q, %v; want %q, %q, true",
+				tc.branch, encounter, minion, ok, tc.encounter, tc.minion)
+		}
+	}
+	for _, branch := range []string{"main", "ai/", "ai", ""} {
+		if _, _, ok := cutLaneBranch(branch); ok {
+			t.Fatalf("cutLaneBranch(%q) must not read as a lane branch", branch)
+		}
+	}
+}

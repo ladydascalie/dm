@@ -121,11 +121,29 @@ func cutWorktree(repo, base, branch, path string, create bool) error {
 	return nil
 }
 
+// worktreeBranch reports the branch a worktree has checked out, or "" when it
+// is detached or the path is not a worktree. A worktree on disk answers for
+// itself: the ref it holds is the one its work is on.
+func worktreeBranch(path string) string {
+	branch, err := GitRun(path, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil || branch == "" || branch == "HEAD" {
+		return ""
+	}
+	return branch
+}
+
 // EnsureWorktree cuts or attaches a lane's worktree and reports what it found.
 func EnsureWorktree(repo, base, encounter, minion, path string) (LaneCut, error) {
 	branch := FindLaneBranch(repo, encounter, minion)
 	lane := LaneCut{Path: path, Branch: branch}
 	if _, err := os.Stat(path); err == nil {
+		// The worktree is already there. Both shapes can exist as refs at once,
+		// so the branch the worktree holds wins over what the repo would
+		// resolve: recording the other ref would report a lane that is not this
+		// worktree, and its work would never merge.
+		if held := worktreeBranch(path); held != "" && BranchExists(repo, held) {
+			lane.Branch = held
+		}
 		if err := fillLaneFacts(repo, base, &lane); err != nil {
 			return lane, err
 		}

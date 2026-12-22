@@ -325,15 +325,35 @@ func (o *clearOpts) removeLanes(p plan.Plan, lanes []string) bool {
 	ok := true
 	for _, id := range lanes {
 		branch := plan.FindLaneBranch(p.Repo, p.Encounter, id)
+		// Both shapes can exist as refs at once, so the lane is every one of
+		// them. Deleting only the resolved one would leave the other behind
+		// with the work on it.
+		branches := []string{branch}
+		for _, other := range []string{plan.LaneBranch(p.Encounter, id), plan.LegacyLaneBranch(p.Encounter, id)} {
+			if other != branch {
+				branches = append(branches, other)
+			}
+		}
 		path := plan.LanePath(p, id)
 		label := branch + " at " + plan.ShortPath(path)
 		_, statErr := os.Stat(path)
-		hasPath, hasBranch := statErr == nil, plan.BranchExists(p.Repo, branch)
+		hasPath := statErr == nil
+		var live []string
+		for _, b := range branches {
+			if plan.BranchExists(p.Repo, b) {
+				live = append(live, b)
+			}
+		}
 		switch {
-		case !hasPath && !hasBranch:
+		case !hasPath && len(live) == 0:
 			continue // the lane was never cut, or it is already gone
 		case o.dryRun:
 			fmt.Fprintf(o.out, "would remove lane %s\n", label)
+			for _, b := range live {
+				if b != branch {
+					fmt.Fprintf(o.out, "would remove lane branch %s\n", b)
+				}
+			}
 			continue
 		}
 		if hasPath {
@@ -343,12 +363,16 @@ func (o *clearOpts) removeLanes(p plan.Plan, lanes []string) bool {
 				continue
 			}
 		}
-		if hasBranch {
-			if _, err := plan.GitRun(p.Repo, "branch", "-D", branch); err != nil {
-				fmt.Fprintf(o.out, "could not delete branch %s: %v\n", branch, err)
+		failed := false
+		for _, b := range live {
+			if _, err := plan.GitRun(p.Repo, "branch", "-D", b); err != nil {
+				fmt.Fprintf(o.out, "could not delete branch %s: %v\n", b, err)
 				ok = false
-				continue
+				failed = true
 			}
+		}
+		if failed {
+			continue
 		}
 		fmt.Fprintf(o.out, "removed lane %s\n", label)
 	}

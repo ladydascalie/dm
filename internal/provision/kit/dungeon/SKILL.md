@@ -85,7 +85,7 @@ command. Units form a DAG through `deps`.
 ```kdl
 version 1
 
-encounter "fix-auth-timeouts"     // lowercase: it becomes a branch prefix
+encounter "fix-auth-timeouts"     // lowercase: it names ai/<encounter>/<minion>
 repo "/abs/path/to/repo"
 base "main"
 project "auth"                    // dm rail group. Defaults to the repo folder name
