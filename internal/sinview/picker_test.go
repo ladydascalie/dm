@@ -752,7 +752,9 @@ func TestPickerHintsSitInTheTablesColumn(t *testing.T) {
 // keep the rail ground.
 func TestPickerSelectionGroundSpansTheContentWidth(t *testing.T) {
 	m := newModel("main")
-	m.cols, m.rows = 60, 20
+	// Tall enough for the whole table and its air: the block is windowed on a
+	// shorter body, and the row arithmetic below names the list's first row.
+	m.cols, m.rows = 60, 24
 	typeLine(m, "/")
 	l := m.layoutOf()
 	top := len(bodyLines(m)) - (len(commandTable) + 2)

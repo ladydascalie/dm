@@ -142,6 +142,14 @@ type gater interface {
 	AllowCount() int
 }
 
+// timeboxer is a loop that carries a timebox: how long a turn may run before
+// the harness line tells the model it is past its deadline. /timebox reports
+// it and sets it. A loop with no timebox reports zero, which is off.
+type timeboxer interface {
+	Timebox() time.Duration
+	SetTimebox(d time.Duration) error
+}
+
 // reportToolNotes writes the tool surface's complaints once, where a startup
 // line belongs. A note nobody prints is a failure nobody sees.
 func reportToolNotes(w io.Writer, c chat) {
@@ -1676,6 +1684,7 @@ var commandTable = []commandEntry{
 	{Name: "/route", Hint: "show the hosts this model could route to", Reads: true},
 	{Name: "/reroute", Hint: "read the host list again and pin what it ranks"},
 	{Name: "/route-floor", Hint: "set the context floor: 500k, 1m, 250000 or off", Arg: true},
+	{Name: "/timebox", Hint: "set the timebox the model reads: 20m, 1h30m or off", Arg: true},
 	{Name: "/key", Hint: "switch the session's key", Arg: true},
 	{Name: "/gate", Hint: "show or set the tool gate for this repository", Arg: true},
 	{Name: "/annotate", Hint: "annotate the last answer", Reads: true},
@@ -1775,6 +1784,8 @@ func (m *model) command(text string) []tui.Cmd {
 		return m.showReroute()
 	case "/route-floor":
 		m.setRouteFloor(arg)
+	case "/timebox":
+		m.setTimebox(arg)
 	case "/annotate":
 		m.openAnnotate()
 	}
@@ -1897,6 +1908,70 @@ func (m *model) setRouteFloor(arg string) {
 		return
 	}
 	m.notice, m.noticeErr = "route floor "+sin.RouteFloorLabel(floor)+", cache cleared", false
+}
+
+// timeboxLabel is a timebox as the operator reads it, empty for off. A whole
+// number of minutes reads as "20m", never "20m0s", because that is the spelling
+// the operator types. Anything else keeps the duration's own form, so 1h30m
+// reads as typed and a sub-minute box is still an honest number.
+func timeboxLabel(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	if d%time.Minute == 0 {
+		if d < time.Hour {
+			return strconv.Itoa(int(d/time.Minute)) + "m"
+		}
+		h, m := int(d/time.Hour), int(d%time.Hour/time.Minute)
+		if m == 0 {
+			return strconv.Itoa(h) + "h"
+		}
+		return strconv.Itoa(h) + "h" + strconv.Itoa(m) + "m"
+	}
+	return d.String()
+}
+
+// setTimebox reports or moves the session's timebox. With no argument it
+// reports the value in force; "off" clears it; anything else is parsed as a Go
+// duration and set. A bad value is refused in the notice line with the
+// accepted spellings, the same grammar /route-floor uses. The timebox is a
+// report and not a gate: nothing is interrupted when it passes.
+func (m *model) setTimebox(arg string) {
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return
+	}
+	tb, ok := m.agent.(timeboxer)
+	if !ok {
+		m.notice, m.noticeErr = "this session cannot set a timebox", true
+		return
+	}
+	if arg == "" {
+		if d := tb.Timebox(); d > 0 {
+			m.notice, m.noticeErr = "timebox "+timeboxLabel(d), false
+			return
+		}
+		m.notice, m.noticeErr = "timebox off", false
+		return
+	}
+	if arg == "off" {
+		if err := tb.SetTimebox(0); err != nil {
+			m.notice, m.noticeErr = "timebox: "+err.Error(), true
+			return
+		}
+		m.notice, m.noticeErr = "timebox off", false
+		return
+	}
+	d, err := time.ParseDuration(arg)
+	if err != nil || d < 0 {
+		m.notice, m.noticeErr = "timebox wants 20m, 1h30m or off, got "+strconv.Quote(arg), true
+		return
+	}
+	if err := tb.SetTimebox(d); err != nil {
+		m.notice, m.noticeErr = "timebox: "+err.Error(), true
+		return
+	}
+	m.notice, m.noticeErr = "timebox "+timeboxLabel(d), false
 }
 
 // routeTable is what the fetch hands back to the loop: the model it was read

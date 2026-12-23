@@ -25,12 +25,15 @@ dm sin -p 'what changed?'    # one turn, the answer on stdout
 | `--once` | prints one frame and exits |
 | `-p text` | sends one turn, streams the answer to stdout and exits |
 | `--rounds N` | caps this turn at N rounds, so sin asks whether to carry on |
+| `--timebox D` | reports the timebox to the model, a Go duration like `20m` or `1h30m` |
 
 `dm sin -h` prints the same switches with the argument each takes. A session belongs to the directory it was opened in. The same name in two checkouts is two conversations.
 
 A turn needs an OpenRouter key, and so does `--routes`, because the host table carries throughput. A frame on a terminal needs the same key. A piped `--once` frame and the other reports need none. sin reads the key from `OPENROUTER_API_KEY`, then from the `keys` block in `sin.kdl`, then from `sin-key`, then from pi's `~/.pi/agent/auth.json`. A value that starts with `!` runs as a shell command, and sin uses its output as the key.
 
 `--rounds` sets the round cap for this run. At the cap sin asks Continue or Hand off. Every other setting that decides a turn lives in the config, below.
+
+`--timebox 20m` gives this run's turns a deadline in the model's own view. On every model call the harness appends one line to the request: the UTC time, how long the turn has run, the timebox and the minutes left or past it, and the round. The model reads it as a report. It is not a gate and it is not an abort: nothing stops the turn at the deadline, no question is asked and no record is written. The line never enters the session log.
 
 ## The frame keys
 
@@ -96,6 +99,7 @@ The annotate mode owns the keys while it is open, and swallows every other key. 
 | `/route` | show the hosts this model could route to |
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
+| `/timebox [D\|off]` | set the timebox the model reads: `20m`, `1h30m` or `off`; with no argument it reports the current one |
 | `/key [name]` | switch the session's key; with no name it opens a picker over the names the block holds, and `/key work` switches straight |
 | `/gate [on\|off]` | show or set the tool gate for this repository |
 | `/annotate` | annotate the last answer; `/comment` is the alias |

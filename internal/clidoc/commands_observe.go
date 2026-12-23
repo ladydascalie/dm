@@ -4,7 +4,7 @@ var observeCommands = []cliCommand{
 	// Observe: read a pane or the tree without touching it.
 	{
 		name:    "sin",
-		args:    "[--once] [-r|--resume] [--rounds N] [-p text] [--prompt|--stats|--config|--tools|--skills|--mcp|--routes] [--mcp-call <server> <tool> <json>]",
+		args:    "[--once] [-r|--resume] [--rounds N] [--timebox D] [-p text] [--prompt|--stats|--config|--tools|--skills|--mcp|--routes] [--mcp-call <server> <tool> <json>]",
 		summary: "open a live conversation over a fresh sin session log, or answer one headless switch",
 		flags: []cliFlag{
 			{"s", "name", "session name; without it the run starts a fresh log"},
@@ -12,6 +12,7 @@ var observeCommands = []cliCommand{
 			{"resume", "", "choose one of this workspace's logs before the frame, instead of starting one"},
 			{"r", "", "short for --resume"},
 			{"rounds", "N", "cap this turn at N rounds, so the gate asks whether to continue; off by default"},
+			{"timebox", "D", "report the timebox to the model as one line: it sees the clock, the turn and the minutes left; a report, not an interrupt"},
 			{"p", "text", "send one turn, stream the answer to stdout and exit"},
 			{"prompt", "", "print the preamble, the context, the skills, the system prompt and the fold prompt"},
 			{"stats", "", "print the timetable of -s, or of the log this workspace wrote last"},
