@@ -592,6 +592,17 @@ func (r *registry) bash(ctx context.Context, raw json.RawMessage) string {
 	}
 
 	out, code, err := r.sh.Exec(ctx, a.Command)
+	// The operator's esc killed the command with the turn. The tool result says
+	// who stopped it, because a bare "exit: -1" reads to a model as the
+	// environment killing its work. A command that completed is reported as it
+	// ran: an abort that landed after it finished took nothing from it.
+	if err != nil && operatorAborted(ctx, ctx.Err()) {
+		out = strings.TrimRight(out, "\n")
+		if out != "" {
+			out += "\n"
+		}
+		return clip(out+"the operator aborted this command with the turn\nexit: 1", 32*1024)
+	}
 	// The status line is appended on every path, clean and failed alike, so a
 	// result from this tool always ends with the fact of whether the command
 	// completed. The transcript's painter reads that line and nothing else to

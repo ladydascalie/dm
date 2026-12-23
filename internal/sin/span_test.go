@@ -596,3 +596,23 @@ func osAppendLine(path, line string) error {
 	_, err = io.WriteString(f, line+"\n")
 	return err
 }
+
+// TestAbortedTurnEndsItsSpanAsAborted proves the tree tells an esc from a
+// failure: the operator stopped the turn, so the root says aborted and the
+// spans still end.
+func TestAbortedTurnEndsItsSpanAsAborted(t *testing.T) {
+	srv := heldStream(t)
+	a, f := tracedAgent(t, srv.URL)
+	a.client.Router = nil
+	ctx, cancel := context.WithCancelCause(context.Background())
+	a.Stream = func(string) { cancel(ErrOperatorAbort) }
+	if err := a.Turn(ctx, "go"); err == nil {
+		t.Fatal("an aborted turn returned no error")
+	}
+	if left := f.unended(); len(left) > 0 {
+		t.Fatalf("spans left unended after an abort: %v", left)
+	}
+	if got := f.root(t).str(attrTurnEnd); got != endAborted {
+		t.Errorf("%s = %q, want %q", attrTurnEnd, got, endAborted)
+	}
+}

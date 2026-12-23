@@ -431,7 +431,11 @@ type model struct {
 	agent   chat
 	open    func(id string) (opened, error)
 	release func()
-	cancel  context.CancelFunc
+	// cancel ends the work in flight. It carries the cause, so the loop can
+	// tell the operator's esc from a shutdown: only the keyboard passes
+	// sin.ErrOperatorAbort, and only that writes the abort record the model
+	// reads.
+	cancel context.CancelCauseFunc
 
 	// hooks are the behaviour this run attaches to every session's start and
 	// end. Every door fires them, so a behaviour has one home: the shelf panes
@@ -1272,12 +1276,12 @@ func (m *model) local(cmdline string) []tui.Cmd {
 	m.busy = true
 	m.label = "running"
 	m.notice, m.noticeErr = "", false
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	m.cancel = cancel
 	m.turns.Add(1)
 	return []tui.Cmd{{Read: func() any {
 		defer m.turns.Done()
-		defer cancel()
+		defer cancel(nil)
 		_, err := loop.Local(ctx, cmdline)
 		return localDone{err: err}
 	}}}
@@ -1379,24 +1383,28 @@ func (m *model) send(text string) []tui.Cmd {
 	// and into the turn before it starts.
 	images := m.images
 	m.images = nil
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	m.cancel = cancel
 	agent := m.agent
 	m.turns.Add(1)
 	return []tui.Cmd{{Read: func() any {
 		defer m.turns.Done()
-		defer cancel()
+		defer cancel(nil)
 		return turnDone{err: agent.TurnTyped(ctx, text, text, images)}
 	}}}
 }
 
 // abort cancels the turn in flight. The result arrives through Apply, so the
 // line is cleared and the notice is written in one place.
+//
+// The cause is the operator's, so the loop can tell this esc from a cancel
+// nobody asked for: the turn then writes the record that tells the model the
+// stop was a person at the keyboard, and not the environment failing.
 func (m *model) abort() {
 	if !m.busy || m.cancel == nil {
 		return
 	}
-	m.cancel()
+	m.cancel(sin.ErrOperatorAbort)
 	m.aborted = true
 }
 
@@ -1631,7 +1639,9 @@ func (m *model) clearStream() {
 // a write and the loop is not left waiting on an answer nobody will read.
 func (m *model) shutdown() {
 	if m.cancel != nil {
-		m.cancel()
+		// No cause: the screen closing is not the operator stopping this turn
+		// on purpose, so the loop ends it as it always did.
+		m.cancel(nil)
 	}
 	m.turns.Wait()
 	if m.stream != nil {
@@ -1915,12 +1925,12 @@ func (m *model) fold() []tui.Cmd {
 	m.busy = true
 	m.label = "folding"
 	m.notice, m.noticeErr = "", false
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	m.cancel = cancel
 	m.turns.Add(1)
 	return []tui.Cmd{{Read: func() any {
 		defer m.turns.Done()
-		defer cancel()
+		defer cancel(nil)
 		return turnDone{err: loop.Fold(ctx)}
 	}}}
 }

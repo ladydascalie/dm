@@ -555,3 +555,32 @@ func TestAbortedTurnKeepsTheFooterNotice(t *testing.T) {
 		t.Fatalf("footer = %q, want the abort notice", footer)
 	}
 }
+
+// TestTranscriptPaintsAnAbortedTurn pins the abort row: the operator's stop is
+// its own line in the quiet ink, never the error mark, so a replay does not
+// read as a failure the harness raised.
+func TestTranscriptPaintsAnAbortedTurn(t *testing.T) {
+	log := fakeLog(t, "main",
+		userRecord("run the long job"),
+		sin.Record{Kind: "abort", Note: "turn aborted by the operator",
+			Msg: &sin.Message{Role: "user", Content: "the message the model reads"}},
+	)
+	m := modelFor(t, log, 72, 30)
+
+	view := m.view()
+	if !strings.Contains(view, "⤷ turn aborted by the operator") {
+		t.Fatalf("the transcript is missing the abort line:\n%s", view)
+	}
+	// The message the model reads stays out of the row.
+	if strings.Contains(view, "the message the model reads") {
+		t.Fatalf("the transcript paints the model's abort message:\n%s", view)
+	}
+	grid := testutilGrid(t, m)
+	mark := cellOfText(t, grid, "⤷")
+	if !sameRGB(mark.Style.Fg, th.Palette.RailDim) {
+		t.Fatalf("the abort row paints %v, want the rail dim %v", mark.Style.Fg, th.Palette.RailDim)
+	}
+	if strings.Contains(view, th.States["error"].Glyph+" ") {
+		t.Fatalf("the abort row paints the error mark:\n%s", view)
+	}
+}

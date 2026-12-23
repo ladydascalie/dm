@@ -877,6 +877,16 @@ func failLine(r sin.Record) string {
 	return th.States["error"].Glyph + " " + r.Note
 }
 
+// abortLine renders one aborted turn: the operator's own stop, in the quiet ink
+// so it never reads as a failure. The record's body is the message the model
+// reads, which is the conversation's business and not the row's.
+func abortLine(r sin.Record) string {
+	if r.Note == "" {
+		return "⤷ turn aborted"
+	}
+	return "⤷ " + r.Note
+}
+
 // gateLine renders one gate record as the transcript's one dim line: the answer
 // the operator gave, and the size a Continue bought. The record keeps the
 // question, so the size is read from there rather than repeated in a field.
@@ -1037,6 +1047,13 @@ func (m *model) buildRows(width int, recs []sin.Record) ([][]segment.Seg, []answ
 			// stays short of the error text: the Body is the provider's own
 			// words, kept in the log for --stats and too long for a turn row.
 			line(failLine(r), th.States["error"].Colour)
+			space()
+		case "abort":
+			// The operator cut the turn short. It is not a failure, so the row
+			// takes the quiet ink: it names the actor and says the conversation
+			// goes on. The message the model reads stays in the record and out
+			// of the row.
+			line(abortLine(r), th.Palette.RailDim)
 			space()
 		case "route":
 			// A routing decision is one dim line, written when the pick changes

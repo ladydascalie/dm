@@ -609,3 +609,21 @@ func exitStatusPaintShape(result string) int {
 	}
 	return code
 }
+
+// TestBashNamesTheOperatorAbort proves the tool result of a command the esc
+// killed names who stopped it: a bare "exit: -1" reads to a model as the
+// environment killing its work.
+func TestBashNamesTheOperatorAbort(t *testing.T) {
+	r := testRegistry(t.TempDir())
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(ErrOperatorAbort)
+
+	out := r.run(ctx, "bash", `{"command":"echo hi"}`)
+	if !strings.Contains(out, "the operator aborted this command") {
+		t.Fatalf("an aborted command said %q, want the operator named", out)
+	}
+	// The status shape still holds: the painter reads the last line.
+	if got := exitStatusPaintShape(out); got == -1 || got == 0 {
+		t.Errorf("the aborted command ends with status %d, want a non-zero exit line", got)
+	}
+}

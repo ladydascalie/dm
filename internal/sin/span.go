@@ -219,6 +219,12 @@ func (t *turnSpan) close(err error) {
 	reason := t.reason
 	if err != nil {
 		reason = endError
+		// An esc is not a failure, and the tree says which: a turn the operator
+		// stopped at the keyboard carries its own end reason, so a backend
+		// does not read a deliberate stop as an error.
+		if operatorAborted(t.ctx, err) {
+			reason = endAborted
+		}
 	}
 	if reason == "" {
 		reason = endAnswered
@@ -247,6 +253,7 @@ const (
 	endAnswered = "answered"
 	endGate     = "gate"
 	endError    = "error"
+	endAborted  = "aborted"
 )
 
 // startModelCall opens the span around one Chat call. The request sizes are

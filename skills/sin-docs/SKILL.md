@@ -272,7 +272,7 @@ A turn holds the transcript while it runs. Three doors still reach it.
 | `alt+enter` | queues a follow-up; the model reads it when it asks for no more tools, so the turn runs one more call |
 | `alt+up` | takes every queued line back into the line, oldest first, and empties the queue |
 
-The queue paints above the line. A slash command that only reads (`/system-prompt`, `/timeline`, `/keybindings`, `/route`, `/annotate`) runs at once, because it asks for what the log already holds. Every other slash command refuses with `busy: finish or esc first`, and so does every `!` line, because the turn uses the same shell. `esc` aborts the turn and drops the line; `ctrl+c` does the same and quits when nothing runs.
+The queue paints above the line. A slash command that only reads (`/system-prompt`, `/timeline`, `/keybindings`, `/route`, `/annotate`) runs at once, because it asks for what the log already holds. Every other slash command refuses with `busy: finish or esc first`, and so does every `!` line, because the turn uses the same shell. `esc` aborts the turn and drops the line; `ctrl+c` does the same and quits when nothing runs. An abort is not a failure: the log gets one `abort` record and not a `fail` record, and the message it carries joins the conversation, so the model reads that the operator stopped the turn. A cancel nobody chose still writes `fail`.
 
 ## Headless reports
 

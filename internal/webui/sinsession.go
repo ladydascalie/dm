@@ -149,6 +149,22 @@ func parseSinSession(b []byte) (string, []sessionTurn, error) {
 			if r.Model != "" {
 				t.Summary.Model = r.Model
 			}
+		case "abort":
+			// The operator stopped the turn at the keyboard. The page says so in
+			// prose, and keeps the message the model reads out of it: that line
+			// is written for the model, not for the operator.
+			if len(turns) == 0 {
+				continue
+			}
+			text := strings.TrimSpace(r.Note)
+			if text == "" {
+				continue
+			}
+			turns[len(turns)-1].Steps = append(turns[len(turns)-1].Steps, sessionStep{
+				Kind: "text",
+				Text: text,
+				HTML: prose.HTML(text),
+			})
 		case "fail":
 			// A failed turn wrote one record naming the source. It paints as
 			// prose, because the operator reads why the turn stopped, not a

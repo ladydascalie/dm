@@ -518,6 +518,38 @@ func (a *Agent) ReloadSkills() SkillReload {
 	return changed
 }
 
+// ErrOperatorAbort is the cancellation cause of a turn the operator cut short
+// at the keyboard. It rides the turn's context, so the loop can tell the
+// operator's esc from a cancel nobody asked for: a shutdown or a dead host ends
+// the turn the same way, but only the keyboard writes the abort record.
+var ErrOperatorAbort = errors.New("operator aborted the turn")
+
+// operatorAborted reports whether err is the operator cutting the turn short:
+// the turn's context carries that cause and the error is the cancellation. The
+// provider wraps whichever context error ended the request, so both the
+// cancel and the cause count as one. A cancel with any other cause, or no
+// cause, is not an abort and fails the turn as it always did.
+func operatorAborted(ctx context.Context, err error) bool {
+	if !errors.Is(context.Cause(ctx), ErrOperatorAbort) {
+		return false
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, ErrOperatorAbort)
+}
+
+// abortTurn ends a turn the operator cut short. It is not a failure: the log
+// keeps the one abort record the model reads, the queued lines stay for the
+// next turn, and the caller gets the cancellation it already knows how to show.
+func (a *Agent) abortTurn() error {
+	if err := a.log.Abort(); err != nil {
+		return a.fail("turn", err)
+	}
+	// A cut-short turn keeps what the operator queued, and says so rather than
+	// ending quietly, exactly as a gated turn does.
+	a.reportHeld()
+	a.hooks.Status(StateIdle, "")
+	return context.Canceled
+}
+
 // Turn runs one turn from the operator's line.
 func (a *Agent) Turn(ctx context.Context, input string) error {
 	return a.TurnTyped(ctx, input, input, nil)
@@ -638,7 +670,12 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		if err != nil {
 			// A refusal on size is the operator's decision, not the harness's:
 			// the turn fails naming the two ways forward, and nothing rewrites
-			// the conversation behind their back.
+			// the conversation behind their back. An esc is the operator's
+			// decision too, and it is not a failure: it writes the abort record
+			// the model reads and leaves the turn with the cancellation.
+			if operatorAborted(ctx, err) {
+				return a.abortTurn()
+			}
 			a.reportHeld()
 			if overflow(err) {
 				err = fmt.Errorf("%w: the conversation is over the model's window, so /fold it or start a new session", err)
@@ -952,6 +989,11 @@ func (a *Agent) handoff(ctx context.Context, round int) error {
 	answer, usage, err := a.client.Chat(callCtx, msgs, nil, StreamSink{Text: a.Stream, Think: a.Think})
 	endModelCall(callSpan, usage)
 	if err != nil {
+		// An esc during the handoff ends the turn as an abort, never as a
+		// failure: the operator stopped it, and the model reads that.
+		if operatorAborted(ctx, err) {
+			return context.Canceled
+		}
 		return a.fail("provider", fmt.Errorf("handoff: %w", err))
 	}
 	if answer.Reasoning != "" {
@@ -977,6 +1019,12 @@ func (a *Agent) handoff(ctx context.Context, round int) error {
 func (a *Agent) closeTurn(ctx context.Context, round int, end gateEnd, why string) error {
 	if err := a.handoff(ctx, round); err != nil {
 		a.report(Turn{Kind: "result", Name: "handoff", Text: err.Error()})
+		// An esc while the handoff ran is still the operator's stop, so the
+		// turn ends as an abort and not as a failure the model has to explain.
+		// abortTurn reports the queue itself, so nothing is said twice.
+		if operatorAborted(ctx, err) {
+			return a.abortTurn()
+		}
 		// The turn ends here with whatever is still queued, so say so before
 		// the failure: a queued line is never dropped in silence.
 		a.reportHeld()

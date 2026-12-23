@@ -447,12 +447,14 @@ func localMessage(cmdline, out string) string {
 // intoMessages reports whether a record joins the model's conversation. A
 // message record always does, and a local command does because the model reads
 // what the operator ran: it is their shell, and a line they ran is part of what
-// they are talking about.
+// they are talking about. An abort record does too, because the operator's stop
+// is part of the conversation: a model that read only the missing tool result
+// would take the stop for the environment failing under it.
 func intoMessages(r Record) bool {
 	if r.Msg == nil {
 		return false
 	}
-	return r.Kind == "msg" || r.Kind == "cmd"
+	return r.Kind == "msg" || r.Kind == "cmd" || r.Kind == "abort"
 }
 
 // Fail records one failure: the source that produced it and the full error
@@ -461,6 +463,23 @@ func intoMessages(r Record) bool {
 func (s *Session) Fail(source, text string) error {
 	return s.write(Record{Kind: "fail", Note: source, Body: text})
 }
+
+// Abort records the operator cutting the turn short at the keyboard. It is not
+// a failure, so it writes no fail record, and the message it carries joins the
+// conversation: the model reads its own stop as the operator's decision rather
+// than as the environment taking the work away from it.
+func (s *Session) Abort() error {
+	return s.write(Record{
+		Kind: "abort",
+		Note: "turn aborted by the operator",
+		Msg:  &Message{Role: "user", Content: abortMessage},
+	})
+}
+
+// abortMessage is what the model reads after the operator stopped a turn. It
+// names the actor and the reason, and says what the unfinished work is worth,
+// because a turn cut off mid-batch otherwise reads to a model as a crash.
+const abortMessage = "The operator aborted the previous turn at their keyboard. Nothing failed: no tool raised an error the operator did not cause, no process died, and the harness did not end the turn on its own. Whatever the turn left unfinished is unfinished, not broken. Wait for the operator's next line before you continue."
 
 // RecordFile records one file's hash under its resolved path. A read records
 // what it saw, and a successful write or edit records what it left, so the

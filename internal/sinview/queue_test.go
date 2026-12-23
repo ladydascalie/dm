@@ -51,7 +51,7 @@ func busyModel(t *testing.T, agent chat) *model {
 	m.cols, m.rows = 80, 24
 	m.agent = agent
 	m.busy = true
-	m.cancel = func() {}
+	m.cancel = func(error) {}
 	return m
 }
 
@@ -232,7 +232,7 @@ func TestReadCommandRunsWhileBusy(t *testing.T) {
 			log := fakeLog(t, "main", userRecord("go"))
 			m := modelFor(t, log, 100, 30)
 			m.agent = readLoop(&queueChat{})
-			m.busy, m.cancel = true, func() {}
+			m.busy, m.cancel = true, func(error) {}
 			typeLine(m, line)
 
 			m.key(tui.Key{Name: "enter"})
@@ -266,7 +266,7 @@ func TestReadCommandOpensItsPanelWhileBusy(t *testing.T) {
 			log := fakeLog(t, "main", userRecord("go"))
 			m := modelFor(t, log, 100, 30)
 			m.agent = readLoop(&queueChat{})
-			m.busy, m.cancel = true, func() {}
+			m.busy, m.cancel = true, func(error) {}
 			typeLine(m, tc.line)
 
 			m.key(tui.Key{Name: "enter"})

@@ -241,6 +241,8 @@ The queue paints above the line, so you see what the turn has not read yet. A sl
 
 `esc` aborts the turn in flight and drops the line. `ctrl+c` does the same, and quits when nothing runs.
 
+An abort is not a failure. The turn writes one `abort` record instead of a `fail` record, and the message it carries joins the conversation, so the model reads that a person at the keyboard stopped the turn. Without that line a turn cut off mid-batch reads to the model as the environment taking its work away, and it tries to explain a crash that never happened. A cancel nobody chose, such as the screen closing or a dead host, still fails the turn and writes a `fail` record, and the model reads no abort line for it.
+
 ## Headless reports
 
 Each switch answers one report and exits. None of them calls the model. Only `--routes` and `-p` need the key.
