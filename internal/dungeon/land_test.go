@@ -403,6 +403,52 @@ func TestLandMergesTheBranchTheWorktreeHolds(t *testing.T) {
 	}
 }
 
+// F9: the state records a branch the worktree is not on. land must merge the
+// branch the worktree holds, not the empty ref the state names.
+func TestLandMergesTheWorktreeBranchOverAStaleRecordedOne(t *testing.T) {
+	repo := gitRepo(t)
+	fakeDM(t, "")
+	planPath, statePath, _ := encounter(t, repo, strings.Replace(oneWorkerTwoUnits, "%REPO%", repo, 1))
+	lane := plan.WorktreePath(repo, "enc", "w1")
+	ai := plan.LaneBranch("enc", "w1")
+	if _, err := plan.GitRun(repo, "worktree", "add", "-b", ai, lane, "main"); err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, lane, "a.txt", "one\n", "A")
+	commitIn(t, lane, "c.txt", "two\n", "C")
+	// The empty legacy ref the stale state names.
+	if _, err := plan.GitRun(repo, "branch", plan.LegacyLaneBranch("enc", "w1"), "main"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := plan.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Minions["w1"] = plan.MinionState{
+		Status: "spawned", Branch: plan.LegacyLaneBranch("enc", "w1"),
+		Worktree: lane, Head: "0000000", At: "now",
+	}
+	if err := plan.SaveState(statePath, st); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{"A", "C"} {
+		if code, _, stderr := runCLI("set", "unit", u, "done", "--plan", planPath); code != 0 {
+			t.Fatalf("set %s: %s", u, stderr)
+		}
+	}
+
+	code, stdout, stderr := runCLI("land", "--plan", planPath)
+	if code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
+	}
+	integration := plan.WorktreePath(repo, "enc", "integration")
+	for _, f := range []string{"a.txt", "c.txt"} {
+		if _, err := os.Stat(filepath.Join(integration, f)); err != nil {
+			t.Fatalf("%s should be in the integration worktree: %v", f, err)
+		}
+	}
+}
+
 // A passing review proves its fix. The fix was unproven, so land would skip it;
 // the promotion makes it done so land merges the branch and lists it.
 //

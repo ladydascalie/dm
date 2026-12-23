@@ -5,6 +5,7 @@ import (
 	"dm/internal/cells"
 	"dm/internal/plan"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -201,12 +202,15 @@ func Land(ctx context.Context, o DispatchOpts, p plan.Plan, st *plan.State) (Lan
 
 	commit := map[string]string{} // the merge each unit landed at
 	for _, g := range groupByMinion(units) {
-		// The state names the branch the lane's worktree holds. Both shapes can
-		// exist as refs at once, so a recorded branch wins over a fresh lookup:
-		// the merge must land the lane's work, not an empty ref beside it.
-		branch := plan.FindLaneBranch(p.Repo, p.Encounter, g.Minion)
-		if recorded := st.Minions[g.Minion].Branch; recorded != "" && plan.BranchExists(p.Repo, recorded) {
-			branch = recorded
+		// The worktree holds the answer when it is there: a recorded state
+		// branch is not proof that the work is on that ref. The state only
+		// speaks for a lane whose worktree is gone.
+		lanePath := plan.LanePath(p, g.Minion)
+		branch := plan.LaneBranchNow(p.Repo, p.Base, p.Encounter, g.Minion, lanePath)
+		if _, err := os.Stat(lanePath); err != nil {
+			if recorded := st.Minions[g.Minion].Branch; recorded != "" && plan.BranchExists(p.Repo, recorded) {
+				branch = recorded
+			}
 		}
 		ids := make([]string, 0, len(g.Units))
 		for _, u := range g.Units {

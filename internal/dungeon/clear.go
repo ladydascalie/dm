@@ -324,7 +324,8 @@ func planLanes(p plan.Plan) []string {
 func (o *clearOpts) removeLanes(p plan.Plan, lanes []string) bool {
 	ok := true
 	for _, id := range lanes {
-		branch := plan.FindLaneBranch(p.Repo, p.Encounter, id)
+		path := plan.LanePath(p, id)
+		branch := plan.LaneBranchNow(p.Repo, p.Base, p.Encounter, id, path)
 		// Both shapes can exist as refs at once, so the lane is every one of
 		// them. Deleting only the resolved one would leave the other behind
 		// with the work on it.
@@ -334,7 +335,6 @@ func (o *clearOpts) removeLanes(p plan.Plan, lanes []string) bool {
 				branches = append(branches, other)
 			}
 		}
-		path := plan.LanePath(p, id)
 		label := branch + " at " + plan.ShortPath(path)
 		_, statErr := os.Stat(path)
 		hasPath := statErr == nil

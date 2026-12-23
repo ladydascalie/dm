@@ -114,6 +114,76 @@ func TestUpSpawnsOneLaneAndCutsAWorktree(t *testing.T) {
 	}
 }
 
+// F8: the ai/ ref sits at base with no work on it while the legacy ref holds
+// the lane's commit. up must resume the legacy branch, not call it empty and
+// cut a fresh one.
+func TestUpResumesALegacyBranchBesideAnEmptyAIRef(t *testing.T) {
+	repo := gitRepo(t)
+	fakeDM(t, "")
+	work := filepath.Join(t.TempDir(), "work")
+	legacy := plan.LegacyLaneBranch("enc", "w1")
+	if _, err := plan.GitRun(repo, "worktree", "add", "-b", legacy, work, "main"); err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, work, "a.txt", "one\n", "A")
+	if _, err := plan.GitRun(repo, "worktree", "remove", work); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.GitRun(repo, "branch", plan.LaneBranch("enc", "w1"), "main"); err != nil {
+		t.Fatal(err)
+	}
+	planPath, statePath, _ := encounter(t, repo, planFor(repo))
+
+	code, stdout, stderr := runCLI("up", "--no-dispatch", "--plan", planPath)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if strings.Contains(stdout, "no unique commits") {
+		t.Fatalf("the legacy branch has a commit and must not be called empty:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "resumed "+legacy) {
+		t.Fatalf("up must resume the legacy branch:\n%s", stdout)
+	}
+	st, err := plan.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := st.Minions["w1"]
+	if ms.Branch != legacy || ms.Ahead != 1 {
+		t.Fatalf("minion %+v: want branch %s, ahead 1", ms, legacy)
+	}
+	if _, err := os.Stat(filepath.Join(plan.WorktreePath(repo, "enc", "w1"), "a.txt")); err != nil {
+		t.Fatalf("the lane's work must be in the worktree: %v", err)
+	}
+}
+
+// F10: a worktree on a branch that is not the lane's sits at the convention
+// path. up must refuse the spawn and say which branch is there, not adopt it.
+func TestUpRefusesAForeignBranchAtTheLanePath(t *testing.T) {
+	repo := gitRepo(t)
+	fakeDM(t, "")
+	lane := plan.WorktreePath(repo, "enc", "w1")
+	if _, err := plan.GitRun(repo, "worktree", "add", "-b", "other/feature", lane, "main"); err != nil {
+		t.Fatal(err)
+	}
+	planPath, statePath, _ := encounter(t, repo, planFor(repo))
+
+	_, stdout, stderr := runCLI("up", "--no-dispatch", "--plan", planPath)
+	if !strings.Contains(stdout+stderr, "other/feature") {
+		t.Fatalf("the refusal must name the branch that is there:\n%s\n%s", stdout, stderr)
+	}
+	if !strings.Contains(stdout, "0 spawned") || !strings.Contains(stdout, "1 failed") {
+		t.Fatalf("the spawn must fail, not adopt the foreign branch:\n%s", stdout)
+	}
+	st, err := plan.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ms := st.Minions["w1"]; ms.Branch == "other/feature" {
+		t.Fatalf("minion %+v: a foreign branch must never be recorded as the lane", ms)
+	}
+}
+
 // A retry must not die with Branch already exists. When the branch has work
 // but no worktree, up attaches it and tells the agent what it inherited.
 func TestUpResumesABranchWithNoWorktree(t *testing.T) {

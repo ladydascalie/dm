@@ -31,7 +31,7 @@ func LanePath(p Plan, minion string) string {
 			return path
 		}
 	}
-	branch := FindLaneBranch(p.Repo, p.Encounter, minion)
+	branch := LaneBranchNow(p.Repo, p.Base, p.Encounter, minion, path)
 	if moved, ok := resolveWorktreePath(p.Repo, branch); ok {
 		return moved
 	}
