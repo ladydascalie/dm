@@ -8,15 +8,15 @@
 package ask
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"dm/internal/form"
 )
 
 // Request is one ask: the questions an agent put to the reader on a pane, and
@@ -304,26 +304,18 @@ func (r *AwaitReq) Wait() time.Duration {
 	return d
 }
 
-// decode is the strict decoder every ask request body goes through: an object,
-// no unknown field, no trailing data.
+// decode runs form's strict decoder and re-types the refusal as an ask one, so
+// the error carries this package's prefix and code.
 func decode(action string, raw json.RawMessage, v any) error {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		trimmed = []byte("{}")
+	err := form.Decode(action, raw, v)
+	if err == nil {
+		return nil
 	}
-	if trimmed[0] != '{' {
-		return Refuse(CodeInvalidPayload, "%s: request is not an object", action)
+	var fe *form.Error
+	if errors.As(err, &fe) {
+		return &Error{Code: fe.Code, Msg: fe.Msg}
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return Refuse(CodeInvalidPayload, "%s: %v", action, err)
-	}
-	var extra json.RawMessage
-	if err := dec.Decode(&extra); err != io.EOF {
-		return Refuse(CodeInvalidPayload, "%s: trailing data after the request", action)
-	}
-	return nil
+	return err
 }
 
 // Validate checks a stored request: its ids, its questions and, when it
@@ -504,32 +496,14 @@ func checkIDShape(field, s string, max int) error {
 // checkLine applies the one-row text rule: a byte cap, valid UTF-8 and no
 // control character, because the value is drawn on one line.
 func checkLine(field, s string, max int) error {
-	return checkText(field, s, max, false)
+	return form.CheckText(field, s, max, false)
 }
 
 // checkLong applies the long-text rule: the line rule except that a newline and
 // a tab are legal, because a preview, a question and an answer note are blocks
 // of text, not rows.
 func checkLong(field, s string, max int) error {
-	return checkText(field, s, max, true)
-}
-
-func checkText(field, s string, max int, long bool) error {
-	if len(s) > max {
-		return Refuse(CodeInvalidPayload, "%s is %d bytes, cap is %d", field, len(s), max)
-	}
-	if !utf8.ValidString(s) {
-		return Refuse(CodeInvalidPayload, "%s is not valid UTF-8", field)
-	}
-	for _, r := range s {
-		if long && (r == '\n' || r == '\t') {
-			continue
-		}
-		if unicode.IsControl(r) {
-			return Refuse(CodeInvalidPayload, "%s has a control character %q", field, r)
-		}
-	}
-	return nil
+	return form.CheckText(field, s, max, true)
 }
 
 // message returns a refusal's message without its code, so a caller can re-code

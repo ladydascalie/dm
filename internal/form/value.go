@@ -199,16 +199,18 @@ func checkKey(field, s string, max int) error {
 // checkLine applies the one-row text rule: a byte cap, valid UTF-8 and no
 // control character, because the text is drawn on one line.
 func checkLine(field, s string, max int) error {
-	return checkText(field, s, max, false)
+	return CheckText(field, s, max, false)
 }
 
 // checkLong applies the block-text rule: the line rule except that a newline and
 // a tab are legal, because a note and a title may span rows.
 func checkLong(field, s string, max int) error {
-	return checkText(field, s, max, true)
+	return CheckText(field, s, max, true)
 }
 
-func checkText(field, s string, max int, long bool) error {
+// CheckText is the shape a drawn value meets: a byte cap, valid UTF-8 and no
+// control character, with a newline and a tab legal when long is set.
+func CheckText(field, s string, max int, long bool) error {
 	if len(s) > max {
 		return Refuse(CodeInvalidPayload, "%s is %d bytes, cap is %d", field, len(s), max)
 	}
