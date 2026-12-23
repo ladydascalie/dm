@@ -77,6 +77,16 @@ type Agent struct {
 	// set-url` mid-session moves it.
 	dir       string
 	workspace string
+	// timebox is how long a turn may run before the harness line tells the
+	// model it is over. Zero is off. The key path sets it while the turn
+	// goroutine reads it for every call, so it sits under timeboxMu the way
+	// keys sits under keysMu.
+	timebox   time.Duration
+	timeboxMu sync.Mutex
+	// now is the clock the harness line reads. Nil is time.Now, so a session
+	// with no seam runs on the wall clock; a test scripts it to see a turn past
+	// its deadline without sleeping.
+	now func() time.Time
 }
 
 // Steer queues a line for the turn in flight. The loop appends it as a user
@@ -185,6 +195,10 @@ type Options struct {
 	MCP *MCPConfig
 	// Git is how a resumed session reads the tree. Nil runs the git on PATH.
 	Git Git
+	// Timebox is how long one turn may run before the harness line tells the
+	// model it is past its deadline. Zero is no timebox, and that is the
+	// default: nothing here invents a deadline the operator never asked for.
+	Timebox time.Duration
 	// Trace draws the span tree of a turn. Nil, or a tracer that returns a
 	// no-op, emits nothing: the loop still runs its call sites and pays a
 	// method call for each.
@@ -232,6 +246,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		trace:     o.Trace,
 		dir:       cfg.Dir,
 		workspace: cfg.Workspace,
+		timebox:   o.Timebox,
 	}
 	// One router per session, so every turn shares one endpoint list and one
 	// cache. It answers for whichever model the client names, because a model
@@ -372,6 +387,66 @@ func (a *Agent) SetKey(name string) error {
 		r.SetKey(key)
 	}
 	a.keyName = name
+	return nil
+}
+
+// clock is the wall time the harness line reads, safe on a zero Agent.
+func (a *Agent) clock() time.Time {
+	if a == nil || a.now == nil {
+		return time.Now()
+	}
+	return a.now()
+}
+
+// Timebox is how long a turn may run before the harness line says it is past
+// its deadline. Zero is no timebox, which is the default and what a zero Agent
+// reports.
+func (a *Agent) Timebox() time.Duration {
+	if a == nil {
+		return 0
+	}
+	a.timeboxMu.Lock()
+	defer a.timeboxMu.Unlock()
+	return a.timebox
+}
+
+// MinTimebox is the shortest timebox a session arms. The harness line spells a
+// duration to whole seconds, so a box under one second is a box the model reads
+// as "0s", which names nothing. Both doors and the setter refuse it, so the
+// line can never print a zero it was handed.
+const MinTimebox = time.Second
+
+// CheckTimebox is the one rule every door applies: zero is off, a negative
+// value is a mistake, and a box under MinTimebox is a box the line cannot
+// spell. It is one function so the flag, the /timebox command and the setter
+// cannot disagree about what a timebox may be.
+func CheckTimebox(d time.Duration) error {
+	switch {
+	case d < 0:
+		return fmt.Errorf("timebox %v is negative: a timebox is a positive duration of at least %s, or zero to turn it off", d, TimeboxLabel(MinTimebox))
+	case d > 0 && d < MinTimebox:
+		return fmt.Errorf("timebox %v is under %s: the model reads whole seconds, so a shorter box would read as 0s", d, TimeboxLabel(MinTimebox))
+	}
+	return nil
+}
+
+// SetTimebox moves the session's timebox. Zero turns it off. A negative value
+// is refused rather than clamped: a deadline before the turn began is not a
+// number the operator asked for, and silently reading it as off would hide the
+// mistake. A box under MinTimebox is refused too, because the harness line
+// spells whole seconds and would print "0s". A nil Agent has no field to hold
+// the value, so it is refused rather than silently dropped; the getter answers
+// zero on the same receiver.
+func (a *Agent) SetTimebox(d time.Duration) error {
+	if a == nil {
+		return errors.New("no agent: there is no session to carry a timebox")
+	}
+	if err := CheckTimebox(d); err != nil {
+		return err
+	}
+	a.timeboxMu.Lock()
+	defer a.timeboxMu.Unlock()
+	a.timebox = d
 	return nil
 }
 
@@ -654,8 +729,15 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 
 		msgs := a.prompts.Messages(a.log.contextMessages())
+		// The census counts what the conversation is made of, before the harness
+		// line joins the request: the line is the harness's own clock, so it is
+		// not part of the transcript's share.
 		decls := a.tools.decls()
 		chars := requestChars(msgs, decls, len(a.prompts.System))
+		// The harness line is built fresh for this call and appended to the
+		// wire slice only: it is the model's clock, never something the operator
+		// said, so it never reaches the log.
+		msgs = append(msgs, Message{Role: "user", Content: a.harnessLine(turn, round+1)})
 		sink := StreamSink{Text: a.Stream, Think: a.Think}
 		// The span wraps the call itself, so its duration is measured rather
 		// than inferred from the log's timestamps, and it ends as the call
@@ -1069,6 +1151,89 @@ func (a *Agent) Local(ctx context.Context, cmdline string) (string, error) {
 		return out, err
 	}
 	return out, nil
+}
+
+// TimeboxLabel is a timebox as a reader spells it: whole minutes as "20m",
+// hours and minutes as "1h30m", and anything under a minute in seconds, so a
+// sub-minute box reads as the number the operator typed and never as "0m". The
+// line and the /timebox notice both call this, so the two cannot drift. A
+// non-zero duration under a second reads "under 1s" rather than "0s": no door
+// arms one, and a label that lied about the value would still be worse.
+func TimeboxLabel(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	if d < time.Second {
+		return "under 1s"
+	}
+	switch {
+	case d < time.Minute:
+		return strconv.Itoa(int(d/time.Second)) + "s"
+	case d < time.Hour:
+		m, s := int(d/time.Minute), int(d%time.Minute/time.Second)
+		if s == 0 {
+			return strconv.Itoa(m) + "m"
+		}
+		return strconv.Itoa(m) + "m" + strconv.Itoa(s) + "s"
+	}
+	h, m, s := int(d/time.Hour), int(d%time.Hour/time.Minute), int(d%time.Minute/time.Second)
+	out := strconv.Itoa(h) + "h"
+	// A zero part is dropped rather than printed, so 1h30s reads as an hour and
+	// thirty seconds and not as the longer 1h0m30s.
+	if m > 0 {
+		out += strconv.Itoa(m) + "m"
+	}
+	if s > 0 {
+		out += strconv.Itoa(s) + "s"
+	}
+	return out
+}
+
+// harnessLine is the clock the model reads: the wall time, how long this turn
+// has run, the timebox when one is set, and the round the call is in. It is
+// built fresh at every model call, so the minute and the round it names are the
+// call's own.
+//
+// The timebox clause names the box and how far the turn is from it, and it uses
+// the exact distance rather than floored minutes: a remainder under a minute is
+// written in seconds, because "0m left" a second before the deadline and "0m
+// past the timebox" a second after it each name no distance at all. A turn
+// exactly on the deadline names the box alone, which is the truth: it is
+// neither inside it nor past it.
+//
+// The line is the harness speaking, not the operator, so it rides a role "user"
+// message with the harness: prefix and never reaches the log. A provider that
+// refused a mid-conversation system message would break the request outright,
+// and OpenRouter passes some models through providers that do exactly that;
+// the prefix is what tells the model, and a later reader, that this line is
+// harness talk and not the operator's words.
+func (a *Agent) harnessLine(t *turnSpan, round int) string {
+	now := a.clock()
+	started := now
+	// A span whose start was never stamped is the same case as no span: the
+	// difference from the zero time is not a duration anyone measured.
+	if t != nil && !t.started.IsZero() {
+		started = t.started
+	}
+	elapsed := now.Sub(started)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "harness: time %s UTC, turn %dm",
+		now.UTC().Format("15:04"), int(elapsed.Minutes()))
+	if box := a.Timebox(); box > 0 {
+		switch {
+		case elapsed > box:
+			fmt.Fprintf(&b, ", timebox %s, %s past the timebox", TimeboxLabel(box), TimeboxLabel(elapsed-box))
+		case elapsed < box:
+			fmt.Fprintf(&b, ", timebox %s, %s left", TimeboxLabel(box), TimeboxLabel(box-elapsed))
+		default:
+			fmt.Fprintf(&b, ", timebox %s", TimeboxLabel(box))
+		}
+	}
+	fmt.Fprintf(&b, ", round %d", round)
+	return b.String()
 }
 
 // turnTokens sums prompt and completion tokens across usage records, which is

@@ -138,7 +138,7 @@ var flagDefaults = map[string]string{
 	"live": "false", "stale": "false", "shelf": "false",
 	"interval": "1s", "once": "false", "no-wait": "false", "no-browser": "false", "task": "", "group": "", "owner": "",
 	"p": "", "prompt": "false", "stats": "false", "config": "false",
-	"tools": "false", "skills": "false", "mcp": "false", "mcp-call": "false", "rounds": "",
+	"tools": "false", "skills": "false", "mcp": "false", "mcp-call": "false", "rounds": "", "timebox": "",
 	"routes": "false",
 	"resume": "false", "r": "false",
 }
@@ -186,7 +186,7 @@ var fieldFlag = map[string]string{
 	"check":      "check", "print": "print", "uninstall": "uninstall",
 	"live": "live", "stale": "stale",
 	"interval": "interval", "once": "once", "noWait": "no-wait", "noBrowser": "no-browser",
-	"oneShot": "p", "resume": "resume", "rounds": "rounds", "promptReport": "prompt", "statsPrint": "stats",
+	"oneShot": "p", "resume": "resume", "rounds": "rounds", "timebox": "timebox", "promptReport": "prompt", "statsPrint": "stats",
 	"configPrint": "config", "toolsPrint": "tools", "skillsPrint": "skills", "mcpPrint": "mcp", "mcpCall": "mcp-call",
 	"routesPrint": "routes",
 }

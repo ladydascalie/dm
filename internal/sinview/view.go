@@ -142,6 +142,14 @@ type gater interface {
 	AllowCount() int
 }
 
+// timeboxer is a loop that carries a timebox: how long a turn may run before
+// the harness line tells the model it is past its deadline. /timebox reports
+// it and sets it. A loop with no timebox reports zero, which is off.
+type timeboxer interface {
+	Timebox() time.Duration
+	SetTimebox(d time.Duration) error
+}
+
 // reportToolNotes writes the tool surface's complaints once, where a startup
 // line belongs. A note nobody prints is a failure nobody sees.
 func reportToolNotes(w io.Writer, c chat) {
@@ -1676,6 +1684,7 @@ var commandTable = []commandEntry{
 	{Name: "/route", Hint: "show the hosts this model could route to", Reads: true},
 	{Name: "/reroute", Hint: "read the host list again and pin what it ranks"},
 	{Name: "/route-floor", Hint: "set the context floor: 500k, 1m, 250000 or off", Arg: true},
+	{Name: "/timebox", Hint: "set the timebox the model reads: 20m, 1h30m or off", Arg: true},
 	{Name: "/key", Hint: "switch the session's key", Arg: true},
 	{Name: "/gate", Hint: "show or set the tool gate for this repository", Arg: true},
 	{Name: "/annotate", Hint: "annotate the last answer", Reads: true},
@@ -1775,6 +1784,8 @@ func (m *model) command(text string) []tui.Cmd {
 		return m.showReroute()
 	case "/route-floor":
 		m.setRouteFloor(arg)
+	case "/timebox":
+		m.setTimebox(arg)
 	case "/annotate":
 		m.openAnnotate()
 	}
@@ -1897,6 +1908,71 @@ func (m *model) setRouteFloor(arg string) {
 		return
 	}
 	m.notice, m.noticeErr = "route floor "+sin.RouteFloorLabel(floor)+", cache cleared", false
+}
+
+// timeboxNotice is the one line /timebox answers with, for both the report and
+// a set: the value in force, or "timebox off" when there is none. The label is
+// sin.TimeboxLabel, the spelling the harness line uses, so the notice and the
+// line the model reads cannot name the same box two ways.
+func timeboxNotice(d time.Duration) string {
+	if d <= 0 {
+		return "timebox off"
+	}
+	return "timebox " + sin.TimeboxLabel(d)
+}
+
+// timeboxWants is the one refusal /timebox gives for a value it cannot arm:
+// the accepted spellings, then what the operator typed.
+func timeboxWants(arg string) string {
+	return "timebox wants 20m, 1h30m, 1s or off, got " + strconv.Quote(arg)
+}
+
+// setTimebox reports or moves the session's timebox. With no argument it
+// reports the value in force; "off" clears it; anything else is parsed as a Go
+// duration and set. Zero is a second way to say off, so "/timebox 0" clears the
+// box and says so rather than reporting a value nobody typed. A bad value is
+// refused in the notice line with the accepted spellings, the same grammar
+// /route-floor uses. The timebox is a report and not a gate: nothing is
+// interrupted when it passes.
+func (m *model) setTimebox(arg string) {
+	if m.agent == nil {
+		m.notice, m.noticeErr = "no session open", true
+		return
+	}
+	tb, ok := m.agent.(timeboxer)
+	if !ok {
+		m.notice, m.noticeErr = "this session cannot set a timebox", true
+		return
+	}
+	if arg == "" {
+		m.notice, m.noticeErr = timeboxNotice(tb.Timebox()), false
+		return
+	}
+	if arg == "off" {
+		if err := tb.SetTimebox(0); err != nil {
+			m.notice, m.noticeErr = "timebox: "+err.Error(), true
+			return
+		}
+		m.notice, m.noticeErr = "timebox off", false
+		return
+	}
+	d, err := time.ParseDuration(arg)
+	if err != nil {
+		m.notice, m.noticeErr = timeboxWants(arg), true
+		return
+	}
+	if err := sin.CheckTimebox(d); err != nil {
+		// A negative box and a box under a second are refused by the same rule
+		// the setter applies, and said in the same refusal the other bad values
+		// get, so the operator sees the spellings they meant to pick from.
+		m.notice, m.noticeErr = timeboxWants(arg), true
+		return
+	}
+	if err := tb.SetTimebox(d); err != nil {
+		m.notice, m.noticeErr = "timebox: "+err.Error(), true
+		return
+	}
+	m.notice, m.noticeErr = timeboxNotice(d), false
 }
 
 // routeTable is what the fetch hands back to the loop: the model it was read

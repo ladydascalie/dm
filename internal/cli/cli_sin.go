@@ -43,6 +43,9 @@ func runSinVerb(root string, args []string) error {
 		Resume:  c.resume,
 		// The flag sets this run's allowance; zero leaves the config to decide.
 		Rounds: c.rounds,
+		// The flag sets the timebox the model reads in its harness line; zero
+		// is no timebox.
+		Timebox: c.timebox,
 		// An answer streams in between ticks, so the tick is short while a turn
 		// runs. An idle frame costs one repaint per tick with nothing changed.
 		Interval: 50 * time.Millisecond,

@@ -214,6 +214,7 @@ The annotate mode owns the keys while it is open, at `/annotate`. It swallows ev
 | `/route` | show the hosts this model could route to |
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
+| `/timebox` | set the timebox the model reads: `/timebox 20m` sets it, `/timebox off` and `/timebox 0` clear it, `/timebox` reports it |
 | `/key` | switch the session's key |
 | `/gate` | show or set the tool gate for this repository: `/gate` reports, `/gate on` and `/gate off` write the toggle |
 | `/annotate` | annotate the last answer: open the mode over it |
@@ -273,6 +274,17 @@ A turn holds the transcript while it runs. Three doors still reach it.
 | `alt+up` | takes every queued line back into the line, oldest first, and empties the queue |
 
 The queue paints above the line. A slash command that only reads (`/system-prompt`, `/timeline`, `/keybindings`, `/route`, `/annotate`) runs at once, because it asks for what the log already holds. Every other slash command refuses with `busy: finish or esc first`, and so does every `!` line, because the turn uses the same shell. `esc` aborts the turn and drops the line; `ctrl+c` does the same and quits when nothing runs. An abort is not a failure: the log gets one `abort` record and not a `fail` record, and the message it carries joins the conversation, so the model reads that the operator stopped the turn. A cancel nobody chose still writes `fail`.
+
+## The run switches
+
+Two switches shape a running turn rather than printing a report.
+
+| switch | what it does |
+| --- | --- |
+| `--rounds N` | the round cap; at the cap sin asks Continue or Hand off |
+| `--timebox D` | a Go duration like `20m`, `1h30m` or `30s`; the harness line on every model call names the timebox and how far the turn is from it |
+
+The timebox is a report and not a gate: nothing stops the turn at the deadline, no question is asked, and the line never enters the log. `/timebox` sets or reports it for one session, and it refuses while a turn runs, like every other writing command. Zero is no timebox, so `--timebox 0` and `/timebox 0` both leave the run without one. A box under a minute is allowed and reads in seconds, and a distance under a minute does too, so the line never says `0m left`. One second is the shortest box: a shorter value is refused, because the line spells whole seconds and would read it as `0s`.
 
 ## Headless reports
 

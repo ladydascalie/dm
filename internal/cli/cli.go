@@ -13,6 +13,7 @@ import (
 	"dm/internal/client"
 	"dm/internal/keymap"
 	"dm/internal/paths"
+	"dm/internal/sin"
 	"dm/internal/transport"
 )
 
@@ -71,6 +72,7 @@ type cmdFlags struct {
 	oneShot      string
 	resume       bool
 	rounds       int
+	timebox      time.Duration
 	promptReport bool
 	statsPrint   bool
 	configPrint  bool
@@ -473,6 +475,8 @@ func (c *cmdFlags) registerSin(name, desc string) bool {
 		c.fs.StringVar(&c.oneShot, "p", "", desc)
 	case "rounds":
 		c.fs.Var(roundsValue{&c.rounds}, "rounds", desc)
+	case "timebox":
+		c.fs.Var(timeboxValue{&c.timebox}, "timebox", desc)
 	case "resume":
 		c.fs.BoolVar(&c.resume, "resume", false, desc)
 	case "r":
@@ -558,6 +562,34 @@ func (v roundsValue) Set(s string) error {
 	return nil
 }
 
+// timeboxValue is the sin turn's timebox: a Go duration the model reads as one
+// line on every call. Zero, which is the absent flag, is no timebox, so a
+// negative value is refused at parse time instead of reading as off.
+// time.ParseDuration takes "20m" and "1h30m" and refuses everything else, so
+// the refusal names the shape the flag wants. A box under a second is refused
+// by the same rule the setter applies, because the harness line spells whole
+// seconds and would read it as 0s.
+type timeboxValue struct{ p *time.Duration }
+
+func (v timeboxValue) String() string {
+	if v.p == nil || *v.p == 0 {
+		return ""
+	}
+	return v.p.String()
+}
+
+func (v timeboxValue) Set(s string) error {
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return errors.New("must be a duration like 20m or 1h30m")
+	}
+	if err := sin.CheckTimebox(d); err != nil {
+		return errors.New(strings.TrimPrefix(err.Error(), "timebox "))
+	}
+	*v.p = d
+	return nil
+}
+
 // cursorValue is a sequence-number flag value: --after, --scrollback and
 // --seq. The default -1 means the flag is absent, so anything below it is
 // refused at parse time instead of silently meaning the same thing.
@@ -616,6 +648,7 @@ var withValue = map[string]bool{
 	"-L": true, "--L": true, "-layout": true, "--layout": true,
 	"-p": true, "--p": true,
 	"-rounds": true, "--rounds": true,
+	"-timebox": true, "--timebox": true,
 }
 
 // Run parses argv and runs one verb. The state root comes from

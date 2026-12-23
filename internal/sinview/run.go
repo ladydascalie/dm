@@ -34,7 +34,11 @@ type Options struct {
 	// Rounds is this run's turn cap: how many rounds the gate lets the turn
 	// run before it asks. Zero leaves the config to decide, and the config's
 	// own zero is no cap, so an unflagged run runs until the model stops.
-	Rounds   int
+	Rounds int
+	// Timebox is this run's timebox: how long a turn may run before the
+	// harness line tells the model it is past its deadline. Zero is no
+	// timebox, which is the absent flag.
+	Timebox  time.Duration
 	Interval time.Duration
 	Out      io.Writer
 	ErrOut   io.Writer
@@ -384,6 +388,7 @@ func agentOptions(cfg sin.Config, o Options, prompts *sin.Prompts) sin.Options {
 		DM:      newDoor(cfg),
 		Prompts: prompts,
 		Rounds:  o.Rounds,
+		Timebox: o.Timebox,
 	}
 	// The tracer is the process's, not the session's, so a switch to another log
 	// keeps writing to the same exporter and the same trace id space. An absent
@@ -465,6 +470,7 @@ var (
 	_ keyer         = (*reloadingChat)(nil)
 	_ router        = (*reloadingChat)(nil)
 	_ skillReloader = (*reloadingChat)(nil)
+	_ timeboxer     = (*reloadingChat)(nil)
 )
 
 // releaser is the runner that ends the pane its session ran commands in. A

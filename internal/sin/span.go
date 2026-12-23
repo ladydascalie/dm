@@ -18,6 +18,7 @@ package sin
 
 import (
 	"context"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -124,6 +125,10 @@ type turnSpan struct {
 	// release gives the session's trace id back. It is a no-op when the turn
 	// set none, which is the untraced case.
 	release func()
+	// started is the wall time the turn began, read once here and read again on
+	// every model call, so the harness line reports one turn's elapsed time and
+	// never a second clock that disagrees with the first.
+	started time.Time
 }
 
 // startUnknown marks a turn that never reached the point where its own bill
@@ -136,7 +141,7 @@ const startUnknown = -1
 // The root is a child of whatever ctx already holds, so a host that runs a turn
 // inside a span of its own gets the turn under it.
 func (a *Agent) beginTurn(ctx context.Context, typed string) *turnSpan {
-	t := &turnSpan{ctx: normalizeCtx(ctx), reason: endAnswered, start: startUnknown}
+	t := &turnSpan{ctx: normalizeCtx(ctx), reason: endAnswered, start: startUnknown, started: a.clock()}
 	if a == nil {
 		return t
 	}
