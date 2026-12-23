@@ -46,6 +46,15 @@ func TestSystemPromptRules(t *testing.T) {
 			rule: "name the file path",
 			want: []string{"Show the file path when you name a file"},
 		},
+		{
+			rule: "act on the harness line",
+			want: []string{
+				"When the harness line says the turn is past the timebox, stop reading and report",
+				"what is done, what is left, and the next step",
+				"When it names a repeated call, do not make that call again",
+				"use what it returned already",
+			},
+		},
 	}
 	for _, c := range cases {
 		for _, want := range c.want {
