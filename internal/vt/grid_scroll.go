@@ -3,6 +3,25 @@ package vt
 // This file owns the grid's scrolling: whole rows, the margin columns, and the
 // counters a caller reads to place its output.
 
+// shiftColumns moves the retained columns from src to dst and blanks the cells
+// they uncover. The offsets are grid columns, not offsets within the region.
+func (g *Grid) shiftColumns(n, src, dst int) {
+	r := g.scroll
+	span := r.Right - r.Left + 1 - n
+	blank := blankCell(DefaultStyle())
+	for y := r.Top; y <= r.Bottom; y++ {
+		line := g.lines[y]
+		copy(line[dst:dst+span], line[src:src+span])
+		for x := r.Left; x < dst; x++ {
+			line[x] = blank
+		}
+		for x := dst + span; x <= r.Right; x++ {
+			line[x] = blank
+		}
+		g.repairLine(y)
+	}
+}
+
 // ScrollColumnsRight shifts the scroll region's columns right by n and blanks
 // the columns that enter at the left. Used by DECBI.
 func (g *Grid) ScrollColumnsRight(n int) {
@@ -14,15 +33,7 @@ func (g *Grid) ScrollColumnsRight(n int) {
 	if n > width {
 		n = width
 	}
-	blank := blankCell(DefaultStyle())
-	for y := r.Top; y <= r.Bottom; y++ {
-		line := g.lines[y]
-		copy(line[r.Left+n:r.Right+1], line[r.Left:r.Right+1-n])
-		for x := r.Left; x < r.Left+n; x++ {
-			line[x] = blank
-		}
-		g.repairLine(y)
-	}
+	g.shiftColumns(n, r.Left, r.Left+n)
 }
 
 // ScrollColumnsLeft shifts the scroll region's columns left by n and blanks the
@@ -36,15 +47,7 @@ func (g *Grid) ScrollColumnsLeft(n int) {
 	if n > width {
 		n = width
 	}
-	blank := blankCell(DefaultStyle())
-	for y := r.Top; y <= r.Bottom; y++ {
-		line := g.lines[y]
-		copy(line[r.Left:r.Right+1-n], line[r.Left+n:r.Right+1])
-		for x := r.Right - n + 1; x <= r.Right; x++ {
-			line[x] = blank
-		}
-		g.repairLine(y)
-	}
+	g.shiftColumns(n, r.Left+n, r.Left)
 }
 
 // ScrollUp moves the scroll region's rows up by n and fills the rows that enter
