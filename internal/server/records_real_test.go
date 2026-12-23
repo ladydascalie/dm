@@ -280,7 +280,7 @@ func recDigest(t *testing.T, got []wire.Msg) string {
 }
 
 // waitLines waits until every pane in panes has sent its own lines record, so a
-// command typed after this point can only come back as a line record and never
+// command typed after this point can only come back in the log and never
 // inside a screen snapshot.
 func waitLines(t *testing.T, c net.Conn, panes []string, wait time.Duration) []wire.Msg {
 	t.Helper()
@@ -308,24 +308,36 @@ func waitLines(t *testing.T, c net.Conn, panes []string, wait time.Duration) []w
 	return got
 }
 
-// requireLine waits for a line record carrying marker and fails naming what did
-// arrive when none does. There is no retype: a command the lane lost is a failure,
-// not something to type again.
+// recCarriesMarker reports whether a record the log carries has the marker in
+// its text. A line record and an update both count: the pty cuts its output
+// wherever it likes, so a row the log first saw as "MARKER-SLO" grows into
+// "MARKER-SLOW" by an update, and the row's text in the log is the update's.
+func recCarriesMarker(t *testing.T, m wire.Msg, marker string) bool {
+	t.Helper()
+	if typ := recType(t, m); typ != "line" && typ != "update" {
+		return false
+	}
+	return strings.Contains(recText(t, m), marker)
+}
+
+// requireLine waits for the log to carry marker, in a line record or an update
+// of one, and fails naming what did arrive when none does. There is no retype: a
+// command the lane lost is a failure, not something to type again.
 func requireLine(t *testing.T, c net.Conn, got []wire.Msg, marker string, wait time.Duration) []wire.Msg {
 	t.Helper()
 	more, ok := collectRecords(t, c, wait, func(m wire.Msg) bool {
-		return recType(t, m) == "line" && strings.Contains(recText(t, m), marker)
+		return recCarriesMarker(t, m, marker)
 	})
 	got = append(got, more...)
 	if !ok {
-		t.Fatalf("no line record carrying %q in %s. %s", marker, wait, recDigest(t, got))
+		t.Fatalf("no line or update record carrying %q in %s. %s", marker, wait, recDigest(t, got))
 	}
 	return got
 }
 
 // TestRecordLaneAgainstARealPane proves the lane end to end: a real pane daemon
 // with a real shell on a real pty, a record subscription over the session socket,
-// a quiet gap, then a typed command whose output must arrive as a line record.
+// a quiet gap, then a typed command whose output must arrive in the log.
 //
 // The gap is the part a fake pane cannot test. A shell says nothing for two
 // seconds between its prompt and the next command, and a bound left on the stream
@@ -366,7 +378,7 @@ func TestRecordLaneAgainstARealPane(t *testing.T) {
 			t.Errorf("a record names pane %q, want %q", m.Target, id)
 		}
 	}
-	t.Logf("the lane delivered %d records, the marker in a line record", len(got))
+	t.Logf("the lane delivered %d records, the marker in the log", len(got))
 
 	// A spurious pane exit: the server loses the pane's control conn from its
 	// books, and the record conn dies under it while the daemon keeps running. The
@@ -454,7 +466,7 @@ func readSnapshot(t *testing.T, c net.Conn) []string {
 // TestRecordLaneThroughTheViewer is the gate at the consumer: the real viewer, over
 // a real session socket, with a real pane daemon and a real shell. It is strict by
 // order: every pane's own lines record arrives before the command is typed, so the
-// marker can only come back as a line record, and the command is typed once.
+// marker can only come back in the log, and the command is typed once.
 func TestRecordLaneThroughTheViewer(t *testing.T) {
 	name := "realviewer"
 	s, id := realPaneServer(t, name, 100, 30)
@@ -485,7 +497,7 @@ func TestRecordLaneThroughTheViewer(t *testing.T) {
 	time.Sleep(2 * time.Second)
 
 	// One write through the session socket, the way dm write-to does, and the
-	// marker must arrive as a line record.
+	// marker must arrive in the log.
 	writeSession(t, sock, wire.Msg{Type: "req", Action: "write-to", Target: id, Msg: "echo MARKER-VIEW", Enter: true, ID: 9}, 9)
 	rv.requireLine("MARKER-VIEW", 60*time.Second)
 }
@@ -494,7 +506,7 @@ func TestRecordLaneThroughTheViewer(t *testing.T) {
 // closes the subscribing client's conn. The consumer is slow while the pane floods,
 // which forces the eviction, and fast afterwards so the marker cannot be evicted
 // while it is being typed. The re-subscription's lines record for every pane arrives
-// before the marker is typed, so the marker can only come back as a line record.
+// before the marker is typed, so the marker can only come back in the log.
 func TestRecordLaneRecoversFromAnEvictedViewer(t *testing.T) {
 	name := "realrecslow"
 	s, id := realPaneServer(t, name, 100, 30)
@@ -723,7 +735,7 @@ func (rv *recViewer) linesPanesLocked(dial int) map[string]bool {
 
 // waitLines waits until every pane in panes has sent its own lines record on
 // connection dial or later, so a command typed after this point can only come back
-// as a line record and never inside a screen snapshot.
+// in the log and never inside a screen snapshot.
 func (rv *recViewer) waitLines(dial int, panes []string, wait time.Duration) {
 	rv.t.Helper()
 	deadline := time.Now().Add(wait)
@@ -747,8 +759,9 @@ func (rv *recViewer) waitLines(dial int, panes []string, wait time.Duration) {
 	}
 }
 
-// requireLine waits for a line record carrying marker and fails naming what did
-// arrive. There is no retype: a command the lane lost is a failure.
+// requireLine waits for the log to carry marker, in a line record or an update
+// of one, and fails naming what did arrive. There is no retype: a command the
+// lane lost is a failure.
 func (rv *recViewer) requireLine(marker string, wait time.Duration) {
 	rv.t.Helper()
 	deadline := time.Now().Add(wait)
@@ -756,7 +769,7 @@ func (rv *recViewer) requireLine(marker string, wait time.Duration) {
 		rv.mu.Lock()
 		found := false
 		for _, rec := range rv.records {
-			if rec.typ == "line" && strings.Contains(rec.text, marker) {
+			if (rec.typ == "line" || rec.typ == "update") && strings.Contains(rec.text, marker) {
 				found = true
 			}
 		}
@@ -765,7 +778,7 @@ func (rv *recViewer) requireLine(marker string, wait time.Duration) {
 			return
 		}
 		if time.Now().After(deadline) {
-			rv.t.Fatalf("no line record carrying %q in %s. %s", marker, wait, rv.digest())
+			rv.t.Fatalf("no line or update record carrying %q in %s. %s", marker, wait, rv.digest())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -995,7 +1008,7 @@ func dmNewSession(t *testing.T, sess string) (bin, root, paneID string) {
 // executable, with the flags, the colours and the history budget the server
 // passes. The consumer is internal/viewer with Config.Records, the socket is the
 // session socket, the command is typed by the real binary, and the marker must
-// arrive as a line record. Strict by order: every pane's lines record arrives
+// arrive in the log. Strict by order: every pane's lines record arrives
 // before the command is typed, and the command is typed once.
 func TestRecordLaneThroughDmNew(t *testing.T) {
 	const sess = "dmnewrecs"
