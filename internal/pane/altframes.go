@@ -1,6 +1,10 @@
 package pane
 
-import "dm/internal/wire"
+import (
+	"slices"
+
+	"dm/internal/wire"
+)
 
 // altFramesMax is how many distinct pictures a pane keeps for a program on the
 // alternate screen. A full-screen program paints over the same grid, so the
@@ -37,7 +41,7 @@ func (r *altRing) add(rows []string) {
 	if len(rows) == 0 {
 		return
 	}
-	if n := len(r.frames); n > 0 && sameRows(r.frames[n-1], rows) {
+	if n := len(r.frames); n > 0 && slices.Equal(r.frames[n-1], rows) {
 		return
 	}
 	r.frames = append(r.frames, rows)
@@ -54,19 +58,6 @@ func (r *altRing) pictures() [][]string {
 	out := make([][]string, len(r.frames))
 	copy(out, r.frames)
 	return out
-}
-
-// sameRows reports whether two pictures show the same rows.
-func sameRows(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // captureFrameLocked records the picture the pane shows now, when a program holds

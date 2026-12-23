@@ -1,6 +1,10 @@
 package pane
 
-import "dm/internal/vt"
+import (
+	"slices"
+
+	"dm/internal/vt"
+)
 
 // Recorder builds a pane's record stream from the VT the pane already runs. It
 // taps the grid for the rows that leave and, after each publish, settles what
@@ -219,11 +223,11 @@ func (r *Recorder) RowCommit(y int, row vt.OffRow) {
 	case e.done:
 		// The log carries this line already, and a rewrite of a committed line
 		// cannot be expressed in an append-only log.
-		if !sameSpans(e.spans, spans) {
+		if !slices.Equal(e.spans, spans) {
 			r.emitDrop("history", 1)
 			e.spans = spans
 		}
-	case !sameSpans(e.spans, spans):
+	case !slices.Equal(e.spans, spans):
 		r.emitUpdate(e.of, spans)
 		e.spans, e.done = spans, true
 	default:
@@ -255,7 +259,7 @@ func (r *Recorder) settle(i int, row vt.OffRow) {
 	e := r.entries[i]
 	switch {
 	case e != nil && e.done:
-		if !sameSpans(e.spans, spans) {
+		if !slices.Equal(e.spans, spans) {
 			r.emitDrop("history", 1)
 		}
 	case e == nil:
@@ -263,7 +267,7 @@ func (r *Recorder) settle(i int, row vt.OffRow) {
 			return
 		}
 		r.emitLine(wrapWord(row.Wrapped), spans)
-	case !sameSpans(e.spans, spans):
+	case !slices.Equal(e.spans, spans):
 		// The row changed while it was live, so the log's version of it is the
 		// one an update replaces.
 		r.emitUpdate(e.of, spans)
@@ -302,7 +306,7 @@ func (r *Recorder) syncRows() {
 			// The line is committed. A rewrite of one cannot be expressed in an
 			// append-only log, so the log keeps what the line was; the drop says
 			// that content the screen shows is not in it.
-			if !sameSpans(e.spans, spans) {
+			if !slices.Equal(e.spans, spans) {
 				history++
 				e.spans = spans
 			}
@@ -312,7 +316,7 @@ func (r *Recorder) syncRows() {
 			}
 			seq := r.emitLine(wrapWord(g.LineWrapped(y)), spans)
 			r.entries[y] = &entry{of: seq, spans: spans}
-		case !sameSpans(e.spans, spans):
+		case !slices.Equal(e.spans, spans):
 			r.emitUpdate(e.of, spans)
 			e.spans = spans
 		}

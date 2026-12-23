@@ -239,15 +239,20 @@ func (p *paneProc) schedulePicsLocked() {
 	p.picTimer = time.AfterFunc(picWindow, p.pushPics)
 }
 
-// picSubsLocked lists the subscribers that want screens. The caller holds p.mu.
-func (p *paneProc) picSubsLocked() []*subConn {
+// subsLocked lists the subscribers that satisfy want. The caller holds p.mu.
+func (p *paneProc) subsLocked(want func(*subConn) bool) []*subConn {
 	out := make([]*subConn, 0, len(p.subs))
 	for sc := range p.subs {
-		if sc.pics {
+		if want(sc) {
 			out = append(out, sc)
 		}
 	}
 	return out
+}
+
+// picSubsLocked lists the subscribers that want screens. The caller holds p.mu.
+func (p *paneProc) picSubsLocked() []*subConn {
+	return p.subsLocked(func(sc *subConn) bool { return sc.pics })
 }
 
 // pushPics sends one screen to every picture subscriber. It takes the snapshot

@@ -86,19 +86,6 @@ func plainBlank(c vt.Cell) bool {
 	return c.IsBlank() && c.Style == vt.DefaultStyle() && c.Link == ""
 }
 
-// sameSpans reports whether two rendered rows carry the same text.
-func sameSpans(a, b []Span) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // nonNil makes an empty span list encode as [] and not null, so a client reads
 // one shape for a row with no content.
 func nonNil(spans []Span) []Span {
