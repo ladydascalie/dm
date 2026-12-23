@@ -238,12 +238,18 @@ func mappingTrusted(path string) bool {
 }
 
 func printRPC(name string, req wire.Msg) error {
+	_, err := printRPCResponse(name, req)
+	return err
+}
+
+// printRPCResponse runs one request and prints a successful JSON response.
+func printRPCResponse(name string, req wire.Msg) (wire.Msg, error) {
 	m, err := transport.RPC(name, req)
 	if err != nil {
-		return err
+		return wire.Msg{}, err
 	}
 	if !m.OK {
-		return fmt.Errorf("%s", m.Error)
+		return wire.Msg{}, fmt.Errorf("%s", m.Error)
 	}
 	if len(m.Res) > 0 {
 		var pretty any
@@ -251,7 +257,7 @@ func printRPC(name string, req wire.Msg) error {
 		b, _ := json.MarshalIndent(pretty, "", "  ")
 		fmt.Println(string(b))
 	}
-	return nil
+	return m, nil
 }
 
 // printSecretRPC runs one secret request the way printRPC does, and
@@ -259,18 +265,9 @@ func printRPC(name string, req wire.Msg) error {
 // the secret and its length, never the value, so both streams stay inside
 // the boundary.
 func printSecretRPC(name string, req wire.Msg) error {
-	m, err := transport.RPC(name, req)
+	m, err := printRPCResponse(name, req)
 	if err != nil {
 		return err
-	}
-	if !m.OK {
-		return fmt.Errorf("%s", m.Error)
-	}
-	if len(m.Res) > 0 {
-		var pretty any
-		_ = json.Unmarshal(m.Res, &pretty)
-		b, _ := json.MarshalIndent(pretty, "", "  ")
-		fmt.Println(string(b))
 	}
 	var res struct {
 		Warning string `json:"warning"`

@@ -429,3 +429,81 @@ func TestExecLeavesTheTrustVerdictToTheServer(t *testing.T) {
 		t.Fatalf("exec sent %+v, want the trust verdict absent", got)
 	}
 }
+
+// TestPrintRPCAndPrintSecretRPC pins their shared request, output and error
+// behavior, plus the scrub warning only the secret printer surfaces.
+func TestPrintRPCAndPrintSecretRPC(t *testing.T) {
+	dropConnection := func(_ net.Conn, _ wire.Msg) (wire.Msg, bool) {
+		return wire.Msg{}, false
+	}
+	tests := []struct {
+		name       string
+		print      func(string, wire.Msg) error
+		handler    fakeHandler
+		wantOut    string
+		wantErrOut string
+		wantErr    string
+	}{
+		{
+			name:    "RPC response",
+			print:   printRPC,
+			handler: okHandler(`{"name":"gh","warning":"scrubbed"}`),
+			wantOut: "{\n  \"name\": \"gh\",\n  \"warning\": \"scrubbed\"\n}\n",
+		},
+		{
+			name:       "secret response and warning",
+			print:      printSecretRPC,
+			handler:    okHandler(`{"name":"gh","warning":"scrubbed"}`),
+			wantOut:    "{\n  \"name\": \"gh\",\n  \"warning\": \"scrubbed\"\n}\n",
+			wantErrOut: "dm: scrubbed\n",
+		},
+		{
+			name:    "RPC refusal",
+			print:   printRPC,
+			handler: refuseHandler("denied"),
+			wantErr: "denied",
+		},
+		{
+			name:    "secret refusal",
+			print:   printSecretRPC,
+			handler: refuseHandler("denied"),
+			wantErr: "denied",
+		},
+		{
+			name:    "RPC transport error",
+			print:   printRPC,
+			handler: dropConnection,
+			wantErr: "EOF",
+		},
+		{
+			name:    "secret transport error",
+			print:   printSecretRPC,
+			handler: dropConnection,
+			wantErr: "EOF",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			startFakeServer(t, "main", tc.handler)
+			var err error
+			var errOut string
+			out := testutil.CaptureStdout(t, func() {
+				errOut = captureStderr(t, func() {
+					err = tc.print("main", wire.Msg{Action: "test"})
+				})
+			})
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("print returned %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr) {
+				t.Fatalf("print error = %v, want %q", err, tc.wantErr)
+			}
+			if out != tc.wantOut {
+				t.Fatalf("stdout = %q, want %q", out, tc.wantOut)
+			}
+			if errOut != tc.wantErrOut {
+				t.Fatalf("stderr = %q, want %q", errOut, tc.wantErrOut)
+			}
+		})
+	}
+}
