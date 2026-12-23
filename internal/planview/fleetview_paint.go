@@ -3,20 +3,13 @@ package planview
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	"dm/internal/plan"
-	"dm/internal/segment"
-	"dm/internal/tui"
 )
 
-// The plan fleet's own row facts: its rule, and the project labels its rows
-// carry. The row vocabulary itself, the runs, the boxes and the status colours,
-// lives in internal/tui, which both fleet views paint with.
-
-func (m fleetViewModel) fleetRule() []segment.Seg {
-	return []segment.Seg{tui.FleetDim(strings.Repeat("─", max(0, m.width)))}
-}
+// The plan fleet's own row facts: the project labels its rows carry. The row
+// vocabulary itself, the runs, the boxes and the status colours, lives in
+// internal/tui, which both fleet views paint with.
 
 // fleetRepoOf labels one repo: the plan's project when it set one, else the
 // repo directory's name. A plan that names no repo has no label.

@@ -251,19 +251,18 @@ func fleetFirstKey(model plan.FleetModel, expanded map[string]bool) string {
 
 // fleetPreview reads the selected lane's pane, or its report when the lane is
 // gone. It is called once per refresh tick, never from a key handler.
-func fleetPreview(ctx context.Context, session Session, backend string, model plan.FleetModel, key string) (text, forKey, header, errText string) {
+func fleetPreview(ctx context.Context, session Session, backend string, model plan.FleetModel, key string) (text, header, errText string) {
 	row, ok := fleetRowByKey(model, key)
 	if !ok {
-		return "", "", "", ""
+		return "", "", ""
 	}
-	forKey = key
 	report := fleetReportText(model, row)
 	if row.Pane == "" {
 		if report != "" {
-			return report, forKey, "report " + row.ID + " · not live",
+			return report, "report " + row.ID + " · not live",
 				"no live lane: the report stands in for the pane"
 		}
-		return "", forKey, "no live lane", "no live lane and no report"
+		return "", "no live lane", "no live lane and no report"
 	}
 	h, err := session.open(backend)
 	if err == nil {
@@ -271,15 +270,15 @@ func fleetPreview(ctx context.Context, session Session, backend string, model pl
 		out, readErr := h.Read(readCtx, row.Pane)
 		cancel()
 		if readErr == nil {
-			return out, forKey, "lane " + row.Pane, ""
+			return out, "lane " + row.Pane, ""
 		}
 		err = readErr
 	}
 	if report != "" {
-		return report, forKey, "report " + row.ID + " · not live",
+		return report, "report " + row.ID + " · not live",
 			"lane unreadable, the report stands in for the pane: " + err.Error()
 	}
-	return "", forKey, "lane " + row.Pane, err.Error()
+	return "", "lane " + row.Pane, err.Error()
 }
 
 func fleetRowByKey(model plan.FleetModel, key string) (plan.FleetRow, bool) {

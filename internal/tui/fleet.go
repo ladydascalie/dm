@@ -6,6 +6,8 @@ package tui
 // plan and no dev fact.
 
 import (
+	"bytes"
+	"fmt"
 	"strings"
 	"time"
 
@@ -96,13 +98,33 @@ func FleetStatus(status, text string) segment.Seg {
 	}
 }
 
-// fleetRule is the full-width rule under the header and above the footer.
+// FleetRule is the full-width rule under the header and above the footer: one
+// dim row of horizontal glyphs reaching the frame edge.
+func FleetRule(width int) []segment.Seg {
+	return []segment.Seg{FleetDim(strings.Repeat("─", max(0, width)))}
+}
 
 // FleetAction is one row of a fleet's action box: the key that runs it and the
 // label the box paints. Both fleet views offer a box of these.
 type FleetAction struct {
 	Key   string
 	Label string
+}
+
+// FleetActionBox is the box space opens: the ask header and one row per action,
+// the row under the cursor on the focus ground. The box is as wide as its widest
+// row, one cell of padding each side.
+func FleetActionBox(actions []FleetAction, action int) [][]segment.Seg {
+	rows := [][]segment.Seg{{FleetDim("space"), FleetPlain("   "), FleetDim("esc closes")}}
+	for i, a := range actions {
+		line := fmt.Sprintf("%s  %s", a.Key, a.Label)
+		if i == action {
+			rows = append(rows, []segment.Seg{FleetSelected(line)})
+			continue
+		}
+		rows = append(rows, []segment.Seg{FleetPlain(line)})
+	}
+	return FleetBox(rows, FleetMaxCells(rows), FleetTheme.Accents[0])
 }
 
 // FleetSpread puts left and right on one row, right flush against the width,
@@ -187,6 +209,117 @@ func FleetMaxCells(rows [][]segment.Seg) int {
 		w = max(w, segment.SegCells(row))
 	}
 	return w
+}
+
+// FleetClamp clips the frame to the window: a frame one line taller than the
+// screen scrolls the alt screen and pushes the header off the top. Every row
+// reaches the frame edge, so a row that stopped short cannot leave the ground
+// behind it to the terminal.
+func FleetClamp(rows []FleetRow, width, height int) []FleetRow {
+	out := rows
+	if height > 0 && len(out) > height {
+		out = out[:height]
+	}
+	if width > 0 {
+		for i := range out {
+			out[i] = out[i].Fit(width)
+		}
+	}
+	return out
+}
+
+// FleetList is the room the list body is laid out in: the frame height, the
+// rows the header takes, and the line the cursor sits on.
+type FleetList struct {
+	Height       int
+	HeaderHeight int
+	Cursor       int
+}
+
+// FleetListBody is the list and the preview over the room the header and footer
+// leave: the rows windowed about the cursor, padded to the list's rows, then the
+// preview under them.
+func FleetListBody(b FleetList, lines [][]segment.Seg, preview func(height int) [][]segment.Seg) [][]segment.Seg {
+	room := max(6, b.Height-b.HeaderHeight-2) // 2 is the footer rule and its key line
+	previewH := min(10, max(3, room/3))
+	rows := max(3, room-previewH)
+	out := FleetWindow(lines, b.Cursor, rows)
+	for len(out) < rows {
+		out = append(out, nil)
+	}
+	return append(out, preview(previewH)...)
+}
+
+// FleetPreview is the selected row's pane under the list: the header naming it,
+// the error beside it, then the screen or report. Empty is the line a view with
+// nothing to show prints. Width is what the text is truncated to.
+type FleetPreview struct {
+	Width  int
+	Header string
+	Err    string
+	Text   string
+	Empty  string
+}
+
+// FleetPreviewRows draws the preview in height rows: the PREVIEW head, the
+// error, then as many of the text's last lines as the room allows.
+func FleetPreviewRows(p FleetPreview, height int) [][]segment.Seg {
+	head := []segment.Seg{FleetSection("PREVIEW")}
+	if p.Header != "" {
+		head = append(head, FleetPlain(" "), FleetDim(p.Header))
+	}
+	rows := [][]segment.Seg{FleetRule(p.Width), head}
+	if p.Err != "" {
+		// The error stands even when a screen fills the pane: a dead row
+		// reading as a live one is the failure the view must not make.
+		rows = append(rows, []segment.Seg{FleetStatus("blocked", cells.Truncate("! "+p.Err, max(1, p.Width)))})
+	}
+	room := max(1, height-len(rows))
+	var text []string
+	if p.Text != "" {
+		text = strings.Split(strings.ReplaceAll(p.Text, "\t", "    "), "\n")
+		for i := range text {
+			text[i] = cells.Truncate(text[i], max(1, p.Width))
+		}
+		if len(text) > room {
+			text = text[len(text)-room:]
+		}
+	} else if p.Err == "" {
+		rows = append(rows, []segment.Seg{FleetDim(p.Empty)})
+	}
+	for _, line := range text {
+		rows = append(rows, []segment.Seg{FleetPlain(line)})
+	}
+	return rows
+}
+
+// FleetPaint writes rows into s, one row per screen row. s is a live screen:
+// the caller that owns it has already read its size and refused a nil.
+func FleetPaint(s *Screen, rows []FleetRow) {
+	for y, row := range rows {
+		if y >= s.Rows {
+			break
+		}
+		row.Write(s, y)
+	}
+}
+
+// FleetText is rows as text with their escapes: what --once prints.
+func FleetText(rows []FleetRow) string {
+	var buf bytes.Buffer
+	for i, row := range rows {
+		if i > 0 {
+			buf.WriteByte('\n')
+		}
+		if row.Painted {
+			buf.WriteString(row.Text)
+			continue
+		}
+		for _, s := range row.Runs {
+			segment.Write(&buf, s)
+		}
+	}
+	return buf.String()
 }
 
 // FleetRow is one row of the frame. Runs are what the fleet paints, on the rail
