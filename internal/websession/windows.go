@@ -90,12 +90,7 @@ func (s *Session) cycleWindow(m wire.Msg) answer {
 	if ws == nil || len(ws.Windows) == 0 {
 		return answer{err: errors.New("no windows")}
 	}
-	step := 1
-	if m.Action == "prev-window" {
-		step = -1
-	}
-	n := len(ws.Windows)
-	ws.Active = (ws.Active + step + n) % n
+	ws.Active = cycle(ws.Active, len(ws.Windows), m.Action == "prev-window")
 	s.zoom = ""
 	return answer{changed: true}
 }
@@ -106,13 +101,18 @@ func (s *Session) cycleWorkspace(m wire.Msg) answer {
 	if n == 0 {
 		return answer{err: errors.New("no workspaces")}
 	}
-	step := 1
-	if m.Action == "prev-workspace" {
-		step = -1
-	}
-	s.active = (s.active + step + n) % n
+	s.active = cycle(s.active, n, m.Action == "prev-workspace")
 	s.zoom = ""
 	return answer{changed: true}
+}
+
+// cycle is the next index after cur over n items, backwards when prev, wrapping
+// at both ends. The caller has already refused an empty list.
+func cycle(cur, n int, prev bool) int {
+	if prev {
+		return (cur - 1 + n) % n
+	}
+	return (cur + 1) % n
 }
 
 // closeWindow removes a window and its panes. A window that is its workspace's

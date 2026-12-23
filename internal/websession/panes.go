@@ -292,13 +292,12 @@ func (s *Session) zoomPane() answer {
 // swapPanes trades the focused pane with its neighbour in dir. The ids travel
 // with their content, so every rectangle keeps its shape.
 func (s *Session) swapPanes(m wire.Msg) answer {
-	w := s.activeWindow()
-	if w == nil {
-		return answer{err: errNoWindow}
+	w, other, err := s.neighborPane(m.Dir)
+	if err != nil {
+		return answer{err: err}
 	}
-	other := layout.Neighbor(s.activeRects(), w.Focus, m.Dir)
-	if other == "" || !layout.Swap(w.Root, w.Focus, other) {
-		return answer{err: fmt.Errorf("no pane %s of %s", m.Dir, w.Focus)}
+	if !layout.Swap(w.Root, w.Focus, other) {
+		return answer{err: errNoNeighbor(m.Dir, w.Focus)}
 	}
 	w.Layout = ""
 	s.zoom = ""
@@ -342,17 +341,32 @@ func (s *Session) selectLayout(m wire.Msg) answer {
 // focusDir moves focus to the nearest pane in that direction, using the same
 // geometry a click does.
 func (s *Session) focusDir(m wire.Msg) answer {
-	w := s.activeWindow()
-	if w == nil {
-		return answer{err: errNoWindow}
-	}
-	id := layout.Neighbor(s.activeRects(), w.Focus, m.Dir)
-	if id == "" {
-		return answer{err: fmt.Errorf("no pane %s of %s", m.Dir, w.Focus)}
+	w, id, err := s.neighborPane(m.Dir)
+	if err != nil {
+		return answer{err: err}
 	}
 	w.Focus = id
 	s.zoom = ""
 	return answer{changed: true}
+}
+
+// neighborPane is the pane one step from the active window's focus in dir. The
+// lookup and its two refusals are the same for a focus move and a swap.
+func (s *Session) neighborPane(dir string) (*window, string, error) {
+	w := s.activeWindow()
+	if w == nil {
+		return nil, "", errNoWindow
+	}
+	id := layout.Neighbor(s.activeRects(), w.Focus, dir)
+	if id == "" {
+		return nil, "", errNoNeighbor(dir, w.Focus)
+	}
+	return w, id, nil
+}
+
+// errNoNeighbor is the refusal for a direction no adjacent pane answers.
+func errNoNeighbor(dir, focus string) error {
+	return fmt.Errorf("no pane %s of %s", dir, focus)
 }
 
 // cyclePane moves focus to the next or previous pane in tree order.
