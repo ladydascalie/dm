@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"dm/internal/keymap"
-	"dm/internal/layout"
 	"dm/internal/paths"
 	"dm/internal/session"
 )
@@ -138,12 +137,7 @@ func (s *server) watchSigTerm() chan struct{} {
 // startPanes starts or adopts every pane in the state, all workspaces and
 // windows.
 func (s *server) startPanes() {
-	var ids []string
-	for _, ws := range s.st.Workspaces {
-		for _, w := range ws.Windows {
-			ids = append(ids, layout.AllPanes(w.Root)...)
-		}
-	}
+	ids := s.treePaneIDs()
 	// A shelved pane sits in no tree, so the walk above misses it. Its PTY
 	// outlives the server and is the shelf's whole point: adopt it too, or a
 	// restart leaves it without a watcher and its exit unnoticed.

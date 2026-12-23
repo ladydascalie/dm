@@ -98,6 +98,22 @@ func RailAccentSlot(name string) int {
 	return int(x % uint32(len(theme.DefaultTheme().Accents)))
 }
 
+// RailAccentFree returns the first slot no name has taken yet, walked from a
+// name's preferred slot around the theme's palette. It does not mark the slot:
+// a caller that pins the name marks it, and a caller that only asks leaves the
+// map alone.
+func RailAccentFree(used map[int]bool, name string) int {
+	slots := len(theme.DefaultTheme().Accents)
+	pref := RailAccentSlot(name)
+	for i := 0; i < slots; i++ {
+		slot := (pref + i) % slots
+		if !used[slot] {
+			return slot
+		}
+	}
+	return pref
+}
+
 // RailAccentColour is the theme colour for an accent slot. A slot outside
 // the theme, such as one a hand-edited state file carried, falls back to the
 // dim rail colour instead of indexing past the palette. The switcher paints

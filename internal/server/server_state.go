@@ -2,7 +2,6 @@ package server
 
 import (
 	"dm/internal/rail"
-	"dm/internal/theme"
 )
 
 // refreshProjectAccentsLocked pins a rail accent slot on every live project
@@ -48,17 +47,9 @@ func (s *server) refreshProjectAccentsLocked() bool {
 // placed project holds. It is the walk the rail's live allocator makes, so a
 // session that never persisted a map still colours the way the rail drew.
 func pickAccentSlot(name string, placed map[string]int) int {
-	slots := len(theme.DefaultTheme().Accents)
 	used := make(map[int]bool, len(placed))
 	for _, slot := range placed {
 		used[slot] = true
 	}
-	pref := rail.RailAccentSlot(name)
-	for i := 0; i < slots; i++ {
-		slot := (pref + i) % slots
-		if !used[slot] {
-			return slot
-		}
-	}
-	return pref
+	return rail.RailAccentFree(used, name)
 }

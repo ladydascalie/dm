@@ -481,10 +481,7 @@ func (s *server) afterMutation() {
 // replays. A client rebuilds its VT when the layout changes.
 func (s *server) resync() {
 	s.syncSizes()
-	s.mu.Lock()
-	snap := s.snapshotLocked()
-	s.broadcastLocked(wire.Msg{Type: "snapshot", Snap: snap})
-	s.mu.Unlock()
+	s.pushSnapshot()
 	// Clients rebuild their VT after a layout change; send the screen, then
 	// replay the rings as history.
 	s.mu.Lock()

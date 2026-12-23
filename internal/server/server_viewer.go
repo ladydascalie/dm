@@ -150,10 +150,9 @@ type screenFetch struct {
 	changed bool
 }
 
-// sessionPaneIDsLocked lists every pane in the session, every workspace and
-// every window, in layout order. The shelf is not here: a shelved pane has no
-// rect and no window to draw it in. The caller holds s.mu.
-func (s *server) sessionPaneIDsLocked() []string {
+// treePaneIDs walks every workspace and window and lists the panes in layout
+// order. The caller holds s.mu, or runs before the server serves.
+func (s *server) treePaneIDs() []string {
 	var ids []string
 	for _, ws := range s.st.Workspaces {
 		for _, w := range ws.Windows {
@@ -161,6 +160,13 @@ func (s *server) sessionPaneIDsLocked() []string {
 		}
 	}
 	return ids
+}
+
+// sessionPaneIDsLocked lists every pane in the session, every workspace and
+// every window, in layout order. The shelf is not here: a shelved pane has no
+// rect and no window to draw it in. The caller holds s.mu.
+func (s *server) sessionPaneIDsLocked() []string {
+	return s.treePaneIDs()
 }
 
 // subscribeScreens gives a viewer its picture for every id it does not hold
