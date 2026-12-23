@@ -10,13 +10,7 @@ import (
 // recordSubsLocked lists the subscribers that want the record stream instead of
 // bytes. The caller holds p.mu.
 func (p *paneProc) recordSubsLocked() []*subConn {
-	out := make([]*subConn, 0, len(p.subs))
-	for sc := range p.subs {
-		if sc.recs {
-			out = append(out, sc)
-		}
-	}
-	return out
+	return p.subsLocked(func(sc *subConn) bool { return sc.recs })
 }
 
 // recorderLocked returns the pane's record emitter, attached to the grid for the
