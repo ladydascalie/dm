@@ -248,7 +248,7 @@ func TestPaintPadsEveryRow(t *testing.T) {
 		t.Fatalf("frame wrote %d rows, want 2", len(got))
 	}
 	for i, row := range got {
-		if n := displayWidth(StripStyles(row)); n != 10 {
+		if n := DisplayWidth(StripStyles(row)); n != 10 {
 			t.Fatalf("row %d ends at %d cells, want 10: %q", i, n, StripStyles(row))
 		}
 	}

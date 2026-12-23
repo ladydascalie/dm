@@ -2,6 +2,7 @@ package planview
 
 import (
 	"dm/internal/theme"
+	"dm/internal/tui"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -113,7 +114,7 @@ func highlightANSI(line, query string, style theme.Style) string {
 	var plain strings.Builder
 	var at []int
 	for i := 0; i < len(line); {
-		if n := escapeLen(line[i:]); n > 0 {
+		if n := tui.EscapeLen(line[i:]); n > 0 {
 			i += n
 			continue
 		}
@@ -151,38 +152,6 @@ func highlightANSI(line, query string, style theme.Style) string {
 	}
 	b.WriteString(line[prev:])
 	return b.String()
-}
-
-// escapeLen is the byte length of the escape sequence line starts with, or 0
-// when it starts with none. The markdown renderer emits SGR, and the reader
-// must not read a parameter as text.
-func escapeLen(line string) int {
-	if len(line) == 0 || line[0] != 0x1b {
-		return 0
-	}
-	if len(line) == 1 {
-		return 1
-	}
-	switch line[1] {
-	case '[': // CSI: parameters, then one final byte in @ to ~
-		for i := 2; i < len(line); i++ {
-			if line[i] >= 0x40 && line[i] <= 0x7e {
-				return i + 1
-			}
-		}
-		return len(line)
-	case ']': // OSC ends at BEL or ST
-		for i := 2; i < len(line); i++ {
-			if line[i] == 0x07 {
-				return i + 1
-			}
-			if line[i] == 0x1b && i+1 < len(line) && line[i+1] == '\\' {
-				return i + 2
-			}
-		}
-		return len(line)
-	}
-	return 2
 }
 
 // readerMatches lists the display lines holding the query, case folded. The

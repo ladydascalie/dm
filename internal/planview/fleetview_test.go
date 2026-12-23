@@ -806,7 +806,7 @@ func TestFleetOneRepoFrameIsUnchanged(t *testing.T) {
 
 	got := tui.StripStyles(m.View())
 	for i, line := range strings.Split(got, "\n") {
-		if n := displayWidth(line); n != 100 {
+		if n := tui.DisplayWidth(line); n != 100 {
 			t.Fatalf("row %d ends at %d cells, want 100: %q", i, n, line)
 		}
 	}

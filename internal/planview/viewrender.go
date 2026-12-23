@@ -1,7 +1,6 @@
 package planview
 
 import (
-	"dm/internal/cells"
 	"dm/internal/plan"
 	"dm/internal/tui"
 	"io"
@@ -44,67 +43,6 @@ func PromptMark(u plan.UnitRow) string {
 // a rounded box, and centre a block. They are row decoration, so they are
 // written here as rows and cells, not as styles.
 
-// displayWidth is how many cells s paints: its text, never its escapes.
-func displayWidth(s string) int {
-	n := 0
-	for i := 0; i < len(s); {
-		if k := escapeLen(s[i:]); k > 0 {
-			i += k
-			continue
-		}
-		t := s[i:]
-		j := strings.IndexByte(t, 0x1b)
-		if j < 0 {
-			j = len(t)
-		}
-		n += cells.Cells(t[:j])
-		i += j
-	}
-	return n
-}
-
-// clipVisible keeps the first budget cells of s and every escape it passes, so
-// a clipped line keeps the colours it had before the cut.
-func clipVisible(s string, budget int) string {
-	if budget <= 0 {
-		return ""
-	}
-	var b strings.Builder
-	for i := 0; i < len(s); {
-		if k := escapeLen(s[i:]); k > 0 {
-			b.WriteString(s[i : i+k])
-			i += k
-			continue
-		}
-		t := s[i:]
-		j := strings.IndexByte(t, 0x1b)
-		if j < 0 {
-			j = len(t)
-		}
-		part := t[:j]
-		if cells.Cells(part) > budget {
-			b.WriteString(cells.Clip(part, budget))
-			break
-		}
-		b.WriteString(part)
-		budget -= cells.Cells(part)
-		if budget <= 0 {
-			break
-		}
-		i += j
-	}
-	return b.String()
-}
-
-// padVisible pads s to n cells with spaces. A line already at or past n cells is
-// returned as it is.
-func padVisible(s string, n int) string {
-	if w := displayWidth(s); w < n {
-		return s + strings.Repeat(" ", n-w)
-	}
-	return s
-}
-
 // box frames content with a rounded border and one cell of padding on each
 // side. interior is the width inside the border, padding included: zero means
 // as wide as the content needs. border paints the glyphs; the zero style leaves
@@ -114,7 +52,7 @@ func box(content string, interior int, border viewStyle) string {
 	if interior <= 0 {
 		widest := 0
 		for _, l := range lines {
-			widest = max(widest, displayWidth(l))
+			widest = max(widest, tui.DisplayWidth(l))
 		}
 		interior = widest + 2
 	}
@@ -123,7 +61,7 @@ func box(content string, interior int, border viewStyle) string {
 	var b strings.Builder
 	b.WriteString(border.Render("╭"+rule+"╮") + "\n")
 	for _, l := range lines {
-		b.WriteString(border.Render("│") + " " + padVisible(clipVisible(l, inner), inner) + " " + border.Render("│") + "\n")
+		b.WriteString(border.Render("│") + " " + tui.PadVisible(tui.ClipVisible(l, inner), inner) + " " + border.Render("│") + "\n")
 	}
 	b.WriteString(border.Render("╰" + rule + "╯"))
 	return b.String()
@@ -135,7 +73,7 @@ func centerBlock(block string, width, height int) string {
 	lines := strings.Split(block, "\n")
 	if w := width; w > 0 {
 		for i, l := range lines {
-			if gap := w - displayWidth(l); gap > 0 {
+			if gap := w - tui.DisplayWidth(l); gap > 0 {
 				lines[i] = strings.Repeat(" ", gap/2) + l
 			}
 		}
@@ -179,9 +117,9 @@ func (m viewModel) render() string {
 	}
 	for i, line := range lines {
 		if m.width > 0 {
-			line = clipVisible(line, m.width)
+			line = tui.ClipVisible(line, m.width)
 		}
-		lines[i] = padVisible(tui.StripStyles(line), m.width)
+		lines[i] = tui.PadVisible(tui.StripStyles(line), m.width)
 	}
 	return strings.Join(lines, "\n")
 }

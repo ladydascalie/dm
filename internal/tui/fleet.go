@@ -214,7 +214,7 @@ func FleetRuns(rows [][]segment.Seg) []FleetRow {
 // own SGR and takes plain spaces after it, so no ground is forced on it.
 func (r FleetRow) Fit(width int) FleetRow {
 	if r.Painted {
-		r.Text = padVisible(clipVisible(r.Text, width), width)
+		r.Text = PadVisible(ClipVisible(r.Text, width), width)
 		return r
 	}
 	r.Runs = segment.ClipSegs(r.Runs, width)

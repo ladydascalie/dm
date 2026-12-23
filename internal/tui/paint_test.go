@@ -28,7 +28,7 @@ func TestRawWritesPaintedTextAsItIs(t *testing.T) {
 		t.Fatalf("the screen put its own bytes before the raw run: %q", got)
 	}
 	// The row is still padded to the frame's last column, as every row is.
-	if n := displayWidth(StripStyles(got)); n != 6 {
+	if n := DisplayWidth(StripStyles(got)); n != 6 {
 		t.Fatalf("the raw row ends at %d cells, want 6: %q", n, StripStyles(got))
 	}
 }

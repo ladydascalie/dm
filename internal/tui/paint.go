@@ -121,11 +121,11 @@ func (f *Screen) Raw(x, y int, text string) {
 	if r == nil {
 		return
 	}
-	text = clipVisible(text, f.Cols-r.width)
+	text = ClipVisible(text, f.Cols-r.width)
 	if text == "" {
 		return
 	}
-	r.width += displayWidth(text)
+	r.width += DisplayWidth(text)
 	r.runs = append(r.runs, screenRun{raw: text})
 }
 

@@ -3,6 +3,7 @@ package planview
 import (
 	"dm/internal/cells"
 	"dm/internal/plan"
+	"dm/internal/tui"
 	"fmt"
 	"strings"
 )
@@ -120,7 +121,7 @@ func (m viewModel) prefixBox() string {
 func overlayBottomRight(body, box string, width int) string {
 	lines := strings.Split(body, "\n")
 	boxLines := strings.Split(box, "\n")
-	pad := width - displayWidth(box)
+	pad := width - tui.DisplayWidth(box)
 	if pad < 0 {
 		pad = 0
 	}
