@@ -154,6 +154,38 @@ func TestTimeboxCommandNamesASubMinuteBoxInSeconds(t *testing.T) {
 	}
 }
 
+// TestTimeboxCommandRefusesUnderASecond proves the shortest box is one second:
+// a sub-second value is refused with the same notice the other bad values get,
+// and the field is left alone. One second itself is accepted.
+func TestTimeboxCommandRefusesUnderASecond(t *testing.T) {
+	m, tb := timeboxModel(t, 20*time.Minute)
+	for _, bad := range []string{"500ms", "999ms", "1ms"} {
+		t.Run(bad, func(t *testing.T) {
+			m.command("/timebox " + bad)
+			if tb.sets != 0 {
+				t.Fatalf("a sub-second value moved the timebox %d times", tb.sets)
+			}
+			if !m.noticeErr {
+				t.Fatalf("a sub-second value is not an error notice: %q", m.notice)
+			}
+			for _, want := range []string{"20m", "1h30m", "1s", "off", bad} {
+				if !strings.Contains(m.notice, want) {
+					t.Errorf("the refusal is missing %q: %s", want, m.notice)
+				}
+			}
+		})
+	}
+
+	m2, tb2 := timeboxModel(t, 0)
+	m2.command("/timebox 1s")
+	if tb2.d != time.Second {
+		t.Fatalf("timebox = %v, want 1s", tb2.d)
+	}
+	if m2.notice != "timebox 1s" || m2.noticeErr {
+		t.Fatalf("notice = %q (err=%v), want timebox 1s", m2.notice, m2.noticeErr)
+	}
+}
+
 // TestTimeboxCommandNeedsALoopThatCarriesIt proves a loop with no timebox says
 // so rather than pretending.
 func TestTimeboxCommandNeedsALoopThatCarriesIt(t *testing.T) {

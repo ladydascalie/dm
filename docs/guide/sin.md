@@ -35,7 +35,7 @@ A turn needs an OpenRouter key, and so does `--routes`, because the host table c
 
 `--timebox 20m` gives this run's turns a deadline in the model's own view. On every model call the harness appends one line to the request: the UTC time, how long the turn has run, the timebox and how far the turn is from it, and the round. The box and the distance read as whole minutes, and a remainder under a minute reads in seconds, so the line never says `0m left` a second before the deadline. A turn exactly on the deadline names the box alone. The model reads it as a report. It is not a gate and it is not an abort: nothing stops the turn at the deadline, no question is asked and no record is written. The line never enters the session log.
 
-A timebox under a minute is allowed and reads in seconds, so `--timebox 30s` is a box the model can see. Zero is no timebox: `--timebox 0` leaves the run without one.
+A timebox under a minute is allowed and reads in seconds, so `--timebox 30s` is a box the model can see. One second is the shortest box: a shorter value is refused, because the line spells whole seconds and would read it as `0s`. Zero is no timebox: `--timebox 0` leaves the run without one.
 
 ## The frame keys
 

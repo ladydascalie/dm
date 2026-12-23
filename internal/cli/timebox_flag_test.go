@@ -40,7 +40,7 @@ func TestTimeboxFlagParses(t *testing.T) {
 // TestTimeboxFlagRefusesBadValues proves the flag refuses what is not a
 // duration and what is negative, the way --rounds refuses zero.
 func TestTimeboxFlagRefusesBadValues(t *testing.T) {
-	for _, bad := range []string{"wide", "-5m", "20", "1h30"} {
+	for _, bad := range []string{"wide", "-5m", "20", "1h30", "500ms", "999ms", "1ms"} {
 		t.Run(bad, func(t *testing.T) {
 			var d time.Duration
 			err := (timeboxValue{&d}).Set(bad)

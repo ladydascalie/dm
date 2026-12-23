@@ -410,17 +410,39 @@ func (a *Agent) Timebox() time.Duration {
 	return a.timebox
 }
 
+// MinTimebox is the shortest timebox a session arms. The harness line spells a
+// duration to whole seconds, so a box under one second is a box the model reads
+// as "0s", which names nothing. Both doors and the setter refuse it, so the
+// line can never print a zero it was handed.
+const MinTimebox = time.Second
+
+// CheckTimebox is the one rule every door applies: zero is off, a negative
+// value is a mistake, and a box under MinTimebox is a box the line cannot
+// spell. It is one function so the flag, the /timebox command and the setter
+// cannot disagree about what a timebox may be.
+func CheckTimebox(d time.Duration) error {
+	switch {
+	case d < 0:
+		return fmt.Errorf("timebox %v is negative: a timebox is a positive duration of at least %s, or zero to turn it off", d, TimeboxLabel(MinTimebox))
+	case d > 0 && d < MinTimebox:
+		return fmt.Errorf("timebox %v is under %s: the model reads whole seconds, so a shorter box would read as 0s", d, TimeboxLabel(MinTimebox))
+	}
+	return nil
+}
+
 // SetTimebox moves the session's timebox. Zero turns it off. A negative value
 // is refused rather than clamped: a deadline before the turn began is not a
 // number the operator asked for, and silently reading it as off would hide the
-// mistake. A nil Agent has no field to hold the value, so it is refused rather
-// than silently dropped; the getter answers zero on the same receiver.
+// mistake. A box under MinTimebox is refused too, because the harness line
+// spells whole seconds and would print "0s". A nil Agent has no field to hold
+// the value, so it is refused rather than silently dropped; the getter answers
+// zero on the same receiver.
 func (a *Agent) SetTimebox(d time.Duration) error {
 	if a == nil {
 		return errors.New("no agent: there is no session to carry a timebox")
 	}
-	if d < 0 {
-		return fmt.Errorf("timebox %v is negative: a timebox is a positive duration or zero to turn it off", d)
+	if err := CheckTimebox(d); err != nil {
+		return err
 	}
 	a.timeboxMu.Lock()
 	defer a.timeboxMu.Unlock()
@@ -1134,10 +1156,15 @@ func (a *Agent) Local(ctx context.Context, cmdline string) (string, error) {
 // TimeboxLabel is a timebox as a reader spells it: whole minutes as "20m",
 // hours and minutes as "1h30m", and anything under a minute in seconds, so a
 // sub-minute box reads as the number the operator typed and never as "0m". The
-// line and the /timebox notice both call this, so the two cannot drift.
+// line and the /timebox notice both call this, so the two cannot drift. A
+// non-zero duration under a second reads "under 1s" rather than "0s": no door
+// arms one, and a label that lied about the value would still be worse.
 func TimeboxLabel(d time.Duration) string {
 	if d <= 0 {
 		return ""
+	}
+	if d < time.Second {
+		return "under 1s"
 	}
 	switch {
 	case d < time.Minute:
@@ -1150,13 +1177,16 @@ func TimeboxLabel(d time.Duration) string {
 		return strconv.Itoa(m) + "m" + strconv.Itoa(s) + "s"
 	}
 	h, m, s := int(d/time.Hour), int(d%time.Hour/time.Minute), int(d%time.Minute/time.Second)
-	switch {
-	case m == 0 && s == 0:
-		return strconv.Itoa(h) + "h"
-	case s == 0:
-		return strconv.Itoa(h) + "h" + strconv.Itoa(m) + "m"
+	out := strconv.Itoa(h) + "h"
+	// A zero part is dropped rather than printed, so 1h30s reads as an hour and
+	// thirty seconds and not as the longer 1h0m30s.
+	if m > 0 {
+		out += strconv.Itoa(m) + "m"
 	}
-	return strconv.Itoa(h) + "h" + strconv.Itoa(m) + "m" + strconv.Itoa(s) + "s"
+	if s > 0 {
+		out += strconv.Itoa(s) + "s"
+	}
+	return out
 }
 
 // harnessLine is the clock the model reads: the wall time, how long this turn

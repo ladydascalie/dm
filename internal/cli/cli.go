@@ -13,6 +13,7 @@ import (
 	"dm/internal/client"
 	"dm/internal/keymap"
 	"dm/internal/paths"
+	"dm/internal/sin"
 	"dm/internal/transport"
 )
 
@@ -565,7 +566,9 @@ func (v roundsValue) Set(s string) error {
 // line on every call. Zero, which is the absent flag, is no timebox, so a
 // negative value is refused at parse time instead of reading as off.
 // time.ParseDuration takes "20m" and "1h30m" and refuses everything else, so
-// the refusal names the shape the flag wants.
+// the refusal names the shape the flag wants. A box under a second is refused
+// by the same rule the setter applies, because the harness line spells whole
+// seconds and would read it as 0s.
 type timeboxValue struct{ p *time.Duration }
 
 func (v timeboxValue) String() string {
@@ -580,8 +583,8 @@ func (v timeboxValue) Set(s string) error {
 	if err != nil {
 		return errors.New("must be a duration like 20m or 1h30m")
 	}
-	if d < 0 {
-		return errors.New("must not be negative")
+	if err := sin.CheckTimebox(d); err != nil {
+		return errors.New(strings.TrimPrefix(err.Error(), "timebox "))
 	}
 	*v.p = d
 	return nil

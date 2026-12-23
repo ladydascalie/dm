@@ -1921,6 +1921,12 @@ func timeboxNotice(d time.Duration) string {
 	return "timebox " + sin.TimeboxLabel(d)
 }
 
+// timeboxWants is the one refusal /timebox gives for a value it cannot arm:
+// the accepted spellings, then what the operator typed.
+func timeboxWants(arg string) string {
+	return "timebox wants 20m, 1h30m, 1s or off, got " + strconv.Quote(arg)
+}
+
 // setTimebox reports or moves the session's timebox. With no argument it
 // reports the value in force; "off" clears it; anything else is parsed as a Go
 // duration and set. Zero is a second way to say off, so "/timebox 0" clears the
@@ -1952,11 +1958,14 @@ func (m *model) setTimebox(arg string) {
 	}
 	d, err := time.ParseDuration(arg)
 	if err != nil {
-		m.notice, m.noticeErr = "timebox wants 20m, 1h30m or off, got "+strconv.Quote(arg), true
+		m.notice, m.noticeErr = timeboxWants(arg), true
 		return
 	}
-	if d < 0 {
-		m.notice, m.noticeErr = "timebox wants 20m, 1h30m or off, got "+strconv.Quote(arg), true
+	if err := sin.CheckTimebox(d); err != nil {
+		// A negative box and a box under a second are refused by the same rule
+		// the setter applies, and said in the same refusal the other bad values
+		// get, so the operator sees the spellings they meant to pick from.
+		m.notice, m.noticeErr = timeboxWants(arg), true
 		return
 	}
 	if err := tb.SetTimebox(d); err != nil {

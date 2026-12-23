@@ -300,6 +300,34 @@ func TestTimeboxSetterAndGetter(t *testing.T) {
 	}
 }
 
+// TestSetTimeboxRefusesUnderASecond proves the shortest box is one second: a
+// sub-second value would be spelled 0s by the harness line, so the setter
+// refuses it and leaves the field alone. One second itself is accepted.
+func TestSetTimeboxRefusesUnderASecond(t *testing.T) {
+	a := &Agent{}
+	if err := a.SetTimebox(time.Second); err != nil {
+		t.Fatalf("SetTimebox(1s) = %v, want it accepted", err)
+	}
+	if got := a.Timebox(); got != time.Second {
+		t.Fatalf("Timebox = %v, want 1s", got)
+	}
+	for _, d := range []time.Duration{999 * time.Millisecond, 500 * time.Millisecond, time.Millisecond} {
+		t.Run(d.String(), func(t *testing.T) {
+			b := &Agent{timebox: 20 * time.Minute}
+			err := b.SetTimebox(d)
+			if err == nil {
+				t.Fatalf("SetTimebox(%v) = nil, want a refusal", d)
+			}
+			if !strings.Contains(err.Error(), "1s") {
+				t.Errorf("the refusal does not name the shortest box: %v", err)
+			}
+			if got := b.Timebox(); got != 20*time.Minute {
+				t.Fatalf("a refused box moved the field to %v, want 20m", got)
+			}
+		})
+	}
+}
+
 // TestTimeboxLabel pins the spelling: whole minutes as typed, hours and minutes
 // as typed, and a remainder under a minute in seconds, so a sub-minute box or a
 // sub-minute distance never reads as "0m".
@@ -310,6 +338,7 @@ func TestTimeboxLabel(t *testing.T) {
 	}{
 		{0, ""},
 		{-time.Minute, ""},
+		{time.Second, "1s"},
 		{30 * time.Second, "30s"},
 		{59 * time.Second, "59s"},
 		{time.Minute, "1m"},
@@ -318,6 +347,11 @@ func TestTimeboxLabel(t *testing.T) {
 		{time.Hour, "1h"},
 		{90 * time.Minute, "1h30m"},
 		{90*time.Minute + 15*time.Second, "1h30m15s"},
+		{time.Hour + 30*time.Second, "1h30s"},
+		// A duration under a second is not a timebox any door arms, and the
+		// label still refuses to call it zero.
+		{500 * time.Millisecond, "under 1s"},
+		{1 * time.Millisecond, "under 1s"},
 	}
 	for _, tc := range tests {
 		if got := TimeboxLabel(tc.d); got != tc.want {
@@ -375,6 +409,16 @@ func TestHarnessLineShapesNearTheDeadline(t *testing.T) {
 			"whole minutes still read as minutes",
 			20 * time.Minute, at.Add(8 * time.Minute), 1,
 			"harness: time 13:08 UTC, turn 8m, timebox 20m, 12m left, round 1",
+		},
+		{
+			"a distance under a second before the deadline is not 0s",
+			20 * time.Minute, at.Add(20*time.Minute - 999*time.Millisecond), 4,
+			"harness: time 13:19 UTC, turn 19m, timebox 20m, under 1s left, round 4",
+		},
+		{
+			"a distance under a second past the deadline is not 0s",
+			20 * time.Minute, at.Add(20*time.Minute + 999*time.Millisecond), 4,
+			"harness: time 13:20 UTC, turn 20m, timebox 20m, under 1s past the timebox, round 4",
 		},
 	}
 	for _, tc := range tests {
