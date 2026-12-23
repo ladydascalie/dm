@@ -274,10 +274,28 @@ func thinRowSegs(th theme.Theme, it RailItem, set theme.GlyphSet, w int) []segme
 // and yields first. compact and set are the rail's own switches.
 func RailRow(th theme.Theme, it RailItem, w int, compact bool, set theme.GlyphSet) (left, right, tail []segment.Seg) {
 	switch it.Kind {
-	case Project:
-		left, right = railRowProject(th, it, compact, set)
-	case Workspace:
-		left, right = railRowWorkspace(th, it, compact, set)
+	case Project, Workspace:
+		if compact {
+			break
+		}
+		// A project takes its accent. A workspace takes the active text colour
+		// or the header grey, independently of the project accent.
+		name := th.Palette.RailHeader
+		if it.Kind == Project {
+			name = RailAccentColour(th, it.ProjectAccent)
+		} else if it.Active {
+			name = th.Palette.RailText
+		}
+		caret := th.Glyphs.FoldOpen
+		if it.Folded {
+			caret = th.Glyphs.FoldClosed
+		}
+		left = []segment.Seg{
+			{Text: caret, FG: name},
+			{Text: " ", FG: name},
+			{Text: it.Text, FG: name, Bold: true},
+		}
+		right = railGroupTail(th, it, it.Folded, set)
 	case Window:
 		left, right = railRowWindow(th, it, w, compact, set)
 	case WindowNote:
@@ -292,53 +310,6 @@ func RailRow(th theme.Theme, it RailItem, w int, compact bool, set theme.GlyphSe
 		left, right = railRowShelf(th, it, w, compact, set)
 	}
 	return railRowFit(th, left, right, tail, w)
-}
-
-// railRowProject is a project row: the caret, a space and the project's name in
-// its accent. A folded row carries the group's workspace count, the only
-// evidence of what it hides; an open row carries none, because its workspaces
-// are right there. The state rolls up from the group and sits at the margin.
-// The bar in column 0 is the writer's.
-func railRowProject(th theme.Theme, it RailItem, compact bool, set theme.GlyphSet) (left, right []segment.Seg) {
-	if compact {
-		return nil, nil
-	}
-	name := RailAccentColour(th, it.ProjectAccent)
-	caret := th.Glyphs.FoldOpen
-	if it.Folded {
-		caret = th.Glyphs.FoldClosed
-	}
-	left = []segment.Seg{
-		{Text: caret, FG: name},
-		{Text: " ", FG: name},
-		{Text: it.Text, FG: name, Bold: true},
-	}
-	return left, railGroupTail(th, it, it.Folded, set)
-}
-
-// railRowWorkspace is a workspace row: the caret, a space and the name, with no
-// bullet after it. A workspace reads as a project does, and only the caret and
-// the name say which level a row is.
-func railRowWorkspace(th theme.Theme, it RailItem, compact bool, set theme.GlyphSet) (left, right []segment.Seg) {
-	if compact {
-		return nil, nil
-	}
-	// The project owns the colour: the active workspace is bright, the others
-	// header grey, both bold.
-	name := th.Palette.RailHeader
-	if it.Active {
-		name = th.Palette.RailText
-	}
-	caret := th.Glyphs.FoldOpen
-	if it.Folded {
-		caret = th.Glyphs.FoldClosed
-	}
-	left = []segment.Seg{
-		{Text: caret, FG: name},
-		{Text: " ", FG: name},
-		{Text: it.Text, FG: name, Bold: true},
-	}
-	return left, railGroupTail(th, it, it.Folded, set)
 }
 
 // railRowWindow is a window row: two cells of indent, the caret, a space and the

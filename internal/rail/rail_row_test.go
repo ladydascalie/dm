@@ -5,6 +5,7 @@ package rail
 // margin. The ladder and the git field live in rail_git_test.go and rail_test.go.
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -113,6 +114,57 @@ func TestRailRowCounts(t *testing.T) {
 	for _, it := range RailItems(snap) {
 		if it.Kind == Window && it.Count != 0 {
 			t.Fatalf("window row %q carries a count %d: %+v", it.Window, it.Count, it)
+		}
+	}
+}
+
+// TestRailRowGroupShape pins the shared project and workspace composition and
+// the colour each row kind selects.
+func TestRailRowGroupShape(t *testing.T) {
+	th := theme.DefaultTheme()
+	th.Palette.RailHeader = theme.RGB{R: 1, G: 2, B: 3}
+	th.Palette.RailText = theme.RGB{R: 4, G: 5, B: 6}
+	th.Accents[2] = theme.RGB{R: 7, G: 8, B: 9}
+	for _, tc := range []struct {
+		name   string
+		it     RailItem
+		colour theme.RGB
+	}{
+		{name: "project", it: RailItem{Kind: Project, Text: "alpha", ProjectAccent: 2}, colour: th.Accents[2]},
+		{name: "inactive workspace", it: RailItem{Kind: Workspace, Text: "main", Folded: true, Count: 3}, colour: th.Palette.RailHeader},
+		{name: "active workspace", it: RailItem{Kind: Workspace, Text: "main", Active: true}, colour: th.Palette.RailText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			left, right, tail := RailRow(th, tc.it, layout.DefaultRail, false, theme.GlyphUnicode)
+			caret := th.Glyphs.FoldOpen
+			if tc.it.Folded {
+				caret = th.Glyphs.FoldClosed
+			}
+			wantLeft := []segment.Seg{
+				{Text: caret, FG: tc.colour},
+				{Text: " ", FG: tc.colour},
+				{Text: tc.it.Text, FG: tc.colour, Bold: true},
+			}
+			if !reflect.DeepEqual(left, wantLeft) {
+				t.Fatalf("left = %+v, want %+v", left, wantLeft)
+			}
+			wantRight := []segment.Seg{railStateSeg(th, "", theme.GlyphUnicode)}
+			if tc.it.Folded {
+				wantRight = []segment.Seg{
+					{Text: "3", FG: th.Palette.RailDim},
+					{Text: " ", FG: th.Palette.RailDim},
+					railStateSeg(th, "", theme.GlyphUnicode),
+				}
+			}
+			if !reflect.DeepEqual(right, wantRight) || tail != nil {
+				t.Fatalf("right / tail = %+v / %+v, want %+v / nil", right, tail, wantRight)
+			}
+		})
+	}
+	for _, kind := range []RailKind{Project, Workspace} {
+		left, right, tail := RailRow(th, RailItem{Kind: kind}, layout.CollapsedRail, true, theme.GlyphUnicode)
+		if left != nil || right != nil || tail != nil {
+			t.Fatalf("compact kind %d = %+v / %+v / %+v, want no runs", kind, left, right, tail)
 		}
 	}
 }
