@@ -293,4 +293,109 @@ func TestTimeboxSetterAndGetter(t *testing.T) {
 	if got := nilAgent.Timebox(); got != 0 {
 		t.Fatalf("a nil agent reports timebox %v, want 0", got)
 	}
+	// The setter refuses a nil receiver rather than panicking on its lock, and
+	// the refusal says why.
+	if err := nilAgent.SetTimebox(20 * time.Minute); err == nil {
+		t.Fatal("a nil agent's setter returned nil, want a refusal")
+	}
+}
+
+// TestTimeboxLabel pins the spelling: whole minutes as typed, hours and minutes
+// as typed, and a remainder under a minute in seconds, so a sub-minute box or a
+// sub-minute distance never reads as "0m".
+func TestTimeboxLabel(t *testing.T) {
+	tests := []struct {
+		d    time.Duration
+		want string
+	}{
+		{0, ""},
+		{-time.Minute, ""},
+		{30 * time.Second, "30s"},
+		{59 * time.Second, "59s"},
+		{time.Minute, "1m"},
+		{20 * time.Minute, "20m"},
+		{90 * time.Second, "1m30s"},
+		{time.Hour, "1h"},
+		{90 * time.Minute, "1h30m"},
+		{90*time.Minute + 15*time.Second, "1h30m15s"},
+	}
+	for _, tc := range tests {
+		if got := TimeboxLabel(tc.d); got != tc.want {
+			t.Errorf("TimeboxLabel(%v) = %q, want %q", tc.d, got, tc.want)
+		}
+	}
+}
+
+// harnessLineAt is one built harness line for a stated turn start and now, so
+// a test reads the sub-minute and boundary shapes without a whole turn.
+func harnessLineAt(box time.Duration, started, now time.Time, round int) string {
+	a := &Agent{timebox: box}
+	a.now = func() time.Time { return now }
+	return a.harnessLine(&turnSpan{started: started}, round)
+}
+
+// TestHarnessLineShapesNearTheDeadline proves the finding's repro: a 30s box
+// reads as 30s and not 0m, and the minute either side of the deadline names a
+// real distance instead of "0m".
+func TestHarnessLineShapesNearTheDeadline(t *testing.T) {
+	at := harnessAt(13, 0)
+	tests := []struct {
+		name  string
+		box   time.Duration
+		now   time.Time
+		round int
+		want  string
+	}{
+		{
+			"a sub-minute box reads in seconds",
+			30 * time.Second, at.Add(0), 1,
+			"harness: time 13:00 UTC, turn 0m, timebox 30s, 30s left, round 1",
+		},
+		{
+			"a sub-minute box past its deadline reads in seconds",
+			30 * time.Second, at.Add(40 * time.Second), 1,
+			"harness: time 13:00 UTC, turn 0m, timebox 30s, 10s past the timebox, round 1",
+		},
+		{
+			"a second before the deadline names a second",
+			20 * time.Minute, at.Add(19*time.Minute + 59*time.Second), 4,
+			"harness: time 13:19 UTC, turn 19m, timebox 20m, 1s left, round 4",
+		},
+		{
+			"exactly on the deadline names the box alone",
+			20 * time.Minute, at.Add(20 * time.Minute), 4,
+			"harness: time 13:20 UTC, turn 20m, timebox 20m, round 4",
+		},
+		{
+			"a second past the deadline names a second",
+			20 * time.Minute, at.Add(20*time.Minute + time.Second), 4,
+			"harness: time 13:20 UTC, turn 20m, timebox 20m, 1s past the timebox, round 4",
+		},
+		{
+			"whole minutes still read as minutes",
+			20 * time.Minute, at.Add(8 * time.Minute), 1,
+			"harness: time 13:08 UTC, turn 8m, timebox 20m, 12m left, round 1",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := harnessLineAt(tc.box, at, tc.now, tc.round); got != tc.want {
+				t.Fatalf("line = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestHarnessLineOnAZeroSpan proves a turnSpan whose start was never stamped
+// reads the elapsed time as zero rather than the years since the zero time.
+func TestHarnessLineOnAZeroSpan(t *testing.T) {
+	a := &Agent{}
+	a.now = func() time.Time { return harnessAt(13, 52) }
+	got := a.harnessLine(&turnSpan{}, 1)
+	if want := "harness: time 13:52 UTC, turn 0m, round 1"; got != want {
+		t.Fatalf("line on a zero span = %q, want %q", got, want)
+	}
+	if strings.Contains(got, "153722867") {
+		t.Fatalf("a zero span printed the years since the zero time: %s", got)
+	}
 }

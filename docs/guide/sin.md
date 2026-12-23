@@ -33,7 +33,9 @@ A turn needs an OpenRouter key, and so does `--routes`, because the host table c
 
 `--rounds` sets the round cap for this run. At the cap sin asks Continue or Hand off. Every other setting that decides a turn lives in the config, below.
 
-`--timebox 20m` gives this run's turns a deadline in the model's own view. On every model call the harness appends one line to the request: the UTC time, how long the turn has run, the timebox and the minutes left or past it, and the round. The model reads it as a report. It is not a gate and it is not an abort: nothing stops the turn at the deadline, no question is asked and no record is written. The line never enters the session log.
+`--timebox 20m` gives this run's turns a deadline in the model's own view. On every model call the harness appends one line to the request: the UTC time, how long the turn has run, the timebox and how far the turn is from it, and the round. The box and the distance read as whole minutes, and a remainder under a minute reads in seconds, so the line never says `0m left` a second before the deadline. A turn exactly on the deadline names the box alone. The model reads it as a report. It is not a gate and it is not an abort: nothing stops the turn at the deadline, no question is asked and no record is written. The line never enters the session log.
+
+A timebox under a minute is allowed and reads in seconds, so `--timebox 30s` is a box the model can see. Zero is no timebox: `--timebox 0` leaves the run without one.
 
 ## The frame keys
 
@@ -99,7 +101,7 @@ The annotate mode owns the keys while it is open, and swallows every other key. 
 | `/route` | show the hosts this model could route to |
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
-| `/timebox [D\|off]` | set the timebox the model reads: `20m`, `1h30m` or `off`; with no argument it reports the current one |
+| `/timebox [D\|off]` | set the timebox the model reads: `20m`, `1h30m`, `30s` or `off`; with no argument it reports the current one, and `/timebox 0` clears it |
 | `/key [name]` | switch the session's key; with no name it opens a picker over the names the block holds, and `/key work` switches straight |
 | `/gate [on\|off]` | show or set the tool gate for this repository |
 | `/annotate` | annotate the last answer; `/comment` is the alias |

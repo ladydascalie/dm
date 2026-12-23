@@ -119,6 +119,41 @@ func TestTimeboxCommandRefusesABadValue(t *testing.T) {
 	}
 }
 
+// TestTimeboxCommandClearsOnZero proves a zero duration is a second way to say
+// off, not a set with a blank notice: "/timebox 0" clears the box and says so.
+func TestTimeboxCommandClearsOnZero(t *testing.T) {
+	for _, arg := range []string{"0", "0s", "-0m"} {
+		t.Run(arg, func(t *testing.T) {
+			m, tb := timeboxModel(t, 20*time.Minute)
+			m.command("/timebox " + arg)
+			if tb.d != 0 {
+				t.Fatalf("timebox = %v, want off", tb.d)
+			}
+			if m.notice != "timebox off" || m.noticeErr {
+				t.Fatalf("notice = %q (err=%v), want timebox off", m.notice, m.noticeErr)
+			}
+		})
+	}
+}
+
+// TestTimeboxCommandNamesASubMinuteBoxInSeconds proves a box under a minute
+// reads as the duration the operator typed, so the notice and the harness line
+// never name a box as "0m".
+func TestTimeboxCommandNamesASubMinuteBoxInSeconds(t *testing.T) {
+	m, tb := timeboxModel(t, 0)
+	m.command("/timebox 30s")
+	if tb.d != 30*time.Second {
+		t.Fatalf("timebox = %v, want 30s", tb.d)
+	}
+	if m.notice != "timebox 30s" || m.noticeErr {
+		t.Fatalf("notice = %q (err=%v), want timebox 30s", m.notice, m.noticeErr)
+	}
+	m.command("/timebox")
+	if m.notice != "timebox 30s" {
+		t.Fatalf("the report is %q, want timebox 30s", m.notice)
+	}
+}
+
 // TestTimeboxCommandNeedsALoopThatCarriesIt proves a loop with no timebox says
 // so rather than pretending.
 func TestTimeboxCommandNeedsALoopThatCarriesIt(t *testing.T) {

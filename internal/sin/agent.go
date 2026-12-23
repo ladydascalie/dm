@@ -413,8 +413,12 @@ func (a *Agent) Timebox() time.Duration {
 // SetTimebox moves the session's timebox. Zero turns it off. A negative value
 // is refused rather than clamped: a deadline before the turn began is not a
 // number the operator asked for, and silently reading it as off would hide the
-// mistake.
+// mistake. A nil Agent has no field to hold the value, so it is refused rather
+// than silently dropped; the getter answers zero on the same receiver.
 func (a *Agent) SetTimebox(d time.Duration) error {
+	if a == nil {
+		return errors.New("no agent: there is no session to carry a timebox")
+	}
 	if d < 0 {
 		return fmt.Errorf("timebox %v is negative: a timebox is a positive duration or zero to turn it off", d)
 	}
@@ -1127,10 +1131,45 @@ func (a *Agent) Local(ctx context.Context, cmdline string) (string, error) {
 	return out, nil
 }
 
+// TimeboxLabel is a timebox as a reader spells it: whole minutes as "20m",
+// hours and minutes as "1h30m", and anything under a minute in seconds, so a
+// sub-minute box reads as the number the operator typed and never as "0m". The
+// line and the /timebox notice both call this, so the two cannot drift.
+func TimeboxLabel(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	switch {
+	case d < time.Minute:
+		return strconv.Itoa(int(d/time.Second)) + "s"
+	case d < time.Hour:
+		m, s := int(d/time.Minute), int(d%time.Minute/time.Second)
+		if s == 0 {
+			return strconv.Itoa(m) + "m"
+		}
+		return strconv.Itoa(m) + "m" + strconv.Itoa(s) + "s"
+	}
+	h, m, s := int(d/time.Hour), int(d%time.Hour/time.Minute), int(d%time.Minute/time.Second)
+	switch {
+	case m == 0 && s == 0:
+		return strconv.Itoa(h) + "h"
+	case s == 0:
+		return strconv.Itoa(h) + "h" + strconv.Itoa(m) + "m"
+	}
+	return strconv.Itoa(h) + "h" + strconv.Itoa(m) + "m" + strconv.Itoa(s) + "s"
+}
+
 // harnessLine is the clock the model reads: the wall time, how long this turn
 // has run, the timebox when one is set, and the round the call is in. It is
 // built fresh at every model call, so the minute and the round it names are the
 // call's own.
+//
+// The timebox clause names the box and how far the turn is from it, and it uses
+// the exact distance rather than floored minutes: a remainder under a minute is
+// written in seconds, because "0m left" a second before the deadline and "0m
+// past the timebox" a second after it each name no distance at all. A turn
+// exactly on the deadline names the box alone, which is the truth: it is
+// neither inside it nor past it.
 //
 // The line is the harness speaking, not the operator, so it rides a role "user"
 // message with the harness: prefix and never reaches the log. A provider that
@@ -1141,7 +1180,9 @@ func (a *Agent) Local(ctx context.Context, cmdline string) (string, error) {
 func (a *Agent) harnessLine(t *turnSpan, round int) string {
 	now := a.clock()
 	started := now
-	if t != nil {
+	// A span whose start was never stamped is the same case as no span: the
+	// difference from the zero time is not a duration anyone measured.
+	if t != nil && !t.started.IsZero() {
 		started = t.started
 	}
 	elapsed := now.Sub(started)
@@ -1152,11 +1193,13 @@ func (a *Agent) harnessLine(t *turnSpan, round int) string {
 	fmt.Fprintf(&b, "harness: time %s UTC, turn %dm",
 		now.UTC().Format("15:04"), int(elapsed.Minutes()))
 	if box := a.Timebox(); box > 0 {
-		over := elapsed - box
-		if over > 0 {
-			fmt.Fprintf(&b, ", timebox %dm, %dm past the timebox", int(box.Minutes()), int(over.Minutes()))
-		} else {
-			fmt.Fprintf(&b, ", timebox %dm, %dm left", int(box.Minutes()), int((box - elapsed).Minutes()))
+		switch {
+		case elapsed > box:
+			fmt.Fprintf(&b, ", timebox %s, %s past the timebox", TimeboxLabel(box), TimeboxLabel(elapsed-box))
+		case elapsed < box:
+			fmt.Fprintf(&b, ", timebox %s, %s left", TimeboxLabel(box), TimeboxLabel(box-elapsed))
+		default:
+			fmt.Fprintf(&b, ", timebox %s", TimeboxLabel(box))
 		}
 	}
 	fmt.Fprintf(&b, ", round %d", round)

@@ -1910,32 +1910,24 @@ func (m *model) setRouteFloor(arg string) {
 	m.notice, m.noticeErr = "route floor "+sin.RouteFloorLabel(floor)+", cache cleared", false
 }
 
-// timeboxLabel is a timebox as the operator reads it, empty for off. A whole
-// number of minutes reads as "20m", never "20m0s", because that is the spelling
-// the operator types. Anything else keeps the duration's own form, so 1h30m
-// reads as typed and a sub-minute box is still an honest number.
-func timeboxLabel(d time.Duration) string {
+// timeboxNotice is the one line /timebox answers with, for both the report and
+// a set: the value in force, or "timebox off" when there is none. The label is
+// sin.TimeboxLabel, the spelling the harness line uses, so the notice and the
+// line the model reads cannot name the same box two ways.
+func timeboxNotice(d time.Duration) string {
 	if d <= 0 {
-		return ""
+		return "timebox off"
 	}
-	if d%time.Minute == 0 {
-		if d < time.Hour {
-			return strconv.Itoa(int(d/time.Minute)) + "m"
-		}
-		h, m := int(d/time.Hour), int(d%time.Hour/time.Minute)
-		if m == 0 {
-			return strconv.Itoa(h) + "h"
-		}
-		return strconv.Itoa(h) + "h" + strconv.Itoa(m) + "m"
-	}
-	return d.String()
+	return "timebox " + sin.TimeboxLabel(d)
 }
 
 // setTimebox reports or moves the session's timebox. With no argument it
 // reports the value in force; "off" clears it; anything else is parsed as a Go
-// duration and set. A bad value is refused in the notice line with the
-// accepted spellings, the same grammar /route-floor uses. The timebox is a
-// report and not a gate: nothing is interrupted when it passes.
+// duration and set. Zero is a second way to say off, so "/timebox 0" clears the
+// box and says so rather than reporting a value nobody typed. A bad value is
+// refused in the notice line with the accepted spellings, the same grammar
+// /route-floor uses. The timebox is a report and not a gate: nothing is
+// interrupted when it passes.
 func (m *model) setTimebox(arg string) {
 	if m.agent == nil {
 		m.notice, m.noticeErr = "no session open", true
@@ -1947,11 +1939,7 @@ func (m *model) setTimebox(arg string) {
 		return
 	}
 	if arg == "" {
-		if d := tb.Timebox(); d > 0 {
-			m.notice, m.noticeErr = "timebox "+timeboxLabel(d), false
-			return
-		}
-		m.notice, m.noticeErr = "timebox off", false
+		m.notice, m.noticeErr = timeboxNotice(tb.Timebox()), false
 		return
 	}
 	if arg == "off" {
@@ -1963,7 +1951,11 @@ func (m *model) setTimebox(arg string) {
 		return
 	}
 	d, err := time.ParseDuration(arg)
-	if err != nil || d < 0 {
+	if err != nil {
+		m.notice, m.noticeErr = "timebox wants 20m, 1h30m or off, got "+strconv.Quote(arg), true
+		return
+	}
+	if d < 0 {
 		m.notice, m.noticeErr = "timebox wants 20m, 1h30m or off, got "+strconv.Quote(arg), true
 		return
 	}
@@ -1971,7 +1963,7 @@ func (m *model) setTimebox(arg string) {
 		m.notice, m.noticeErr = "timebox: "+err.Error(), true
 		return
 	}
-	m.notice, m.noticeErr = "timebox "+timeboxLabel(d), false
+	m.notice, m.noticeErr = timeboxNotice(d), false
 }
 
 // routeTable is what the fetch hands back to the loop: the model it was read
