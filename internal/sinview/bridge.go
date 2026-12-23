@@ -1153,10 +1153,16 @@ func dmArgs(session string, args ...string) []string {
 // dmCLI calls the dm binary. sin talks to dm through its CLI on purpose: the
 // command surface is the stable contract, and sin is not a second client.
 func dmCLI(ctx context.Context, dir string, args ...string) (string, error) {
+	return runDM(ctx, dir, nil, args...)
+}
+
+// runDM runs one dm call, with an optional body on stdin.
+func runDM(ctx context.Context, dir string, stdin io.Reader, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "dm", args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
+	cmd.Stdin = stdin
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return string(out), cliError("dm "+args[0], err, string(out))
@@ -1176,16 +1182,7 @@ func cliError(what string, err error, out string) error {
 
 // dmCLIStdin runs a dm verb with a body on stdin, for the verbs that take one.
 func dmCLIStdin(ctx context.Context, dir string, body []byte, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "dm", args...)
-	if dir != "" {
-		cmd.Dir = dir
-	}
-	cmd.Stdin = strings.NewReader(string(body))
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return string(out), cliError("dm "+args[0], err, string(out))
-	}
-	return string(out), nil
+	return runDM(ctx, dir, strings.NewReader(string(body)), args...)
 }
 
 // waitFile blocks until path exists or the context ends.
