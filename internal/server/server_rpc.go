@@ -38,6 +38,7 @@ var reqHandlers = map[string]func(*server, *client, wire.Msg){
 	"exec":              (*server).reqWriteTo,
 	"keys":              (*server).reqKeys,
 	"synchronize-panes": (*server).reqSynchronizePanes,
+	"scroll-layout":     (*server).reqScrollLayout,
 	"toggle-secrets":    (*server).reqToggleSecrets,
 	"split":             (*server).reqSplit,
 	"zoom-pane":         (*server).reqZoomPane,

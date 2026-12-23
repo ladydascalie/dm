@@ -36,6 +36,9 @@ dashboard-peek "down"
 // "pane" lays it over the focused pane instead.
 shelf-layout "centered"
 shelf-size 80
+// A scroll mode column takes this share of the view width, in percent.
+// 100 fills the pane area with one pane; 50 shows two columns side by side.
+scroll-size 100
 // A command: define it here, then bind "command:<name>" to a key in a keymap.
 // The run text goes through sh -c in the window's folder.
 // command "tests" {
@@ -85,6 +88,9 @@ keymap "main" {
     "rename-workspace" "r"
     "set-project" "P"
     "toggle-rail" "b"
+    "pan-left" "H" help "View"
+    "pan-right" "J" help "View"
+    "scroll-layout" "V" help "View"
     "message-box" "m"
     "notification-centre" "N"
     "web-url" "U"

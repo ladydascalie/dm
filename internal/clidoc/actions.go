@@ -71,6 +71,7 @@ var actionExamples = []actionExample{
 	{"layout", `{"action":"layout"}`},
 	{"web-info", `{"action":"web-info"}`},
 	{"synchronize-panes", `{"action":"synchronize-panes","on":true}`},
+	{"scroll-layout", `{"action":"scroll-layout","on":true}`},
 	{"float-open", `{"action":"float-open","float":"f1","target":"w1p1","command":"tig"}`},
 	{"float-close", `{"action":"float-close","float":"f1"}`},
 	{"shelve-pane", `{"action":"shelve-pane","target":"w1p1"}`},

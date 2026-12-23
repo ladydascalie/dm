@@ -109,6 +109,10 @@ func (t *tui) runWindowAction(name string) bool {
 		openLayoutSwitcher(t)
 	case "synchronize-panes":
 		t.action("synchronize-panes", nil)
+	case "scroll-layout":
+		// Toggle scroll mode on the active window. The session holds the flag,
+		// so the client caches nothing and the reply's snapshot carries it.
+		t.action("scroll-layout", nil)
 	case "toggle-secrets":
 		p := t.focusedPane()
 		if p == nil {
@@ -145,6 +149,10 @@ func (t *tui) runClientAction(name string) bool {
 		t.openProjectPrompt()
 	case "toggle-rail":
 		t.toggleRail()
+	case "pan-left":
+		t.panColumn(-1)
+	case "pan-right":
+		t.panColumn(1)
 	case "web-url":
 		// One temporary float with the link the daemon serves and its QR. The
 		// same key closes it, which is why the action toggles here.

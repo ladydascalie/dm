@@ -85,6 +85,8 @@ func parseNode(toks []kdl.Token, i int, cfg *Config) (int, error) {
 		return parseShelfLayout(toks, i, cfg)
 	case "shelf-size":
 		return parseShelfSize(toks, i, cfg)
+	case "scroll-size":
+		return parseScrollSize(toks, i, cfg)
 	case "diff-command":
 		return parseDiffCommand(toks, i, cfg)
 	case "web-addr":

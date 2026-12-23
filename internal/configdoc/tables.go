@@ -137,6 +137,12 @@ var ConfigNodes = []ConfigNode{
 		Desc:    "Set the share of the pane area a centred shelf takes, in percent. The strip and at least three rows of screen are always kept.",
 	},
 	{
+		Name:    "scroll-size",
+		Value:   "an integer from 10 to 100",
+		Default: "100",
+		Desc:    "Set the share of the view width a scroll mode column takes, in percent. 100 fills the pane area with one pane; 50 shows two columns side by side. A reload resizes the columns on the next resync.",
+	},
+	{
 		Name:    "float-shadow",
 		Value:   `"off" or "on"`,
 		Default: `"off"`,
@@ -251,7 +257,7 @@ var Files = []File{
 	},
 	{
 		Path:  "$XDG_CONFIG_HOME/dm/config.kdl",
-		Desc:  "Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-width, padding, history-lines, glyphs, window-label, dashboard-preview, palette-rows, ask-rows, ask-cols, ask-split, diff-command, web-addr, web-token, web-auto, plan-harness, dashboard-layout, dashboard-peek, shelf-layout, shelf-size, float-shadow and theme name; written on first run.",
+		Desc:  "Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-width, padding, history-lines, glyphs, window-label, dashboard-preview, palette-rows, ask-rows, ask-cols, ask-split, diff-command, web-addr, web-token, web-auto, plan-harness, dashboard-layout, dashboard-peek, shelf-layout, shelf-size, scroll-size, float-shadow and theme name; written on first run.",
 		Write: true,
 	},
 	{
@@ -372,6 +378,9 @@ var ActionDesc = map[string]string{
 	"rename-workspace":    "Rename the active workspace.",
 	"set-project":         "Set or clear the active workspace project.",
 	"toggle-rail":         "Cycle the rail between full, thin and hidden.",
+	"pan-left":            "Pan the scrolling strip one column left. Acts on this client: the camera is the client's own, so nothing is sent to the session.",
+	"pan-right":           "Pan the scrolling strip one column right. Acts on this client: the camera is the client's own, so nothing is sent to the session.",
+	"scroll-layout":       "Toggle scroll mode for the active window, which draws its panes as a strip of one column each. Needs at least two panes: the server refuses a one pane window. The session holds the flag, so the snapshot carries it as Scroll.",
 	"message-box":         "Open the message box.",
 	"notification-centre": "Open the message box filtered to notify/ entries.",
 	"web-url":             "Open the URL the session daemon serves the page on, with its QR code under it; when the web listener is off, the reason and the command that starts it by hand.",

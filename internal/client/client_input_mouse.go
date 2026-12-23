@@ -161,6 +161,14 @@ func (t *tui) chromeMouse(ev mouseEvent, x, y int) bool {
 	if ev.btn&64 != 0 && !ev.release && t.railWheel(ev, x, y) {
 		return true
 	}
+	// In scroll mode the wheel over the pane area pans the strip: the
+	// horizontal wheel with no modifier, and the vertical wheel with ctrl. The
+	// mux claims it here, before the event reaches a pane, so a pane that
+	// claims the mouse still loses the gesture. In tiled mode this is the
+	// pane's scrollback, as it always was.
+	if t.panWheel(ev, x, y) {
+		return true
+	}
 	// The rail grip is the rail's last column. A drag of it adjusts the rail
 	// width and swallows every event, motion and release alike, so nothing
 	// reaches a pane even when the pointer leaves the rail.

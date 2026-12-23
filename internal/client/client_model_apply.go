@@ -70,6 +70,10 @@ func (t *tui) apply(m wire.Msg) {
 // overlays all describe a session that may have moved.
 func (t *tui) applySnapshotMsg(m wire.Msg) {
 	t.snap = m.Snap
+	// The camera runs on the raw rects before anything reads a pane rect: it
+	// translates each one by the pan, so the paint, the hit tests and the pane
+	// frame keep reading snap.Panes[i].Rect and need no edit.
+	t.applyCamera(t.snap)
 	// A snapshot may shorten the rail's list or the rail itself, so the scroll
 	// offset must not point past the last page.
 	t.railOff = rail.ClampOffset(t.snap, t.railOff)

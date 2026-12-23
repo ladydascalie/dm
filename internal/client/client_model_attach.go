@@ -257,13 +257,20 @@ func (t *tui) paneByID(id string) *wire.PaneInfo {
 	return nil
 }
 
-// resizeTerm resizes a pane terminal. A full-screen scroll region moves with
-// the grid: the VT's Resize clamps it to the old edge, which would leave a
-// resized pane wrapping at its previous width.
+// resizeTerm resizes a pane terminal the way the pane daemon does, so the
+// client's grid keeps the picture the pane has: a width change rewraps the
+// primary screen, and anything Rewrap refuses (the alternate screen, a grid
+// with a set scroll margin) falls back to Resize. A rows-only change is a
+// Resize. A full-screen scroll region moves with the grid: the VT's Resize
+// clamps it to the old edge, which would leave a resized pane wrapping at its
+// previous width.
 func resizeTerm(term *vt.Term, cols, rows int) {
 	g := term.Grid()
 	oc, or := g.Size()
 	r := g.ScrollRegion()
+	if cols != oc && g.Rewrap(cols, rows) {
+		return
+	}
 	g.Resize(cols, rows)
 	if r.Top == 0 && r.Bottom == or-1 && r.Left == 0 && r.Right == oc-1 {
 		g.SetScrollRegion(vt.ScrollRegion{Top: 0, Bottom: rows - 1, Left: 0, Right: cols - 1})

@@ -92,12 +92,14 @@ type dragStart struct {
 // one.
 const dragEvery = 30 * time.Millisecond
 
-// dragPress decides whether a left press at x,y starts a divider drag. The
+// dragPress decides whether a left press at x,y starts a divider drag. Scroll
+// mode has no split to resize, so a press on a column edge is not a drag and
+// falls through to the pane under the pointer as an ordinary click. The
 // split's own rect is used for the ratio, so nested splits keep their full
 // span. The divider always belongs to dm, even when a pane in the subtree
 // claims the mouse: the app's PTY covers its content, not the border cells.
 func dragPress(snap *wire.Snapshot, x, y int) (dragStart, bool) {
-	if snap == nil || snap.Root == nil || snap.Zoom != "" {
+	if snap == nil || snap.Root == nil || snap.Zoom != "" || snap.Scroll {
 		return dragStart{}, false
 	}
 	_, first, second, axis, r, zone, ok := padHit(snap.Root,
@@ -111,9 +113,15 @@ func dragPress(snap *wire.Snapshot, x, y int) (dragStart, bool) {
 	}, true
 }
 
-// barInfo is the transient right side of the status bar: a scroll position, or
-// the divider hint while the pointer rests on one.
+// barInfo is the transient right side of the status bar: a scroll position, the
+// camera's place in a scroll mode strip, or the divider hint while the pointer
+// rests on one.
 func (t *tui) barInfo() string {
+	if t.snap != nil && t.snap.Scroll {
+		if info := t.panInfo(); info != "" {
+			return info
+		}
+	}
 	if t.scroll != "" {
 		info := fmt.Sprintf("SCROLL %s +%d/%d", t.scroll, t.offset, t.maxOff)
 		if t.search != nil && t.search.model != nil {
@@ -133,6 +141,10 @@ func (t *tui) barInfo() string {
 func (t *tui) updatePadHover(x, y int) {
 	var zone layout.Rect
 	axis := ""
+	// Scroll mode sets no pad zone: dragPress refuses every divider while the
+	// flag is on, so no divider hint shows and no heavy divider is painted over
+	// a column border. The rail's grip and the git box's grip above are not
+	// dividers and stay live.
 	if t.snap != nil && !t.dragging && !t.railDragging && t.mode == "" {
 		switch {
 		case t.git != nil && gitGripAt(t.git.float.Rect, x, y):

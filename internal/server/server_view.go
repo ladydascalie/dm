@@ -80,14 +80,35 @@ func (s *server) setRail(requested int) int {
 func (s *server) paneRectsLocked() map[string]layout.Rect {
 	win := s.st.ActiveWindow()
 	area := layout.PaneAreaForWithTabBar(s.cols, s.rows, s.railLocked())
-	pad := s.cfg.Padding()
-	rects := map[string]layout.Rect{}
-	layout.Layout(win.Root, area, pad, rects)
+	rects := s.windowRectsLocked(win, area)
 	if _, ok := rects[s.zoom]; !ok {
 		s.zoom = ""
 		return rects
 	}
-	rects[s.zoom] = layout.InsetBox(area, pad)
+	rects[s.zoom] = layout.InsetBox(area, s.cfg.Padding())
+	return rects
+}
+
+// windowRectsLocked is the one place a window's pane rects come from, so the
+// snapshot, the pty sizing, the claims and focus-dir all agree on where a pane
+// sits. A window with the scroll flag on is a horizontal strip of columns: one
+// pane per column in tree order, filled from the left at offset zero, so the
+// strip runs past the screen edge and every pane keeps a rect. Each column
+// takes the config's scroll-size share of the area width, so the default fills
+// the view with one pane and a reload changes the width on the next resync. The client owns
+// the camera and clips; the server sizes each off-screen column to its column
+// width before anybody sees it. With the flag off this is the split tree,
+// exactly as it was. The caller holds s.mu.
+func (s *server) windowRectsLocked(win *session.Window, area layout.Rect) map[string]layout.Rect {
+	rects := map[string]layout.Rect{}
+	if win.Scroll {
+		// The column share comes from the config, so a reload that changes
+		// scroll-size resizes every column on the next resync.
+		s := layout.NewStrip(layout.AllPanes(win.Root), area.W, s.cfg.ScrollSize())
+		layout.StripRects(s, area, s.Gap, 0, rects)
+		return rects
+	}
+	layout.Layout(win.Root, area, s.cfg.Padding(), rects)
 	return rects
 }
 
@@ -139,12 +160,14 @@ func (s *server) snapshotLocked() *wire.Snapshot {
 		FoldKnown:    true,
 		Root:         cloneTree(win.Root),
 		Sync:         win.Sync,
+		Scroll:       win.Scroll,
 		Web:          s.web != nil,
 		Ask:          wireAsks(s.st.Ask),
 		Form:         wireForms(s.st.Form),
 	}
 	for _, w := range s.st.ActiveWorkspace().Windows {
-		snap.Windows = append(snap.Windows, wire.WindowInfo{ID: w.ID, Name: w.Name, Named: w.Named, Layout: w.Layout})
+		snap.Windows = append(snap.Windows, wire.WindowInfo{
+			ID: w.ID, Name: w.Name, Named: w.Named, Layout: w.Layout, Scroll: w.Scroll})
 	}
 	paneInfo := func(id string, rect layout.Rect) wire.PaneInfo {
 		info := wire.PaneInfo{ID: id, Rect: rect}
