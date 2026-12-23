@@ -199,6 +199,43 @@ func TestSessionTurns(t *testing.T) {
 	}
 }
 
+// TestUserTextAndBlocksText pins their shared block handling and the bare
+// string input only user messages accept.
+func TestUserTextAndBlocksText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		raw        json.RawMessage
+		wantUser   string
+		wantBlocks string
+	}{
+		{name: "empty", raw: nil},
+		{name: "bare string", raw: json.RawMessage(`"hello"`), wantUser: "hello"},
+		{
+			name: "text blocks",
+			raw: json.RawMessage(`[
+				{"type":"text","text":"first"},
+				{"type":"thinking","thinking":"skip"},
+				{"type":"text","text":""},
+				{"type":"text","text":"second"}
+			]`),
+			wantUser:   "first\nsecond",
+			wantBlocks: "first\nsecond",
+		},
+		{name: "invalid", raw: json.RawMessage(`{`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := userText(tc.raw); got != tc.wantUser {
+				t.Fatalf("userText() = %q, want %q", got, tc.wantUser)
+			}
+			if got := blocksText(tc.raw); got != tc.wantBlocks {
+				t.Fatalf("blocksText() = %q, want %q", got, tc.wantBlocks)
+			}
+		})
+	}
+}
+
 // TestSessionRevTracksGrowth proves rev agrees across two polls of an unchanged
 // file and changes when the file grows.
 func TestSessionRevTracksGrowth(t *testing.T) {
