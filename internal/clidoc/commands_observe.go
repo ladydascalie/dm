@@ -1,7 +1,5 @@
 package clidoc
 
-import "strings"
-
 var observeCommands = []cliCommand{
 	// Observe: read a pane or the tree without touching it.
 	{
@@ -298,16 +296,4 @@ var observeCommands = []cliCommand{
 }
 
 // MCPSubcommands is the bare mcp verb's help: one row per subverb.
-func MCPSubcommands() string {
-	var b strings.Builder
-	b.WriteString("dm mcp\n")
-	var rows []usageRow
-	for _, c := range cliCommands {
-		if strings.HasPrefix(c.name, "mcp ") {
-			rows = append(rows, usageRow{c.line(), c.summary})
-		}
-	}
-	writeRows(&b, rows)
-	b.WriteString("\n  run dm help for every command, or dm mcp <verb> -h for one verb.\n")
-	return b.String()
-}
+func MCPSubcommands() string { return subcommands("mcp") }

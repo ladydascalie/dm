@@ -263,81 +263,37 @@ func VerbHelp(verb string) string {
 	return b.String()
 }
 
+// subcommands renders the bare verb's help: one row per subverb, in table
+// order.
+func subcommands(verb string) string {
+	var b strings.Builder
+	b.WriteString("dm " + verb + "\n")
+	var rows []usageRow
+	for _, c := range cliCommands {
+		if strings.HasPrefix(c.name, verb+" ") {
+			rows = append(rows, usageRow{c.line(), c.summary})
+		}
+	}
+	writeRows(&b, rows)
+	b.WriteString("\n  run dm help for every command, or dm " + verb + " <verb> -h for one verb.\n")
+	return b.String()
+}
+
 // MsgSubcommands renders the list dm msg prints with no subcommand: one row
 // per msg verb, in table order.
-func MsgSubcommands() string {
-	var b strings.Builder
-	b.WriteString("dm msg\n")
-	var rows []usageRow
-	for _, c := range cliCommands {
-		if strings.HasPrefix(c.name, "msg ") {
-			rows = append(rows, usageRow{c.line(), c.summary})
-		}
-	}
-	writeRows(&b, rows)
-	b.WriteString("\n  run dm help for every command, or dm msg <verb> -h for one verb.\n")
-	return b.String()
-}
+func MsgSubcommands() string { return subcommands("msg") }
 
 // AskSubcommands is the bare ask verb's help: one row per subverb.
-func AskSubcommands() string {
-	var b strings.Builder
-	b.WriteString("dm ask\n")
-	var rows []usageRow
-	for _, c := range cliCommands {
-		if strings.HasPrefix(c.name, "ask ") {
-			rows = append(rows, usageRow{c.line(), c.summary})
-		}
-	}
-	writeRows(&b, rows)
-	b.WriteString("\n  run dm help for every command, or dm ask <verb> -h for one verb.\n")
-	return b.String()
-}
+func AskSubcommands() string { return subcommands("ask") }
 
 // FormSubcommands is the bare form verb's help: one row per subverb.
-func FormSubcommands() string {
-	var b strings.Builder
-	b.WriteString("dm form\n")
-	var rows []usageRow
-	for _, c := range cliCommands {
-		if strings.HasPrefix(c.name, "form ") {
-			rows = append(rows, usageRow{c.line(), c.summary})
-		}
-	}
-	writeRows(&b, rows)
-	b.WriteString("\n  run dm help for every command, or dm form <verb> -h for one verb.\n")
-	return b.String()
-}
+func FormSubcommands() string { return subcommands("form") }
 
 // SecretSubcommands is the bare secret verb's help: one row per subverb.
-func SecretSubcommands() string {
-	var b strings.Builder
-	b.WriteString("dm secret\n")
-	var rows []usageRow
-	for _, c := range cliCommands {
-		if strings.HasPrefix(c.name, "secret ") {
-			rows = append(rows, usageRow{c.line(), c.summary})
-		}
-	}
-	writeRows(&b, rows)
-	b.WriteString("\n  run dm help for every command, or dm secret <verb> -h for one verb.\n")
-	return b.String()
-}
+func SecretSubcommands() string { return subcommands("secret") }
 
 // PluginSubcommands is the bare plugin verb's help: one row per subverb.
-func PluginSubcommands() string {
-	var b strings.Builder
-	b.WriteString("dm plugin\n")
-	var rows []usageRow
-	for _, c := range cliCommands {
-		if strings.HasPrefix(c.name, "plugin ") {
-			rows = append(rows, usageRow{c.line(), c.summary})
-		}
-	}
-	writeRows(&b, rows)
-	b.WriteString("\n  run dm help for every command, or dm plugin <verb> -h for one verb.\n")
-	return b.String()
-}
+func PluginSubcommands() string { return subcommands("plugin") }
 
 // cliFlagText renders one flag the way a man page names it.
 func (f cliFlag) text() string {
