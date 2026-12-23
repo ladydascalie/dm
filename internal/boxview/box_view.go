@@ -160,7 +160,7 @@ func BoxViewRectWith(snap *wire.Snapshot, n int, cap BoxSize) layout.Rect {
 	if y < 1 {
 		y = 1
 	}
-	return clampRect(layout.Rect{X: x, Y: y, W: w, H: h}, snap.Cols, snap.Rows)
+	return layout.ClampRect(layout.Rect{X: x, Y: y, W: w, H: h}, snap.Cols, snap.Rows)
 }
 
 // ReaderMinRows is the shortest reader overlay. The reader copies the list's
@@ -177,41 +177,6 @@ func ReaderRect(snap *wire.Snapshot, listRows int) layout.Rect {
 		listRows = ReaderMinRows
 	}
 	return BoxViewRect(snap, listRows)
-}
-
-// clampRect keeps r inside a cols by rows screen.
-func clampRect(r layout.Rect, cols, rows int) layout.Rect {
-	if r.W > cols {
-		r.W = cols
-	}
-	if r.H > rows {
-		r.H = rows
-	}
-	if r.W < 0 {
-		r.W = 0
-	}
-	if r.H < 0 {
-		r.H = 0
-	}
-	if r.X < 0 {
-		r.X = 0
-	}
-	if r.Y < 0 {
-		r.Y = 0
-	}
-	if r.X+r.W > cols {
-		r.X = cols - r.W
-	}
-	if r.Y+r.H > rows {
-		r.Y = rows - r.H
-	}
-	if r.X < 0 {
-		r.X = 0
-	}
-	if r.Y < 0 {
-		r.Y = 0
-	}
-	return r
 }
 
 // Sync fits the float to the screen after a snapshot or a rail change. The

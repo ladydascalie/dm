@@ -135,42 +135,7 @@ func KeymapViewRect(snap *wire.Snapshot, n int) layout.Rect {
 	if y < 1 {
 		y = 1
 	}
-	return clampRect(layout.Rect{X: x, Y: y, W: w, H: h}, snap.Cols, snap.Rows)
-}
-
-// clampRect keeps r inside a cols by rows screen.
-func clampRect(r layout.Rect, cols, rows int) layout.Rect {
-	if r.W > cols {
-		r.W = cols
-	}
-	if r.H > rows {
-		r.H = rows
-	}
-	if r.W < 0 {
-		r.W = 0
-	}
-	if r.H < 0 {
-		r.H = 0
-	}
-	if r.X < 0 {
-		r.X = 0
-	}
-	if r.Y < 0 {
-		r.Y = 0
-	}
-	if r.X+r.W > cols {
-		r.X = cols - r.W
-	}
-	if r.Y+r.H > rows {
-		r.Y = rows - r.H
-	}
-	if r.X < 0 {
-		r.X = 0
-	}
-	if r.Y < 0 {
-		r.Y = 0
-	}
-	return r
+	return layout.ClampRect(layout.Rect{X: x, Y: y, W: w, H: h}, snap.Cols, snap.Rows)
 }
 
 // Sync fits the float to the screen after a snapshot or a rail change and

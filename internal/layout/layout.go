@@ -431,6 +431,41 @@ func InsetBox(b Rect, pad int) Rect {
 	return Rect{X: b.X + inset, Y: b.Y + inset, W: b.W - 2*inset, H: b.H - 2*inset}
 }
 
+// ClampRect keeps r inside a cols by rows screen.
+func ClampRect(r Rect, cols, rows int) Rect {
+	if r.W > cols {
+		r.W = cols
+	}
+	if r.H > rows {
+		r.H = rows
+	}
+	if r.W < 0 {
+		r.W = 0
+	}
+	if r.H < 0 {
+		r.H = 0
+	}
+	if r.X < 0 {
+		r.X = 0
+	}
+	if r.Y < 0 {
+		r.Y = 0
+	}
+	if r.X+r.W > cols {
+		r.X = cols - r.W
+	}
+	if r.Y+r.H > rows {
+		r.Y = rows - r.H
+	}
+	if r.X < 0 {
+		r.X = 0
+	}
+	if r.Y < 0 {
+		r.Y = 0
+	}
+	return r
+}
+
 // SplitSizes turns the node's weights into integer cell counts. When space
 // holds at least one cell per child, every count is at least 1 and the counts
 // sum to exactly space. A split without weights divides equally. Each child
