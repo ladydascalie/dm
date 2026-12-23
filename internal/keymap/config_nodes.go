@@ -57,24 +57,13 @@ func parseTabWidthNode(toks []kdl.Token, i int, cfg *Config, name string, field 
 
 // parsePadding reads the blank cells between a pane's border and its content.
 func parsePadding(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.paddingSet {
-		return i, fmt.Errorf("line %d: duplicate padding node", t.Line)
-	}
-	if i+1 >= len(toks) || (toks[i+1].Kind != kdl.Ident && toks[i+1].Kind != kdl.String) {
-		return i, fmt.Errorf("line %d: expected a number after padding", t.Line)
-	}
-	v := toks[i+1]
-	n, err := strconv.Atoi(v.Value)
-	if err != nil {
-		return i, fmt.Errorf("line %d: padding must be a number, got %q", v.Line, v.Value)
-	}
-	if n < 0 || n > maxPadding {
-		return i, fmt.Errorf("line %d: padding must be 0 to %d, got %d", v.Line, maxPadding, n)
-	}
-	cfg.padding = n
-	cfg.paddingSet = true
-	return i + 2, nil
+	return parseIntNode(toks, i, intNode{
+		name:  "padding",
+		lo:    0,
+		hi:    maxPadding,
+		field: &cfg.padding,
+		set:   &cfg.paddingSet,
+	})
 }
 
 // parseHistoryLines reads the scrollback window in lines.
@@ -143,24 +132,13 @@ func parseWindowLabel(toks []kdl.Token, i int, cfg *Config) (int, error) {
 
 // parseDashboardPreview reads the dashboard's starting preview share.
 func parseDashboardPreview(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.dashPreviewSet {
-		return i, fmt.Errorf("line %d: duplicate dashboard-preview node", t.Line)
-	}
-	if i+1 >= len(toks) || (toks[i+1].Kind != kdl.Ident && toks[i+1].Kind != kdl.String) {
-		return i, fmt.Errorf("line %d: expected a number after dashboard-preview", t.Line)
-	}
-	v := toks[i+1]
-	n, err := strconv.Atoi(v.Value)
-	if err != nil {
-		return i, fmt.Errorf("line %d: dashboard-preview must be a number, got %q", v.Line, v.Value)
-	}
-	if n < 0 || n > 100 {
-		return i, fmt.Errorf("line %d: dashboard-preview must be 0 to 100, got %d", v.Line, n)
-	}
-	cfg.dashPreview = n
-	cfg.dashPreviewSet = true
-	return i + 2, nil
+	return parseIntNode(toks, i, intNode{
+		name:  "dashboard-preview",
+		lo:    0,
+		hi:    100,
+		field: &cfg.dashPreview,
+		set:   &cfg.dashPreviewSet,
+	})
 }
 
 // parsePaletteRows reads the command palette's row cap.
@@ -185,203 +163,173 @@ func parsePaletteRows(toks []kdl.Token, i int, cfg *Config) (int, error) {
 	return i + 2, nil
 }
 
-// parseAskRows reads the fewest interior rows the ask float reserves.
-func parseAskRows(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.askRowsSet {
-		return i, fmt.Errorf("line %d: duplicate ask-rows node", t.Line)
+// intNode is one bounded integer node: the name its errors report, the bounds
+// it accepts, and the field and flag the value lands in.
+type intNode struct {
+	name  string
+	lo    int
+	hi    int
+	field *int
+	set   *bool
+}
+
+// parseIntNode reads the value of a bounded integer node, a bare number or a
+// quoted one, and refuses a duplicate.
+func parseIntNode(toks []kdl.Token, i int, node intNode) (int, error) {
+	if *node.set {
+		return i, fmt.Errorf("line %d: duplicate %s node", toks[i].Line, node.name)
 	}
 	if i+1 >= len(toks) || (toks[i+1].Kind != kdl.Ident && toks[i+1].Kind != kdl.String) {
-		return i, fmt.Errorf("line %d: expected a number after ask-rows", t.Line)
+		return i, fmt.Errorf("line %d: expected a number after %s", toks[i].Line, node.name)
 	}
 	v := toks[i+1]
 	n, err := strconv.Atoi(v.Value)
 	if err != nil {
-		return i, fmt.Errorf("line %d: ask-rows must be a number, got %q", v.Line, v.Value)
+		return i, fmt.Errorf("line %d: %s must be a number, got %q", v.Line, node.name, v.Value)
 	}
-	if n < minAskRows || n > maxAskRows {
-		return i, fmt.Errorf("line %d: ask-rows must be %d to %d, got %d", v.Line, minAskRows, maxAskRows, n)
+	if n < node.lo || n > node.hi {
+		return i, fmt.Errorf("line %d: %s must be %d to %d, got %d", v.Line, node.name, node.lo, node.hi, n)
 	}
-	cfg.askRows = n
-	cfg.askRowsSet = true
+	*node.field = n
+	*node.set = true
 	return i + 2, nil
+}
+
+// parseAskRows reads the fewest interior rows the ask float reserves.
+func parseAskRows(toks []kdl.Token, i int, cfg *Config) (int, error) {
+	return parseIntNode(toks, i, intNode{
+		name:  "ask-rows",
+		lo:    minAskRows,
+		hi:    maxAskRows,
+		field: &cfg.askRows,
+		set:   &cfg.askRowsSet,
+	})
 }
 
 // parseAskCols reads the widest the ask float may stand, in columns.
 func parseAskCols(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.askColsSet {
-		return i, fmt.Errorf("line %d: duplicate ask-cols node", t.Line)
-	}
-	if i+1 >= len(toks) || (toks[i+1].Kind != kdl.Ident && toks[i+1].Kind != kdl.String) {
-		return i, fmt.Errorf("line %d: expected a number after ask-cols", t.Line)
-	}
-	v := toks[i+1]
-	n, err := strconv.Atoi(v.Value)
-	if err != nil {
-		return i, fmt.Errorf("line %d: ask-cols must be a number, got %q", v.Line, v.Value)
-	}
-	if n < minAskCols || n > maxAskCols {
-		return i, fmt.Errorf("line %d: ask-cols must be %d to %d, got %d", v.Line, minAskCols, maxAskCols, n)
-	}
-	cfg.askCols = n
-	cfg.askColsSet = true
-	return i + 2, nil
+	return parseIntNode(toks, i, intNode{
+		name:  "ask-cols",
+		lo:    minAskCols,
+		hi:    maxAskCols,
+		field: &cfg.askCols,
+		set:   &cfg.askColsSet,
+	})
 }
 
 // parseAskSplit reads the share of the ask box the detail column takes.
 func parseAskSplit(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.askSplitSet {
-		return i, fmt.Errorf("line %d: duplicate ask-split node", t.Line)
+	return parseIntNode(toks, i, intNode{
+		name:  "ask-split",
+		lo:    minAskSplit,
+		hi:    maxAskSplit,
+		field: &cfg.askSplit,
+		set:   &cfg.askSplitSet,
+	})
+}
+
+// boolWordNode is one quoted node that accepts two words: the name and noun its
+// errors report, the words in the order the error names them, which of them
+// means true, and the field and flag the value lands in.
+type boolWordNode struct {
+	name     string
+	noun     string
+	words    [2]string
+	trueWord string
+	field    *bool
+	set      *bool
+}
+
+// parseBoolWordNode reads the quoted word of a two-word node, refuses a
+// duplicate and refuses a word the node does not accept.
+func parseBoolWordNode(toks []kdl.Token, i int, node boolWordNode) (int, error) {
+	if *node.set {
+		return i, fmt.Errorf("line %d: duplicate %s node", toks[i].Line, node.name)
 	}
-	if i+1 >= len(toks) || (toks[i+1].Kind != kdl.Ident && toks[i+1].Kind != kdl.String) {
-		return i, fmt.Errorf("line %d: expected a number after ask-split", t.Line)
+	if i+1 >= len(toks) || toks[i+1].Kind != kdl.String {
+		return i, fmt.Errorf("line %d: expected a quoted %s after %s", toks[i].Line, node.noun, node.name)
 	}
 	v := toks[i+1]
-	n, err := strconv.Atoi(v.Value)
-	if err != nil {
-		return i, fmt.Errorf("line %d: ask-split must be a number, got %q", v.Line, v.Value)
+	switch v.Value {
+	case node.words[0], node.words[1]:
+		*node.field = v.Value == node.trueWord
+	default:
+		return i, fmt.Errorf("line %d: %s must be %q or %q, got %q",
+			v.Line, node.name, node.words[0], node.words[1], v.Value)
 	}
-	if n < minAskSplit || n > maxAskSplit {
-		return i, fmt.Errorf("line %d: ask-split must be %d to %d, got %d", v.Line, minAskSplit, maxAskSplit, n)
-	}
-	cfg.askSplit = n
-	cfg.askSplitSet = true
+	*node.set = true
 	return i + 2, nil
 }
 
 // parseDashboardLayout reads the dashboard's shape: the whole screen, or a float
 // centred over the panes.
 func parseDashboardLayout(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.dashFullSet {
-		return i, fmt.Errorf("line %d: duplicate dashboard-layout node", t.Line)
-	}
-	if i+1 >= len(toks) || toks[i+1].Kind != kdl.String {
-		return i, fmt.Errorf("line %d: expected a quoted layout after dashboard-layout", t.Line)
-	}
-	v := toks[i+1]
-	switch v.Value {
-	case "full":
-		cfg.dashFull = true
-	case "float":
-		cfg.dashFull = false
-	default:
-		return i, fmt.Errorf("line %d: dashboard-layout must be \"full\" or \"float\", got %q", v.Line, v.Value)
-	}
-	cfg.dashFullSet = true
-	return i + 2, nil
+	return parseBoolWordNode(toks, i, boolWordNode{
+		name:     "dashboard-layout",
+		noun:     "layout",
+		words:    [2]string{"full", "float"},
+		trueWord: "full",
+		field:    &cfg.dashFull,
+		set:      &cfg.dashFullSet,
+	})
 }
 
 // parseDashboardPeek reads the side of the dashboard preview band.
 func parseDashboardPeek(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.dashPeekSet {
-		return i, fmt.Errorf("line %d: duplicate dashboard-peek node", t.Line)
-	}
-	if i+1 >= len(toks) || toks[i+1].Kind != kdl.String {
-		return i, fmt.Errorf("line %d: expected a quoted side after dashboard-peek", t.Line)
-	}
-	v := toks[i+1]
-	switch v.Value {
-	case "down":
-		cfg.dashPeekRight = false
-	case "right":
-		cfg.dashPeekRight = true
-	default:
-		return i, fmt.Errorf("line %d: dashboard-peek must be \"right\" or \"down\", got %q", v.Line, v.Value)
-	}
-	cfg.dashPeekSet = true
-	return i + 2, nil
+	return parseBoolWordNode(toks, i, boolWordNode{
+		name:     "dashboard-peek",
+		noun:     "side",
+		words:    [2]string{"right", "down"},
+		trueWord: "right",
+		field:    &cfg.dashPeekRight,
+		set:      &cfg.dashPeekSet,
+	})
 }
 
 // parseFloatShadow reads the drop shadow switch the floats paint with.
 func parseFloatShadow(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.floatShadowSet {
-		return i, fmt.Errorf("line %d: duplicate float-shadow node", t.Line)
-	}
-	if i+1 >= len(toks) || toks[i+1].Kind != kdl.String {
-		return i, fmt.Errorf("line %d: expected a quoted switch after float-shadow", t.Line)
-	}
-	v := toks[i+1]
-	switch v.Value {
-	case "off":
-		cfg.floatShadow = false
-	case "on":
-		cfg.floatShadow = true
-	default:
-		return i, fmt.Errorf("line %d: float-shadow must be \"off\" or \"on\", got %q", v.Line, v.Value)
-	}
-	cfg.floatShadowSet = true
-	return i + 2, nil
+	return parseBoolWordNode(toks, i, boolWordNode{
+		name:     "float-shadow",
+		noun:     "switch",
+		words:    [2]string{"off", "on"},
+		trueWord: "on",
+		field:    &cfg.floatShadow,
+		set:      &cfg.floatShadowSet,
+	})
 }
 
 // parseShelfLayout reads where the shelf float stands.
 func parseShelfLayout(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.shelfCenteredSet {
-		return i, fmt.Errorf("line %d: duplicate shelf-layout node", t.Line)
-	}
-	if i+1 >= len(toks) || toks[i+1].Kind != kdl.String {
-		return i, fmt.Errorf("line %d: expected a quoted layout after shelf-layout", t.Line)
-	}
-	v := toks[i+1]
-	switch v.Value {
-	case "centered":
-		cfg.shelfCentered = true
-	case "pane":
-		cfg.shelfCentered = false
-	default:
-		return i, fmt.Errorf("line %d: shelf-layout must be \"centered\" or \"pane\", got %q", v.Line, v.Value)
-	}
-	cfg.shelfCenteredSet = true
-	return i + 2, nil
+	return parseBoolWordNode(toks, i, boolWordNode{
+		name:     "shelf-layout",
+		noun:     "layout",
+		words:    [2]string{"centered", "pane"},
+		trueWord: "centered",
+		field:    &cfg.shelfCentered,
+		set:      &cfg.shelfCenteredSet,
+	})
 }
 
 // parseShelfSize reads the centred shelf's share of the pane area.
 func parseShelfSize(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.shelfSizeSet {
-		return i, fmt.Errorf("line %d: duplicate shelf-size node", t.Line)
-	}
-	if i+1 >= len(toks) || (toks[i+1].Kind != kdl.Ident && toks[i+1].Kind != kdl.String) {
-		return i, fmt.Errorf("line %d: expected a number after shelf-size", t.Line)
-	}
-	v := toks[i+1]
-	n, err := strconv.Atoi(v.Value)
-	if err != nil {
-		return i, fmt.Errorf("line %d: shelf-size must be a number, got %q", v.Line, v.Value)
-	}
-	if n < minShelfSize || n > 100 {
-		return i, fmt.Errorf("line %d: shelf-size must be %d to 100, got %d", v.Line, minShelfSize, n)
-	}
-	cfg.shelfSize = n
-	cfg.shelfSizeSet = true
-	return i + 2, nil
+	return parseIntNode(toks, i, intNode{
+		name:  "shelf-size",
+		lo:    minShelfSize,
+		hi:    100,
+		field: &cfg.shelfSize,
+		set:   &cfg.shelfSizeSet,
+	})
 }
 
 // parseScrollSize reads a scroll mode column's share of the view width.
 func parseScrollSize(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.scrollSizeSet {
-		return i, fmt.Errorf("line %d: duplicate scroll-size node", t.Line)
-	}
-	if i+1 >= len(toks) || (toks[i+1].Kind != kdl.Ident && toks[i+1].Kind != kdl.String) {
-		return i, fmt.Errorf("line %d: expected a number after scroll-size", t.Line)
-	}
-	v := toks[i+1]
-	n, err := strconv.Atoi(v.Value)
-	if err != nil {
-		return i, fmt.Errorf("line %d: scroll-size must be a number, got %q", v.Line, v.Value)
-	}
-	if n < minScrollSize || n > 100 {
-		return i, fmt.Errorf("line %d: scroll-size must be %d to 100, got %d", v.Line, minScrollSize, n)
-	}
-	cfg.scrollSize = n
-	cfg.scrollSizeSet = true
-	return i + 2, nil
+	return parseIntNode(toks, i, intNode{
+		name:  "scroll-size",
+		lo:    minScrollSize,
+		hi:    100,
+		field: &cfg.scrollSize,
+		set:   &cfg.scrollSizeSet,
+	})
 }
 
 // parseDiffCommand reads the shell command the dashboard diff key runs.
@@ -401,40 +349,55 @@ func parseDiffCommand(toks []kdl.Token, i int, cfg *Config) (int, error) {
 	return i + 2, nil
 }
 
-// parseWebAddr reads the listen address dm web falls back to.
-func parseWebAddr(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.webAddrSet {
-		return i, fmt.Errorf("line %d: duplicate web-addr node", t.Line)
+// checkedStringNode is one quoted string node held to a validator: the name and
+// the noun its errors report, the check it must pass, and the field and flag the
+// value lands in.
+type checkedStringNode struct {
+	name  string
+	noun  string
+	field *string
+	set   *bool
+	check func(string) error
+}
+
+// parseCheckedStringNode reads the quoted value of a node, refuses a duplicate
+// and passes the value through the node's check.
+func parseCheckedStringNode(toks []kdl.Token, i int, node checkedStringNode) (int, error) {
+	if *node.set {
+		return i, fmt.Errorf("line %d: duplicate %s node", toks[i].Line, node.name)
 	}
 	if i+1 >= len(toks) || toks[i+1].Kind != kdl.String {
-		return i, fmt.Errorf("line %d: expected a quoted address after web-addr", t.Line)
+		return i, fmt.Errorf("line %d: expected a quoted %s after %s", toks[i].Line, node.noun, node.name)
 	}
 	v := toks[i+1]
-	if err := checkWebAddr(v.Value); err != nil {
-		return i, fmt.Errorf("line %d: web-addr %s, got %q", v.Line, err, v.Value)
+	if err := node.check(v.Value); err != nil {
+		return i, fmt.Errorf("line %d: %s %s, got %q", v.Line, node.name, err, v.Value)
 	}
-	cfg.webAddr = v.Value
-	cfg.webAddrSet = true
+	*node.field = v.Value
+	*node.set = true
 	return i + 2, nil
+}
+
+// parseWebAddr reads the listen address dm web falls back to.
+func parseWebAddr(toks []kdl.Token, i int, cfg *Config) (int, error) {
+	return parseCheckedStringNode(toks, i, checkedStringNode{
+		name:  "web-addr",
+		noun:  "address",
+		field: &cfg.webAddr,
+		set:   &cfg.webAddrSet,
+		check: checkWebAddr,
+	})
 }
 
 // parseWebToken reads the access token dm web falls back to.
 func parseWebToken(toks []kdl.Token, i int, cfg *Config) (int, error) {
-	t := toks[i]
-	if cfg.webTokenSet {
-		return i, fmt.Errorf("line %d: duplicate web-token node", t.Line)
-	}
-	if i+1 >= len(toks) || toks[i+1].Kind != kdl.String {
-		return i, fmt.Errorf("line %d: expected a quoted token after web-token", t.Line)
-	}
-	v := toks[i+1]
-	if err := checkWebToken(v.Value); err != nil {
-		return i, fmt.Errorf("line %d: web-token %s, got %q", v.Line, err, v.Value)
-	}
-	cfg.webToken = v.Value
-	cfg.webTokenSet = true
-	return i + 2, nil
+	return parseCheckedStringNode(toks, i, checkedStringNode{
+		name:  "web-token",
+		noun:  "token",
+		field: &cfg.webToken,
+		set:   &cfg.webTokenSet,
+		check: checkWebToken,
+	})
 }
 
 // parseWebAuto reads whether the session daemon starts the web listener on its
