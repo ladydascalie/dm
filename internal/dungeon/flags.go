@@ -45,6 +45,19 @@ func parseMixed(fs *flag.FlagSet, args []string) ([]string, error) {
 	return pos, nil
 }
 
+// flagSet reports whether the named flag was passed. The flag set is shared
+// between commands, so a path that cannot use a flag must ask whether it was
+// set rather than compare a default.
+func flagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
+}
+
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)

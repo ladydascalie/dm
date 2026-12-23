@@ -159,7 +159,7 @@ type spawnRun struct {
 func (r *spawnRun) one(m plan.Minion) error {
 	name := r.state.AgentName(m.ID)
 	if a, live := r.agents[name]; live {
-		setMinion(r.in.Out, r.state, m.ID, "spawned", "already live")
+		setStatus(r.in.Out, r.state.SetMinion, m.ID, "spawned", "already live")
 		r.state.PinPane(m.ID, a.Pane)
 		r.res.Already = append(r.res.Already, m.ID)
 		return nil
@@ -190,7 +190,7 @@ func (r *spawnRun) one(m plan.Minion) error {
 		fmt.Fprintf(r.in.Out, "%s: %v\n", m.ID, err)
 		return nil
 	}
-	setMinion(r.in.Out, r.state, m.ID, "spawned", "")
+	setStatus(r.in.Out, r.state.SetMinion, m.ID, "spawned", "")
 	r.state.PinPane(m.ID, pane)
 	r.res.Spawned = append(r.res.Spawned, m.ID)
 	return nil

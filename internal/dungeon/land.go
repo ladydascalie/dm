@@ -32,7 +32,7 @@ func landCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		// land one plan as if that was what was asked.
 		return landAllCmd(ctx, args, stdout, stderr)
 	}
-	if branchSet(fs) {
+	if flagSet(fs, "branch") {
 		// The flag set is shared with land --all, so this path parses --branch
 		// whether or not it can use it. Say so instead of dropping it: an
 		// operator who named a branch must not believe it was honoured.
@@ -108,18 +108,6 @@ func landFlagSet(name string, stderr io.Writer) (*flag.FlagSet, *landFlags) {
 	return fs, lf
 }
 
-// branchSet reports whether --branch was passed. The flag set is shared with
-// land --all, so the single-plan path must ask rather than compare a default.
-func branchSet(fs *flag.FlagSet) bool {
-	set := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "branch" {
-			set = true
-		}
-	})
-	return set
-}
-
 // landFlags is every flag land takes. One builder feeds the router, landCmd and
 // landAllCmd: a router that keeps its own, narrower copy silently drops --all
 // as soon as any flag it does not know is present, which is the drift this
@@ -153,7 +141,7 @@ func landOrFleet(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	if *lf.all {
 		return landAllCmd(ctx, args, stdout, stderr)
 	}
-	if !planFlagSet(fs) && *lf.planPath == "" && len(rest) == 0 {
+	if !flagSet(fs, "plan") && *lf.planPath == "" && len(rest) == 0 {
 		if found := plan.DiscoverPlans(); len(found) > 1 {
 			return refuseAmbiguous(found, stderr)
 		}

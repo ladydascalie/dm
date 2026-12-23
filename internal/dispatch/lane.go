@@ -67,7 +67,7 @@ func VerifyDown(ctx context.Context, h fleet.Client, st *plan.State, stopped, re
 		// Without the fleet there is no proof anything stopped, so nothing is
 		// called stopped.
 		for _, id := range stopped {
-			setMinion(nil, st, id, "lost", "could not read the fleet, so it cannot be called stopped")
+			setStatus(nil, st.SetMinion, id, "lost", "could not read the fleet, so it cannot be called stopped")
 			refused = append(refused, id)
 		}
 		return nil, refused
@@ -75,7 +75,7 @@ func VerifyDown(ctx context.Context, h fleet.Client, st *plan.State, stopped, re
 	var done []string
 	for _, id := range stopped {
 		if _, live := after[st.AgentName(id)]; live {
-			setMinion(nil, st, id, "busy", "ignored the interrupt, still live")
+			setStatus(nil, st.SetMinion, id, "busy", "ignored the interrupt, still live")
 			refused = append(refused, id)
 			continue
 		}

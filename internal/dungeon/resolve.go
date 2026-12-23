@@ -11,19 +11,7 @@ import (
 // Choosing the encounter: an explicit flag wins, one encounter under .dungeon
 // is used, and two or more are refused, or offered to --all.
 
-// planFlagSet reports whether --plan was passed. An empty value means the
-// command has not chosen an encounter yet.
-func planFlagSet(fs *flag.FlagSet) bool {
-	set := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "plan" {
-			set = true
-		}
-	})
-	return set
-}
-
-// resolvePlan refuses to guess between encounters. An explicit flag or
+// resolvePlan refuses to guess between encounters. An explicit --plan flag or
 // positional wins. With exactly one encounter under .dungeon it uses that one;
 // with none it leaves the default path so the error names it.
 func resolvePlan(fs *flag.FlagSet, planPath *string, stderr io.Writer) int {
@@ -33,7 +21,7 @@ func resolvePlan(fs *flag.FlagSet, planPath *string, stderr io.Writer) int {
 // resolvePlanIn is resolvePlan for a command that also takes --all: its refusal
 // names the sweep, because sweeping is the other way to answer the question.
 func resolvePlanIn(fs *flag.FlagSet, planPath *string, stderr io.Writer, fleet bool) int {
-	if planFlagSet(fs) || *planPath != "" {
+	if flagSet(fs, "plan") || *planPath != "" {
 		return 0
 	}
 	found := plan.DiscoverPlans()
