@@ -807,7 +807,20 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 			a.hooks.Status(StateIdle, "")
 			return nil
 		}
+		// This batch's repeats, not the last one's: a clean batch clears what an
+		// earlier batch set, so the harness line goes back to its clock-only
+		// shape the moment the model stops asking the same thing twice.
+		turn.repeat = repeatCall{}
 		for _, call := range answer.ToolCalls {
+			// Look the call up before it runs and record it after, so the memory
+			// holds what the turn asked for and never the call in flight. A call
+			// the turn already made is a repeat, and the most recent one is what
+			// the harness line names on the next model call.
+			key := callKey(call.Function.Name, call.Function.Arguments)
+			if seen, ok := turn.seenCall(key); ok {
+				turn.repeat = repeatCall{tool: a.toolName(call.Function.Name), first: seen.first, count: seen.count + 1}
+			}
+			turn.noteCall(key, round+1)
 			a.report(Turn{Kind: "tool", Name: call.Function.Name, Text: call.Function.Arguments})
 			toolCtx, toolSpan := a.startTool(ctx, round+1, a.toolName(call.Function.Name), call.Function.Arguments)
 			result := a.tools.run(withCallID(toolCtx, call.ID), call.Function.Name, call.Function.Arguments)
@@ -1233,7 +1246,33 @@ func (a *Agent) harnessLine(t *turnSpan, round int) string {
 		}
 	}
 	fmt.Fprintf(&b, ", round %d", round)
+	// The repeat clause is a note like the clock beside it: one clause, only
+	// when the most recent batch made a call this turn had already made. A clean
+	// batch adds nothing, so the line stays byte-identical to the clock-only
+	// line. The tool's name is the registry's name, never a name the model made
+	// up, and the arguments are never here: a bash command can hold a secret.
+	if t != nil && t.repeat.count > 1 {
+		fmt.Fprintf(&b, ", repeated call: %s same verbatim call as round %d (%s time this turn)",
+			t.repeat.tool, t.repeat.first, ordinal(t.repeat.count))
+	}
 	return b.String()
+}
+
+// ordinal spells a count as an ordinal: 1st, 2nd, 3rd, 4th. A repeat is always
+// at least the second, and the teens are the exception the rule needs.
+func ordinal(n int) string {
+	switch {
+	case n%100 >= 11 && n%100 <= 13:
+		return strconv.Itoa(n) + "th"
+	case n%10 == 1:
+		return strconv.Itoa(n) + "st"
+	case n%10 == 2:
+		return strconv.Itoa(n) + "nd"
+	case n%10 == 3:
+		return strconv.Itoa(n) + "rd"
+	default:
+		return strconv.Itoa(n) + "th"
+	}
 }
 
 // turnTokens sums prompt and completion tokens across usage records, which is

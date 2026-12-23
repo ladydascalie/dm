@@ -18,6 +18,9 @@ package sin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -129,6 +132,79 @@ type turnSpan struct {
 	// every model call, so the harness line reports one turn's elapsed time and
 	// never a second clock that disagrees with the first.
 	started time.Time
+	// calls is the tool calls this turn has already made, keyed by callKey. It
+	// belongs to one turn: beginTurn allocates it, nothing carries it across
+	// turns, and a folded conversation cannot leave an entry in it.
+	calls map[string]callSeen
+	// repeat is the last repeated call of the most recent tool batch, and the
+	// zero value when that batch repeated nothing. The harness line reads it,
+	// so a clean batch leaves the line exactly as it was.
+	repeat repeatCall
+}
+
+// callSeen is one entry in the turn's call memory: the round the call was first
+// made in and how many times it has now been made this turn.
+type callSeen struct {
+	first int
+	count int
+}
+
+// repeatCall is a call the most recent batch made again: the tool's name, the
+// round the call was first made in and the number of times it has now been made
+// this turn. The arguments are not here and never will be: a bash command can
+// hold a secret.
+type repeatCall struct {
+	tool  string
+	first int
+	count int
+}
+
+// callKey is the identity of one tool call: the tool's name and a hash of its
+// arguments in the canonical form the allow store already compares. Two calls
+// whose argument JSON differs only in key order or whitespace are one call.
+//
+// The result is not part of the key. A status line such as "exit: 1" belongs to
+// what the call returned, and the point here is the same call asked twice.
+//
+// An argument string that is not JSON has no key, so it cannot be a repeat of
+// anything: the empty string says so.
+func callKey(name, args string) string {
+	canon, err := CanonicalArgs(json.RawMessage(args))
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(canon))
+	return name + ":" + hex.EncodeToString(sum[:])
+}
+
+// seenCall reports what the turn's memory already holds for one call: the round
+// it was first made in and how many times it has been made. A call the turn has
+// not made, an invalid call with no key and a nil span are all simply not a
+// repeat.
+func (t *turnSpan) seenCall(key string) (callSeen, bool) {
+	if t == nil || key == "" || t.calls == nil {
+		return callSeen{}, false
+	}
+	seen, ok := t.calls[key]
+	return seen, ok
+}
+
+// noteCall records one call in the turn's memory. It runs after the call, not
+// before, so the lookup a batch did ahead of the tool never finds its own
+// entry: the first call of a pair is not a repeat of itself.
+func (t *turnSpan) noteCall(key string, round int) {
+	if t == nil || key == "" {
+		return
+	}
+	if t.calls == nil {
+		t.calls = map[string]callSeen{}
+	}
+	seen, ok := t.calls[key]
+	if !ok {
+		seen.first = round
+	}
+	seen.count++
+	t.calls[key] = seen
 }
 
 // startUnknown marks a turn that never reached the point where its own bill
@@ -141,7 +217,7 @@ const startUnknown = -1
 // The root is a child of whatever ctx already holds, so a host that runs a turn
 // inside a span of its own gets the turn under it.
 func (a *Agent) beginTurn(ctx context.Context, typed string) *turnSpan {
-	t := &turnSpan{ctx: normalizeCtx(ctx), reason: endAnswered, start: startUnknown, started: a.clock()}
+	t := &turnSpan{ctx: normalizeCtx(ctx), reason: endAnswered, start: startUnknown, started: a.clock(), calls: map[string]callSeen{}}
 	if a == nil {
 		return t
 	}

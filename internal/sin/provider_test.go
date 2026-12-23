@@ -127,6 +127,36 @@ func usageJSON(prompt, completion int) string {
 	return fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}`, prompt, completion, prompt+completion)
 }
 
+// toolAsk is one tool call a scripted answer asks for.
+type toolAsk struct {
+	name string
+	args string
+}
+
+// streamToolCalls answers with the given tool calls in one batch, so a test
+// scripts an exact name and argument string without hand-rolling the SSE.
+func streamToolCalls(prompt, completion int, calls ...toolAsk) string {
+	parts := make([]map[string]any, 0, len(calls))
+	for i, c := range calls {
+		parts = append(parts, map[string]any{
+			"index":    i,
+			"id":       "call_" + fmt.Sprint(i+1),
+			"function": map[string]any{"name": c.name, "arguments": c.args},
+		})
+	}
+	chunk, err := json.Marshal(map[string]any{
+		"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": parts}}},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return strings.Join([]string{
+		"data: " + string(chunk),
+		`data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":` + usageJSON(prompt, completion) + `}`,
+		`data: [DONE]`,
+	}, "\n")
+}
+
 // fastRetries removes the backoff, so the retry test proves the attempts
 // without waiting a second for them.
 func fastRetries(t *testing.T) {
