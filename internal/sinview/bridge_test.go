@@ -543,18 +543,29 @@ func TestDMCLIErrorCarriesTheOutput(t *testing.T) {
 echo 'session not found' >&2
 exit 1
 `)
-	out, err := dmCLI(context.Background(), "", "exec", "{}")
-	if err == nil {
-		t.Fatal("a failing dm returned no error")
-	}
-	msg := err.Error()
-	for _, want := range []string{"dm exec", "exit status 1", "session not found"} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("error = %q, want %q", msg, want)
-		}
-	}
-	if !strings.Contains(out, "session not found") {
-		t.Fatalf("output = %q, want dm's words", out)
+	for _, tc := range []struct {
+		name string
+		call func() (string, error)
+	}{
+		{"without stdin", func() (string, error) {
+			return dmCLI(context.Background(), "", "exec", "{}")
+		}},
+		{"with stdin", func() (string, error) {
+			return dmCLIStdin(context.Background(), "", []byte("body"), "exec", "{}")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := tc.call()
+			if err == nil {
+				t.Fatal("a failing dm returned no error")
+			}
+			if got, want := err.Error(), "dm exec: exit status 1: session not found"; got != want {
+				t.Fatalf("error = %q, want %q", got, want)
+			}
+			if got, want := out, "session not found\n"; got != want {
+				t.Fatalf("output = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
