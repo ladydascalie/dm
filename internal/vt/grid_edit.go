@@ -21,11 +21,7 @@ func (g *Grid) InsertCells(x, y, right, n int) {
 		n = right - x + 1
 	}
 	line := g.lines[y]
-	copy(line[x+n:right+1], line[x:right+1-n])
-	blank := blankCell(DefaultStyle())
-	for i := x; i < x+n; i++ {
-		line[i] = blank
-	}
+	shiftAndBlankCells(line[x+n:right+1], line[x:right+1-n], line[x:x+n])
 	g.repairLine(y)
 }
 
@@ -47,12 +43,17 @@ func (g *Grid) DeleteCells(x, y, right, n int) {
 		n = right - x + 1
 	}
 	line := g.lines[y]
-	copy(line[x:right+1-n], line[x+n:right+1])
-	blank := blankCell(DefaultStyle())
-	for i := right - n + 1; i <= right; i++ {
-		line[i] = blank
-	}
+	shiftAndBlankCells(line[x:right+1-n], line[x+n:right+1], line[right-n+1:right+1])
 	g.repairLine(y)
+}
+
+// shiftAndBlankCells copies dst from src and blanks the slots the shift opened.
+func shiftAndBlankCells(dst, src, opened []Cell) {
+	copy(dst, src)
+	blank := blankCell(DefaultStyle())
+	for i := range opened {
+		opened[i] = blank
+	}
 }
 
 // InsertColumns inserts n blank columns at column x on every row from top to
@@ -72,13 +73,9 @@ func (g *Grid) InsertColumns(x, top, bottom, left, right, n int) {
 	if n > right-x+1 {
 		n = right - x + 1
 	}
-	blank := blankCell(DefaultStyle())
 	for y := top; y <= bottom; y++ {
 		line := g.lines[y]
-		copy(line[x+n:right+1], line[x:right+1-n])
-		for i := x; i < x+n; i++ {
-			line[i] = blank
-		}
+		shiftAndBlankCells(line[x+n:right+1], line[x:right+1-n], line[x:x+n])
 		g.repairLine(y)
 	}
 }
@@ -100,13 +97,9 @@ func (g *Grid) DeleteColumns(x, top, bottom, left, right, n int) {
 	if n > right-x+1 {
 		n = right - x + 1
 	}
-	blank := blankCell(DefaultStyle())
 	for y := top; y <= bottom; y++ {
 		line := g.lines[y]
-		copy(line[x:right+1-n], line[x+n:right+1])
-		for i := right - n + 1; i <= right; i++ {
-			line[i] = blank
-		}
+		shiftAndBlankCells(line[x:right+1-n], line[x+n:right+1], line[right-n+1:right+1])
 		g.repairLine(y)
 	}
 }
