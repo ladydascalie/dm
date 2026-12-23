@@ -1,7 +1,5 @@
 package clidoc
 
-import "strings"
-
 // devCommands are the dev registry verbs, under dm dev: the tasks a repo
 // declares, the runs a worktree started, the ports they hold, and a way to drop
 // the records of runs that are gone.
@@ -94,16 +92,4 @@ var devCommands = []cliCommand{
 }
 
 // DevSubcommands is the bare dev verb's help: one row per subverb.
-func DevSubcommands() string {
-	var b strings.Builder
-	b.WriteString("dm dev\n")
-	var rows []usageRow
-	for _, c := range cliCommands {
-		if strings.HasPrefix(c.name, "dev ") {
-			rows = append(rows, usageRow{c.line(), c.summary})
-		}
-	}
-	writeRows(&b, rows)
-	b.WriteString("\n  run dm help for every command, or dm dev <verb> -h for one verb.\n")
-	return b.String()
-}
+func DevSubcommands() string { return subcommands("dev") }
