@@ -37,7 +37,7 @@ func landCmd(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		// whether or not it can use it. Say so instead of dropping it: an
 		// operator who named a branch must not believe it was honoured.
 		fmt.Fprintf(stderr, "dungeon: --branch %s belongs to land --all\n", *lf.branch)
-		fmt.Fprintln(stderr, "dungeon: one land merges onto <encounter>/integration; pass --all to name the combined branch")
+		fmt.Fprintln(stderr, "dungeon: one land merges onto ai/<encounter>/integration; pass --all to name the combined branch")
 		return 2
 	}
 	p, code := loadPlanFor(fs, lf.planPath, stderr)

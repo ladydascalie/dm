@@ -24,13 +24,16 @@ dm plan check    # refuse a plan that cannot dispatch
 `dm plan init` also writes `.dungeon/.gitignore`, which keeps the run out of
 git. It writes KDL only, and it refuses a `--plan` path ending `.yaml` or `.yml`.
 
-The plan names its branch prefix, its base branch, its sidebar group and its
-concurrency. Then it names the agents and the units.
+The plan names its encounter, its base branch, its sidebar group and its
+concurrency. Then it names the agents and the units. A lane's branch is
+`ai/<encounter>/<minion>`, and the integration branch `land` merges onto is
+`ai/<encounter>/integration`. The `ai/` prefix keeps commit signing off those
+branches.
 
 ```kdl
 version 1
 
-encounter "auth-timeouts"    // the branch prefix for every worktree
+encounter "auth-timeouts"    // names the lane and integration branches
 repo "/abs/path/to/repo"
 base "main"
 project "auth"               // the sidebar group; defaults to the folder name
@@ -68,7 +71,7 @@ plan declares these top-level nodes:
 | node | what it declares |
 | --- | --- |
 | `version` | the schema. `1` is the only version this dm reads. |
-| `encounter` | the name. It becomes the branch prefix. |
+| `encounter` | the name. It names the branch: a lane is `ai/<encounter>/<minion>`, integration is `ai/<encounter>/integration`. |
 | `repo` | the checkout the worktrees are cut from. |
 | `base` | the branch the worktrees start from. |
 | `project` | the sidebar group. It defaults to the folder name. |

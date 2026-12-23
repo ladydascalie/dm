@@ -390,7 +390,7 @@ func TestClearRemovesTheLanesWhenAsked(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, "would remove lane enc/w1 at") {
+	if !strings.Contains(stdout, "would remove lane ai/enc/w1 at") {
 		t.Fatalf("output:\n%s", stdout)
 	}
 	if _, err := os.Stat(w1); err != nil {
@@ -401,18 +401,46 @@ func TestClearRemovesTheLanesWhenAsked(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, "removed lane enc/w1 at") {
+	if !strings.Contains(stdout, "removed lane ai/enc/w1 at") {
 		t.Fatalf("output:\n%s", stdout)
 	}
 	for _, unit := range []string{"w1", "w2"} {
 		if _, err := os.Stat(plan.WorktreePath(repo, "enc", unit)); !os.IsNotExist(err) {
 			t.Fatalf("lane %s should be gone: %v", unit, err)
 		}
-		if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/enc/"+unit); err == nil {
-			t.Fatalf("branch enc/%s should be gone", unit)
+		if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/"+plan.LaneBranch("enc", unit)); err == nil {
+			t.Fatalf("branch %s should be gone", plan.LaneBranch("enc", unit))
 		}
 	}
 	if _, err := os.Stat(filepath.Dir(planPath)); !os.IsNotExist(err) {
 		t.Fatalf("the encounter directory should be gone: %v", err)
+	}
+}
+
+// Both shapes exist as refs at once: --remove-worktrees removes the worktree and
+// every lane branch, not only the one the lookup resolves.
+func TestClearRemovesBothLaneBranchShapes(t *testing.T) {
+	planPath, _, repo := landSetup(t)
+	for _, unit := range []string{"A", "B"} {
+		if code, _, stderr := runCLI("set", "unit", unit, "done", "--plan", planPath); code != 0 {
+			t.Fatalf("set %s: %s", unit, stderr)
+		}
+	}
+	if code, _, stderr := runCLI("down", "--plan", planPath); code != 0 {
+		t.Fatalf("down: %s", stderr)
+	}
+	// up cut the ai/ branch; the legacy ref beside it is what an older dm left.
+	if _, err := plan.GitRun(repo, "branch", plan.LegacyLaneBranch("enc", "w1"), "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := runCLI("clear", "--remove", "--remove-worktrees", "--plan", planPath)
+	if code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
+	}
+	for _, b := range []string{plan.LaneBranch("enc", "w1"), plan.LegacyLaneBranch("enc", "w1")} {
+		if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/"+b); err == nil {
+			t.Fatalf("branch %s should be gone", b)
+		}
 	}
 }

@@ -78,7 +78,7 @@ func TestLandMergesInDeclarationOrderAndGates(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, "merged 2 units on enc/integration") {
+	if !strings.Contains(stdout, "merged 2 units on ai/enc/integration") {
 		t.Fatalf("output:\n%s", stdout)
 	}
 	if !strings.Contains(stdout, "ok   A") || !strings.Contains(stdout, "ok   B") {
@@ -257,7 +257,7 @@ func TestLandMergesOneBranchOncePerMinion(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, "merged 2 units on enc/integration") {
+	if !strings.Contains(stdout, "merged 2 units on ai/enc/integration") {
 		t.Fatalf("output:\n%s", stdout)
 	}
 	if !strings.Contains(stdout, "ok   A") || !strings.Contains(stdout, "ok   C") {
@@ -320,8 +320,132 @@ func TestLandGroupsByFirstDoneUnit(t *testing.T) {
 	if len(merges) != 2 {
 		t.Fatalf("want one merge per minion, got %d:\n%s", len(merges), strings.Join(merges, "\n"))
 	}
-	if !strings.Contains(merges[0], "enc/w1") || !strings.Contains(merges[1], "enc/w2") {
+	if !strings.Contains(merges[0], plan.LaneBranch("enc", "w1")) || !strings.Contains(merges[1], plan.LaneBranch("enc", "w2")) {
 		t.Fatalf("w1 is first done, so it merges first:\n%s", strings.Join(merges, "\n"))
+	}
+}
+
+// The live fleet: the lanes were cut before the ai/ prefix, so their branches
+// hold the legacy shape. Land must merge them onto the ai/ integration branch,
+// not fail trying a ref that is not there.
+func TestLandMergesALegacyLaneBranchOntoTheIntegrationBranch(t *testing.T) {
+	repo := gitRepo(t)
+	fakeDM(t, "")
+	planPath, _, _ := encounter(t, repo, strings.Replace(oneWorkerTwoUnits, "%REPO%", repo, 1))
+	work := filepath.Join(t.TempDir(), "work")
+	legacy := plan.LegacyLaneBranch("enc", "w1")
+	if _, err := plan.GitRun(repo, "worktree", "add", "-b", legacy, work, "main"); err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, work, "a.txt", "one\n", "A")
+	commitIn(t, work, "c.txt", "two\n", "C")
+	if _, err := plan.GitRun(repo, "worktree", "remove", work); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runCLI("up", "--no-dispatch", "--plan", planPath); code != 0 {
+		t.Fatalf("up: %s", stderr)
+	}
+	for _, u := range []string{"A", "C"} {
+		if code, _, stderr := runCLI("set", "unit", u, "done", "--plan", planPath); code != 0 {
+			t.Fatalf("set %s: %s", u, stderr)
+		}
+	}
+
+	code, stdout, stderr := runCLI("land", "--plan", planPath)
+	if code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
+	}
+	if !strings.Contains(stdout, "merged 2 units on "+plan.IntegrationBranch("enc")) {
+		t.Fatalf("output:\n%s", stdout)
+	}
+	integration := plan.WorktreePath(repo, "enc", "integration")
+	for _, f := range []string{"a.txt", "c.txt"} {
+		if _, err := os.Stat(filepath.Join(integration, f)); err != nil {
+			t.Fatalf("%s should be in the integration worktree: %v", f, err)
+		}
+	}
+}
+
+// Both lane shapes exist as refs at once, and the worktree holds the legacy
+// one. Land must merge the branch the lane is on, not the empty ref beside it.
+func TestLandMergesTheBranchTheWorktreeHolds(t *testing.T) {
+	repo := gitRepo(t)
+	fakeDM(t, "")
+	planPath, _, _ := encounter(t, repo, strings.Replace(oneWorkerTwoUnits, "%REPO%", repo, 1))
+	lane := plan.WorktreePath(repo, "enc", "w1")
+	legacy := plan.LegacyLaneBranch("enc", "w1")
+	if _, err := plan.GitRun(repo, "worktree", "add", "-b", legacy, lane, "main"); err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, lane, "a.txt", "one\n", "A")
+	commitIn(t, lane, "c.txt", "two\n", "C")
+	if _, err := plan.GitRun(repo, "branch", plan.LaneBranch("enc", "w1"), "main"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runCLI("up", "--no-dispatch", "--plan", planPath); code != 0 {
+		t.Fatalf("up: %s", stderr)
+	}
+	for _, u := range []string{"A", "C"} {
+		if code, _, stderr := runCLI("set", "unit", u, "done", "--plan", planPath); code != 0 {
+			t.Fatalf("set %s: %s", u, stderr)
+		}
+	}
+
+	code, stdout, stderr := runCLI("land", "--plan", planPath)
+	if code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
+	}
+	integration := plan.WorktreePath(repo, "enc", "integration")
+	for _, f := range []string{"a.txt", "c.txt"} {
+		if _, err := os.Stat(filepath.Join(integration, f)); err != nil {
+			t.Fatalf("%s should be in the integration worktree: %v", f, err)
+		}
+	}
+}
+
+// F9: the state records a branch the worktree is not on. land must merge the
+// branch the worktree holds, not the empty ref the state names.
+func TestLandMergesTheWorktreeBranchOverAStaleRecordedOne(t *testing.T) {
+	repo := gitRepo(t)
+	fakeDM(t, "")
+	planPath, statePath, _ := encounter(t, repo, strings.Replace(oneWorkerTwoUnits, "%REPO%", repo, 1))
+	lane := plan.WorktreePath(repo, "enc", "w1")
+	ai := plan.LaneBranch("enc", "w1")
+	if _, err := plan.GitRun(repo, "worktree", "add", "-b", ai, lane, "main"); err != nil {
+		t.Fatal(err)
+	}
+	commitIn(t, lane, "a.txt", "one\n", "A")
+	commitIn(t, lane, "c.txt", "two\n", "C")
+	// The empty legacy ref the stale state names.
+	if _, err := plan.GitRun(repo, "branch", plan.LegacyLaneBranch("enc", "w1"), "main"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := plan.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Minions["w1"] = plan.MinionState{
+		Status: "spawned", Branch: plan.LegacyLaneBranch("enc", "w1"),
+		Worktree: lane, Head: "0000000", At: "now",
+	}
+	if err := plan.SaveState(statePath, st); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{"A", "C"} {
+		if code, _, stderr := runCLI("set", "unit", u, "done", "--plan", planPath); code != 0 {
+			t.Fatalf("set %s: %s", u, stderr)
+		}
+	}
+
+	code, stdout, stderr := runCLI("land", "--plan", planPath)
+	if code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
+	}
+	integration := plan.WorktreePath(repo, "enc", "integration")
+	for _, f := range []string{"a.txt", "c.txt"} {
+		if _, err := os.Stat(filepath.Join(integration, f)); err != nil {
+			t.Fatalf("%s should be in the integration worktree: %v", f, err)
+		}
 	}
 }
 
@@ -532,6 +656,9 @@ func TestLandRefusesBranchWithoutAll(t *testing.T) {
 	if !strings.Contains(stderr, "land --all") {
 		t.Fatalf("the refusal must say where --branch belongs:\n%s", stderr)
 	}
+	if !strings.Contains(stderr, "ai/<encounter>/integration") {
+		t.Fatalf("the refusal must name the branch shape a single land merges onto:\n%s", stderr)
+	}
 	if strings.Contains(stdout, "merged") {
 		t.Fatalf("a refused land must merge nothing:\n%s", stdout)
 	}
@@ -613,7 +740,7 @@ func TestLandRefusesAUnitNothingProved(t *testing.T) {
 		if _, err := os.Stat(plan.WorktreePath(repo, "enc", "integration")); !os.IsNotExist(err) {
 			t.Fatalf("a refused land must cut no integration worktree: %v", err)
 		}
-		if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/enc/integration"); err == nil {
+		if _, err := plan.GitRun(repo, "rev-parse", "--verify", "refs/heads/"+plan.IntegrationBranch("enc")); err == nil {
 			t.Fatalf("a refused land must create no integration branch")
 		}
 		st, err := plan.LoadState(statePath)
@@ -641,7 +768,7 @@ func TestLandRefusesAUnitNothingProved(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("exit %d, want 0: %s\n%s", code, stderr, stdout)
 		}
-		if !strings.Contains(stdout, "merged 3 units on enc/integration") {
+		if !strings.Contains(stdout, "merged 3 units on ai/enc/integration") {
 			t.Fatalf("--force lands the refused unit:\n%s", stdout)
 		}
 		if !strings.Contains(stdout, "ok   B: test -f b.txt") {

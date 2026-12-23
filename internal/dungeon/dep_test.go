@@ -255,8 +255,8 @@ func TestLandRecordsLanded(t *testing.T) {
 	if l == nil {
 		t.Fatalf("a merged, gated unit must record where it landed: %+v", st.Units["A"])
 	}
-	if l.Ref != "enc/integration" {
-		t.Fatalf("ref %q, want enc/integration", l.Ref)
+	if l.Ref != plan.IntegrationBranch("enc") {
+		t.Fatalf("ref %q, want %s", l.Ref, plan.IntegrationBranch("enc"))
 	}
 	if len(l.Commit) == 0 {
 		t.Fatal("landed must record the commit it merged at")

@@ -59,7 +59,7 @@ git -C "$FAKE_WT_REPO" worktree add -b "$FAKE_WT_BRANCH" "$FAKE_WT_PATH" "$FAKE_
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_WT_LOG", log)
 	t.Setenv("FAKE_WT_PATH", path)
-	t.Setenv("FAKE_WT_BRANCH", "enc/w1")
+	t.Setenv("FAKE_WT_BRANCH", "ai/enc/w1")
 	t.Setenv("FAKE_WT_REPO", repo)
 	t.Setenv("FAKE_WT_BASE", "main")
 
@@ -70,7 +70,7 @@ git -C "$FAKE_WT_REPO" worktree add -b "$FAKE_WT_BRANCH" "$FAKE_WT_PATH" "$FAKE_
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"--config-set", "worktree-path=", "switch", "--create", "--base main", "enc/w1"} {
+	for _, want := range []string{"--config-set", "worktree-path=", "switch", "--create", "--base main", "ai/enc/w1"} {
 		if !strings.Contains(string(calls), want) {
 			t.Fatalf("wt was not asked for %q:\n%s", want, calls)
 		}
@@ -210,8 +210,12 @@ func TestEnsureWorktreeRecreatesABranchWithNoUniqueCommits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "enc/w1" {
-		t.Fatalf("branch %q, want enc/w1", got)
+	// The dead branch is gone, so the fresh cut takes the current shape.
+	if got != LaneBranch("enc", "w1") {
+		t.Fatalf("branch %q, want %s", got, LaneBranch("enc", "w1"))
+	}
+	if BranchExists(repo, LegacyLaneBranch("enc", "w1")) {
+		t.Fatal("the legacy branch was replaced but still exists")
 	}
 }
 

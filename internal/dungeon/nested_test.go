@@ -19,12 +19,14 @@ func runGitIn(t *testing.T, dir string, args ...string) {
 	}
 }
 
-// laneWorktreeInRepo cuts a lane worktree on <encounter>/<minion> and records it
-// in the main checkout's state, the shape up leaves behind.
+// laneWorktreeInRepo cuts a lane worktree on the branch the plan package names
+// for the lane and records it in the main checkout's state, the shape up leaves
+// behind. The branch comes from plan.LaneBranch so the fixture follows the name
+// rather than restating it.
 func laneWorktreeInRepo(t *testing.T, repo, encounter, minion string) string {
 	t.Helper()
 	lane := filepath.Join(t.TempDir(), "lane")
-	runGitIn(t, repo, "worktree", "add", "-q", "-b", encounter+"/"+minion, lane, "main")
+	runGitIn(t, repo, "worktree", "add", "-q", "-b", plan.LaneBranch(encounter, minion), lane, "main")
 
 	planPath := filepath.Join(repo, ".dungeon", encounter, "plan.yaml")
 	if err := os.MkdirAll(filepath.Dir(planPath), 0o755); err != nil {
@@ -39,7 +41,7 @@ func laneWorktreeInRepo(t *testing.T, repo, encounter, minion string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.Minions[minion] = plan.MinionState{Status: "spawned", Branch: encounter + "/" + minion}
+	st.Minions[minion] = plan.MinionState{Status: "spawned", Branch: plan.LaneBranch(encounter, minion)}
 	if err := plan.SaveState(statePath, st); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +103,7 @@ func TestNestedGuardRefusesARecordedLaneWorktree(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("exit %d, want 2: %s", code, stderr)
 	}
-	if !strings.Contains(stderr, "enc/w1") || !strings.Contains(stderr, "state.json") {
+	if !strings.Contains(stderr, plan.LaneBranch("enc", "w1")) || !strings.Contains(stderr, "state.json") {
 		t.Fatalf("the refusal must name the lane and its state:\n%s", stderr)
 	}
 	for _, name := range []string{"plan.kdl", "plan.yaml", "plan.yml"} {
@@ -121,5 +123,40 @@ func TestNestedGuardAllowsTheMainCheckout(t *testing.T) {
 	dir := t.TempDir()
 	if code, _, stderr := runCLI("init", "--dir", dir); code != 0 {
 		t.Fatalf("exit %d, want 0: %s", code, stderr)
+	}
+}
+
+// A lane in flight across the name change still sits on the legacy branch. The
+// guard follows the state, so it refuses that shape too.
+func TestNestedGuardRefusesARecordedLegacyLaneWorktree(t *testing.T) {
+	repo := gitRepo(t)
+	lane := filepath.Join(t.TempDir(), "lane")
+	legacy := plan.LegacyLaneBranch("enc", "w1")
+	runGitIn(t, repo, "worktree", "add", "-q", "-b", legacy, lane, "main")
+	planPath := filepath.Join(repo, ".dungeon", "enc", "plan.yaml")
+	if err := os.MkdirAll(filepath.Dir(planPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text := "encounter: enc\nrepo: " + repo + "\nbase: main\nunits: []\n"
+	if err := os.WriteFile(planPath, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	statePath := plan.StatePath(planPath)
+	st, err := plan.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Minions["w1"] = plan.MinionState{Status: "spawned", Branch: legacy}
+	if err := plan.SaveState(statePath, st); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(lane)
+
+	code, _, stderr := runCLI("init", "--dir", ".")
+	if code != 2 {
+		t.Fatalf("exit %d, want 2: %s", code, stderr)
+	}
+	if !strings.Contains(stderr, legacy) || !strings.Contains(stderr, "state.json") {
+		t.Fatalf("the refusal must name the legacy branch and its state:\n%s", stderr)
 	}
 }

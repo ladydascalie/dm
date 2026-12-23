@@ -20,8 +20,11 @@ import (
 // that there is no second copy of the dispatch rules: a fleet that dispatched
 // by its own rules would be a second scheduler, and the two would drift.
 
-// DefaultFleetBranch is the branch land --all combines the plans on.
-const DefaultFleetBranch = "fleet/integration"
+// DefaultFleetBranch is the branch land --all combines the plans on. It is a
+// branch dm cuts on the operator's behalf and it holds merge commits, so it
+// takes the ai/ shape the lane branches take: ~/.gitconfig turns signing off
+// only on onbranch:ai/**.
+var DefaultFleetBranch = plan.IntegrationBranch("fleet")
 
 // FleetTarget is one encounter in a sweep: its plan, its state, where both live,
 // and the hash of the plan as it is now.
@@ -463,7 +466,7 @@ func landTargets(ctx context.Context, o DispatchOpts, targets []*FleetTarget) (F
 			sources = append(sources, fleetSource{
 				Encounter: t.Encounter(),
 				PlanPath:  t.PlanPath,
-				Branch:    t.Encounter() + "/integration",
+				Branch:    plan.FindIntegrationBranch(t.Plan.Repo, t.Encounter()),
 				Units:     r.Merged,
 				Plan:      t.Plan,
 			})
