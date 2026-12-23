@@ -318,7 +318,7 @@ func (r *render) code(n *ast.CodeBlock, e env) {
 func (r *render) codeLine(line blockLine, e env, tints []Tint) {
 	pre := r.prefix(e, 0, "")
 	col := spansCells(pre)
-	text := sanitize(line.text, col)
+	text := Sanitize(line.text, col)
 	if text == "" {
 		return
 	}

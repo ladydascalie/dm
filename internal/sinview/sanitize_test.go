@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"dm/internal/markdown"
 	"dm/internal/segment"
 	"dm/internal/vt"
 )
@@ -67,8 +68,8 @@ func TestSanitizePinsTheStopAndDropsControls(t *testing.T) {
 		{"plain", 0, "plain"},
 	}
 	for _, c := range cases {
-		if got := sanitize(c.in, c.col); got != c.want {
-			t.Errorf("sanitize(%q, %d) = %q, want %q", c.in, c.col, got, c.want)
+		if got := markdown.Sanitize(c.in, c.col); got != c.want {
+			t.Errorf("Sanitize(%q, %d) = %q, want %q", c.in, c.col, got, c.want)
 		}
 	}
 }
