@@ -52,6 +52,7 @@ func (s *server) closeWorkspace(id string) error {
 	for i, ws := range s.st.Workspaces {
 		if ws.ID == id {
 			idx = i
+			break
 		}
 	}
 	if idx < 0 {

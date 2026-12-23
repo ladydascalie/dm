@@ -2,7 +2,6 @@ package rail
 
 import (
 	"dm/internal/layout"
-	"dm/internal/theme"
 	"dm/internal/wire"
 	"dm/internal/wlabel"
 )
@@ -286,18 +285,11 @@ func railGroupOf(snap *wire.Snapshot) *railGroup {
 // its name. When two live names hash alike, the later one takes the next free
 // slot, so no two names in a session ever share an accent.
 func railAccentAllocator() func(string) int {
-	slots := len(theme.DefaultTheme().Accents)
 	used := map[int]bool{}
 	return func(name string) int {
-		pref := RailAccentSlot(name)
-		for i := 0; i < slots; i++ {
-			slot := (pref + i) % slots
-			if !used[slot] {
-				used[slot] = true
-				return slot
-			}
-		}
-		return pref
+		slot := RailAccentFree(used, name)
+		used[slot] = true
+		return slot
 	}
 }
 
