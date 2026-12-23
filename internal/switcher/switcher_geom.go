@@ -37,41 +37,6 @@ func PaletteRect(cols, rows int) layout.Rect {
 	return layout.Rect{X: (cols - w) / 2, Y: (rows - h) / 2, W: w, H: h}
 }
 
-// ClampRect keeps r inside a cols by rows screen.
-func ClampRect(r layout.Rect, cols, rows int) layout.Rect {
-	if r.W > cols {
-		r.W = cols
-	}
-	if r.H > rows {
-		r.H = rows
-	}
-	if r.W < 0 {
-		r.W = 0
-	}
-	if r.H < 0 {
-		r.H = 0
-	}
-	if r.X < 0 {
-		r.X = 0
-	}
-	if r.Y < 0 {
-		r.Y = 0
-	}
-	if r.X+r.W > cols {
-		r.X = cols - r.W
-	}
-	if r.Y+r.H > rows {
-		r.Y = rows - r.H
-	}
-	if r.X < 0 {
-		r.X = 0
-	}
-	if r.Y < 0 {
-		r.Y = 0
-	}
-	return r
-}
-
 // switcherLayout is the cell geometry of one float: the box, the query row, the
 // column header, the body, the footer hint row and, when the float is wide
 // enough, the columns the preview takes on the right of the split.
@@ -107,7 +72,7 @@ func switcherLayoutOf(s *Switcher, snap *wire.Snapshot) switcherLayout {
 	if r.W <= 0 || r.H <= 0 {
 		r = PaletteRect(snap.Cols, snap.Rows)
 	}
-	r = ClampRect(r, snap.Cols, snap.Rows)
+	r = layout.ClampRect(r, snap.Cols, snap.Rows)
 	s.Rect = r
 	l := switcherLayout{
 		r:      r,
