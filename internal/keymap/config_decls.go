@@ -31,38 +31,44 @@ func consumeDeclBlock(toks []kdl.Token, i int) int {
 	return i
 }
 
+// topLevelIdent returns the index of the next ident named keyword at brace
+// depth zero, searching from start, or -1 when there is none.
+func topLevelIdent(toks []kdl.Token, start int, keyword string) int {
+	depth := 0
+	for i := start; i < len(toks); i++ {
+		switch toks[i].Kind {
+		case kdl.LBrace:
+			depth++
+		case kdl.RBrace:
+			depth--
+		case kdl.Ident:
+			if depth == 0 && toks[i].Value == keyword {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
 // findCommands walks the top-level tokens for command blocks and returns the
 // commands they define. It rejects a malformed block, a duplicate command
 // name, a duplicate, missing or empty run, an unknown key inside the block,
 // and a name that collides with a built-in action.
 func findCommands(toks []kdl.Token) (map[string]string, error) {
 	commands := make(map[string]string)
-	depth := 0
-	for i := 0; i < len(toks); i++ {
-		t := toks[i]
-		if t.Kind == kdl.LBrace {
-			depth++
-			continue
-		}
-		if t.Kind == kdl.RBrace {
-			depth--
-			continue
-		}
-		if t.Kind != kdl.Ident || depth != 0 || t.Value != "command" {
-			continue
-		}
+	for i := topLevelIdent(toks, 0, "command"); i >= 0; {
 		cmd, next, err := parseCommandBlock(toks, i)
 		if err != nil {
 			return nil, err
 		}
 		if _, dup := commands[cmd.Name]; dup {
-			return nil, fmt.Errorf("line %d: duplicate command %q", t.Line, cmd.Name)
+			return nil, fmt.Errorf("line %d: duplicate command %q", toks[i].Line, cmd.Name)
 		}
 		if builtinActions[cmd.Name] {
-			return nil, fmt.Errorf("line %d: command name %q collides with a built-in action", t.Line, cmd.Name)
+			return nil, fmt.Errorf("line %d: command name %q collides with a built-in action", toks[i].Line, cmd.Name)
 		}
 		commands[cmd.Name] = cmd.Run
-		i = next - 1
+		i = topLevelIdent(toks, next, "command")
 	}
 	return commands, nil
 }
@@ -124,32 +130,19 @@ func parseCommandBlock(toks []kdl.Token, i int) (Command, int, error) {
 // carry back.
 func findPlugins(toks []kdl.Token) (map[string]Plugin, error) {
 	plugins := make(map[string]Plugin)
-	depth := 0
-	for i := 0; i < len(toks); i++ {
-		t := toks[i]
-		if t.Kind == kdl.LBrace {
-			depth++
-			continue
-		}
-		if t.Kind == kdl.RBrace {
-			depth--
-			continue
-		}
-		if t.Kind != kdl.Ident || depth != 0 || t.Value != "plugin" {
-			continue
-		}
+	for i := topLevelIdent(toks, 0, "plugin"); i >= 0; {
 		p, next, err := parsePluginBlock(toks, i)
 		if err != nil {
 			return nil, err
 		}
 		if _, dup := plugins[p.Name]; dup {
-			return nil, fmt.Errorf("line %d: duplicate plugin %q", t.Line, p.Name)
+			return nil, fmt.Errorf("line %d: duplicate plugin %q", toks[i].Line, p.Name)
 		}
 		if builtinActions[p.Name] {
-			return nil, fmt.Errorf("line %d: plugin name %q collides with a built-in action", t.Line, p.Name)
+			return nil, fmt.Errorf("line %d: plugin name %q collides with a built-in action", toks[i].Line, p.Name)
 		}
 		plugins[p.Name] = p
-		i = next - 1
+		i = topLevelIdent(toks, next, "plugin")
 	}
 	return plugins, nil
 }

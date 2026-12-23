@@ -3,6 +3,7 @@ package keymap
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"dm/internal/kdl"
 )
@@ -76,10 +77,17 @@ func parsePluginCwd(toks []kdl.Token, i int, b *pluginBlock) (int, error) {
 	if i >= len(toks) || toks[i].Kind != kdl.String {
 		return i, fmt.Errorf("line %d: expected a quoted folder after cwd", b.keyLine)
 	}
-	if err := checkCwd(toks[i].Value); err != nil {
-		return i, fmt.Errorf("line %d: %w", toks[i].Line, err)
+	v := toks[i].Value
+	if v == "" {
+		return i, fmt.Errorf("line %d: cwd must not be empty", toks[i].Line)
 	}
-	b.p.Cwd = toks[i].Value
+	if !filepath.IsAbs(v) {
+		return i, fmt.Errorf("line %d: cwd must be an absolute path, got %q", toks[i].Line, v)
+	}
+	if strings.ContainsRune(v, '\x00') {
+		return i, fmt.Errorf("line %d: cwd contains a NUL byte", toks[i].Line)
+	}
+	b.p.Cwd = v
 	return i + 1, nil
 }
 

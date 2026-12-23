@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -51,20 +50,6 @@ func checkExecWord(s string) error {
 	}
 	if strings.ContainsRune(s, '\x00') {
 		return fmt.Errorf("exec element contains a NUL byte")
-	}
-	return nil
-}
-
-// checkCwd holds a plugin folder to an absolute path with no NUL.
-func checkCwd(s string) error {
-	if s == "" {
-		return fmt.Errorf("cwd must not be empty")
-	}
-	if !filepath.IsAbs(s) {
-		return fmt.Errorf("cwd must be an absolute path, got %q", s)
-	}
-	if strings.ContainsRune(s, '\x00') {
-		return fmt.Errorf("cwd contains a NUL byte")
 	}
 	return nil
 }
