@@ -136,6 +136,7 @@ nav:
       - Performance: docs/internals/perf.md
       - Package graph: docs/internals/generated/package-graph.md
   - Releases:
+      - v0.21.1: docs/releases/v0.21.1.md
       - v0.21.0: docs/releases/v0.21.0.md
       - v0.20.0: docs/releases/v0.20.0.md
       - v0.19.0: docs/releases/v0.19.0.md
