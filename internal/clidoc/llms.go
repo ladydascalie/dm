@@ -299,10 +299,7 @@ func llmsActions(b *strings.Builder) {
 		examples := make([]string, 0, len(group))
 		for _, n := range group {
 			names = append(names, "`"+n+"`")
-			ex, ok := actionExampleOf(n)
-			if !ok {
-				ex = `{"action":"` + n + `"}`
-			}
+			ex := actionExample(n)
 			examples = append(examples, "`"+llmsCell(ex)+"`")
 		}
 		fmt.Fprintf(b, "| %s | %s |\n", strings.Join(names, ", "), strings.Join(examples, ", "))

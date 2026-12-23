@@ -634,10 +634,7 @@ func htmlActions(ids *idGen) string {
 	b.WriteString(`<p>The <code>action</code> field names one of these. The action is the same over the socket, from a script and from a keymap. Each example is one JSON object, carrying only the fields that action needs.</p>`)
 	b.WriteString(`<dl class="clist">`)
 	for _, n := range manActionNames {
-		ex, ok := actionExampleOf(n)
-		if !ok {
-			ex = `{"action":"` + n + `"}`
-		}
+		ex := actionExample(n)
 		fmt.Fprintf(&b, `<div class="row" id="%s" data-row>`, htmlEscape(ids.id("action", "name "+n)))
 		fmt.Fprintf(&b, "<dt><code>%s</code></dt>", htmlEscape(n))
 		fmt.Fprintf(&b, "<dd><pre><code>%s</code></pre></dd></div>", htmlEscape(ex))

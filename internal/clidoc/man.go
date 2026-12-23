@@ -208,10 +208,7 @@ func manActions(b *strings.Builder) {
 		b.WriteString(".TP\n")
 		b.WriteString(roffBold(n))
 		b.WriteString("\n")
-		ex, ok := actionExampleOf(n)
-		if !ok {
-			ex = `{"action":"` + n + `"}`
-		}
+		ex := actionExample(n)
 		b.WriteString(".nf\n")
 		b.WriteString(roffEscape(ex))
 		b.WriteString("\n")
