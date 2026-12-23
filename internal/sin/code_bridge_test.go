@@ -137,7 +137,7 @@ func (p *peer) read(t *testing.T) bridgeFrame {
 func (p *peer) write(t *testing.T, frame bridgeFrame) {
 	t.Helper()
 	_ = p.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if err := writeBridgeFrame(p.conn, frame); err != nil {
+	if err := writeJSONLine(p.conn, frame); err != nil {
 		t.Fatalf("peer write: %v", err)
 	}
 }
@@ -324,11 +324,11 @@ func TestCodeBridgeAdopt(t *testing.T) {
 // TestCodeBridgeNonceDiffers proves the nonce is random per start, not a
 // constant.
 func TestCodeBridgeNonceDiffers(t *testing.T) {
-	first, err := bridgeNonce()
+	first, err := randomNonce("bridge")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := bridgeNonce()
+	second, err := randomNonce("bridge")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,12 +19,9 @@ package sin
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/signal"
@@ -239,7 +236,7 @@ func (p *MCPPool) Run(ctx context.Context) error {
 	if err := os.Chmod(sock, 0o600); err != nil {
 		return fmt.Errorf("mcp pool: chmod %s: %w", sock, err)
 	}
-	nonce, err := mcpPoolNonce()
+	nonce, err := randomNonce("mcp pool")
 	if err != nil {
 		return err
 	}
@@ -373,7 +370,7 @@ func (p *MCPPool) serveConn(ctx context.Context, conn net.Conn) {
 		} else {
 			reply.Error = "mcp pool: unreadable frame: " + err.Error()
 		}
-		if err := writePoolReply(conn, reply); err != nil {
+		if err := writeJSONLine(conn, reply); err != nil {
 			return
 		}
 	}
@@ -555,13 +552,7 @@ func mcpClientDead(client MCPClient) bool {
 // dialMCPPool picks the transport the definition names. It is the host's own
 // dial: the registry dial is what the pool exists to replace.
 func dialMCPPool(ctx context.Context, s MCPServer) (MCPClient, error) {
-	switch s.Transport() {
-	case "stdio":
-		return DialMCPStdio(ctx, s)
-	case "http":
-		return DialMCPHTTP(ctx, s)
-	}
-	return nil, fmt.Errorf("mcp pool: server %q has neither a command nor a url", s.Name)
+	return dialMCP(ctx, s, "mcp pool")
 }
 
 // mcpSessionHeld reports whether the dm session still holds its lock. A probe
@@ -597,16 +588,6 @@ func MCPPoolNonceAt(root, session string) (string, error) {
 	return strings.TrimSpace(string(raw)), nil
 }
 
-// mcpPoolNonce is 16 random bytes in hex: the run's proof that a request comes
-// from the session's own user.
-func mcpPoolNonce() (string, error) {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("mcp pool: nonce: %w", err)
-	}
-	return hex.EncodeToString(b), nil
-}
-
 // poolResult encodes one result.
 func poolResult(v any) mcpPoolReply {
 	raw, err := json.Marshal(v)
@@ -614,16 +595,6 @@ func poolResult(v any) mcpPoolReply {
 		return mcpPoolReply{Error: "mcp pool: result: " + err.Error()}
 	}
 	return mcpPoolReply{Result: raw}
-}
-
-// writePoolReply writes one reply as one JSON line.
-func writePoolReply(w io.Writer, reply mcpPoolReply) error {
-	b, err := json.Marshal(reply)
-	if err != nil {
-		return err
-	}
-	_, err = w.Write(append(b, '\n'))
-	return err
 }
 
 // waitConns waits for every connection goroutine to end, and gives up after the

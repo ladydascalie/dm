@@ -208,7 +208,7 @@ func (d *mcpDoc) object(fn func(key string) error) error {
 			return err
 		}
 	}
-	return d.close('}')
+	return d.open('}')
 }
 
 // pairs reads an object of strings, such as env or headers. A repeated key is
@@ -242,7 +242,7 @@ func (d *mcpDoc) strings(what string) ([]string, error) {
 		}
 		out = append(out, v)
 	}
-	if err := d.close(']'); err != nil {
+	if err := d.open(']'); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -288,20 +288,8 @@ func (d *mcpDoc) seconds() (time.Duration, error) {
 	return time.Duration(v) * time.Second, nil
 }
 
-// open reads one opening delimiter.
+// open reads one delimiter, an object's brace or an array's bracket.
 func (d *mcpDoc) open(want json.Delim) error {
-	t, err := d.dec.Token()
-	if err != nil {
-		return d.wrap(err)
-	}
-	if t != want {
-		return d.refuse("expected %q, got %v", want, t)
-	}
-	return nil
-}
-
-// close reads one closing delimiter.
-func (d *mcpDoc) close(want json.Delim) error {
 	t, err := d.dec.Token()
 	if err != nil {
 		return d.wrap(err)
