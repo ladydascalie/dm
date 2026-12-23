@@ -107,8 +107,10 @@ func clockAgent(t *testing.T, url string, o Options, at ...time.Time) *Agent {
 // names is the call's own.
 func TestHarnessLineWithNoTimebox(t *testing.T) {
 	srv := newAnswerServer(t,
-		streamCall("bogus", 10, 5),
-		streamCall("bogus", 10, 5),
+		// Distinct arguments per round: this test is about the clock, so its
+		// turn must not repeat a call and pick up the repeat clause.
+		streamToolCalls(10, 5, toolAsk{name: "bogus", args: `{"n":1}`}),
+		streamToolCalls(10, 5, toolAsk{name: "bogus", args: `{"n":2}`}),
 		streamText("done: nothing left", 10, 5),
 	)
 	a := clockAgent(t, srv.URL, Options{},
