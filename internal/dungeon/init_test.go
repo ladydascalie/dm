@@ -185,7 +185,7 @@ func TestInitEncounterOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	if p.Encounter != "my-thing" {
-		t.Fatalf("encounter %q, want my-thing: it becomes a branch prefix", p.Encounter)
+		t.Fatalf("encounter %q, want my-thing: it names ai/<encounter>/<minion>", p.Encounter)
 	}
 }
 

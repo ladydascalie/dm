@@ -95,8 +95,9 @@ var splits = map[string]bool{"right": true, "down": true, "left": true, "up": tr
 // The harnesses a plan can run in.
 var harnesses = map[string]bool{HarnessPi: true, HarnessSin: true}
 
-// An encounter becomes a branch prefix, a tab label and a directory name, so it
-// is restricted to what all three accept.
+// An encounter becomes a segment of the lane branch and integration branch
+// names, a tab label and a directory name, so it is restricted to what all
+// three accept.
 var encounterID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,40}$`)
 
 // Validate returns every violation in the plan, in declaration order.
@@ -127,7 +128,7 @@ func checkPlanHeader(p Plan) []Finding {
 	case !encounterID.MatchString(p.Encounter):
 		f = append(f, Finding{
 			EBadEncounter, "encounter",
-			fmt.Sprintf("encounter %q must match [a-z0-9][a-z0-9-]{0,40}: it becomes a branch prefix", p.Encounter),
+			fmt.Sprintf("encounter %q must match [a-z0-9][a-z0-9-]{0,40}: it becomes a branch path segment", p.Encounter),
 		})
 	}
 	if p.Split != "" && !splits[p.Split] {

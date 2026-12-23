@@ -58,8 +58,9 @@ func initPlan(planPath, encounter, base string, force bool) error {
 	if base == "" {
 		base = "main"
 	}
-	// An encounter becomes a branch prefix, so it is always slugged, never kept
-	// as typed.
+	// An encounter names ai/<encounter>/<minion> and
+	// ai/<encounter>/integration, so it is always slugged, never kept as
+	// typed.
 	encounter = slug(encounter)
 	if encounter == "" {
 		encounter = slug(filepath.Base(repo))

@@ -31,9 +31,20 @@ func LanePath(p Plan, minion string) string {
 			return path
 		}
 	}
-	branch := p.Encounter + "/" + minion
+	branch := LaneBranchNow(p.Repo, p.Base, p.Encounter, minion, path)
 	if moved, ok := resolveWorktreePath(p.Repo, branch); ok {
 		return moved
+	}
+	// The other shape is worth one more question: a worktree can still be on
+	// the legacy branch while git answers about the ai/ one, and the lane is
+	// that worktree either way.
+	for _, other := range []string{LaneBranch(p.Encounter, minion), LegacyLaneBranch(p.Encounter, minion)} {
+		if other == branch {
+			continue
+		}
+		if moved, ok := resolveWorktreePath(p.Repo, other); ok {
+			return moved
+		}
 	}
 	return path
 }

@@ -369,8 +369,7 @@ func laneWorktreeReason(dir string) string {
 	if err != nil {
 		return ""
 	}
-	encounter, minion, ok := strings.Cut(branch, "/")
-	if !ok || encounter == "" || minion == "" {
+	if _, _, ok := cutLaneBranch(branch); !ok {
 		return ""
 	}
 	common, err := plan.GitRun(dir, "rev-parse", "--git-common-dir")
@@ -388,7 +387,24 @@ func laneWorktreeReason(dir string) string {
 	if state == "" {
 		return ""
 	}
-	return "this working directory is lane " + encounter + "/" + minion + ", recorded in " + state
+	return "this working directory is lane " + branch + ", recorded in " + state
+}
+
+// cutLaneBranch splits a lane branch name into encounter and minion. Both
+// shapes read the same way: ai/enc/w1 and enc/w1 name the same lane. The ai/
+// prefix is stripped only when a further slash follows it, so the legacy branch
+// of an encounter named ai (ai/w1) still reads as encounter ai, minion w1
+// rather than as a prefix with nothing behind it.
+func cutLaneBranch(branch string) (encounter, minion string, ok bool) {
+	rest := branch
+	if after, found := strings.CutPrefix(rest, "ai/"); found && strings.Contains(after, "/") {
+		rest = after
+	}
+	encounter, minion, ok = strings.Cut(rest, "/")
+	if !ok || encounter == "" || minion == "" {
+		return "", "", false
+	}
+	return encounter, minion, true
 }
 
 // recordedLane finds the state file under main that records branch as a lane,

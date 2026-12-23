@@ -203,13 +203,16 @@ func fleetLandGuard(targets []*dispatch.FleetTarget, branch string, stderr io.Wr
 			fmt.Fprintf(stderr, "dungeon: --branch %s is %s's base branch\n", branch, t.Encounter())
 			fmt.Fprintln(stderr, "dungeon: land never moves a base branch; pass --branch <name> to name the combined branch something else")
 			return 2
-		case branch == t.Encounter()+"/integration":
+		// The guard names both shapes: a plan already landed on the old shape
+		// still has a branch --branch must not move, and one not yet landed
+		// will take the ai/ shape.
+		case branch == plan.IntegrationBranch(t.Encounter()) || branch == plan.LegacyIntegrationBranch(t.Encounter()):
 			fmt.Fprintf(stderr, "dungeon: --branch %s is %s's own integration branch\n", branch, t.Encounter())
 			fmt.Fprintln(stderr, "dungeon: pass --branch <name> to name the combined branch something else")
 			return 2
 		}
 		for _, m := range t.Plan.Minions {
-			if branch == t.Encounter()+"/"+m.ID {
+			if branch == plan.LaneBranch(t.Encounter(), m.ID) || branch == plan.LegacyLaneBranch(t.Encounter(), m.ID) {
 				fmt.Fprintf(stderr, "dungeon: --branch %s is %s's lane branch\n", branch, m.ID)
 				fmt.Fprintln(stderr, "dungeon: pass --branch <name> to name the combined branch something else")
 				return 2

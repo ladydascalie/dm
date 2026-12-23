@@ -193,7 +193,7 @@ func Land(ctx context.Context, o DispatchOpts, p plan.Plan, st *plan.State) (Lan
 			return res, nil
 		}
 	}
-	res.Branch = p.Encounter + "/integration"
+	res.Branch = plan.FindIntegrationBranch(p.Repo, p.Encounter)
 	res.Worktree = plan.LanePath(p, "integration")
 	if err := plan.EnsureIntegrationWorktree(p.Repo, p.Base, res.Worktree, res.Branch); err != nil {
 		return res, err
@@ -201,7 +201,13 @@ func Land(ctx context.Context, o DispatchOpts, p plan.Plan, st *plan.State) (Lan
 
 	commit := map[string]string{} // the merge each unit landed at
 	for _, g := range groupByMinion(units) {
-		branch := p.Encounter + "/" + g.Minion
+		// LaneBranchNow is the whole answer, worktree present or gone: it
+		// prefers the worktree's own branch, then the ref with commits ahead of
+		// base, and never names a ref that is not one of the lane's two shapes.
+		// The state's recorded branch is not proof of anything here: a stale
+		// record would beat the ref that holds the work, and a foreign record
+		// would merge another branch as this lane's.
+		branch := plan.LaneBranchNow(p.Repo, p.Base, p.Encounter, g.Minion, plan.LanePath(p, g.Minion))
 		ids := make([]string, 0, len(g.Units))
 		for _, u := range g.Units {
 			ids = append(ids, u.ID)

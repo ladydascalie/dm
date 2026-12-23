@@ -24,8 +24,8 @@ func runGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// laneWorktree builds a repo and a lane worktree on <encounter>/<minion>, the
-// shape up cuts without worktrunk in the way.
+// laneWorktree builds a repo and a lane worktree on the branch plan.LaneBranch
+// names for the lane, the shape up cuts without worktrunk in the way.
 func laneWorktree(t *testing.T, encounter, minion string) (repo, lane string) {
 	t.Helper()
 	repo = t.TempDir()
@@ -36,7 +36,7 @@ func laneWorktree(t *testing.T, encounter, minion string) (repo, lane string) {
 	runGit(t, repo, "add", ".")
 	runGit(t, repo, "commit", "-q", "-m", "root")
 	lane = filepath.Join(t.TempDir(), "lane")
-	runGit(t, repo, "worktree", "add", "-q", "-b", encounter+"/"+minion, lane, "main")
+	runGit(t, repo, "worktree", "add", "-q", "-b", plan.LaneBranch(encounter, minion), lane, "main")
 	return repo, lane
 }
 
@@ -104,10 +104,10 @@ func TestNestedLaneAllowsAPaneWithNoMarker(t *testing.T) {
 
 func TestNestedLaneRefusesARecordedLaneWorktree(t *testing.T) {
 	repo, lane := laneWorktree(t, "enc", "w1")
-	statePath := recordLane(t, repo, "enc", "enc/w1")
+	statePath := recordLane(t, repo, "enc", plan.LaneBranch("enc", "w1"))
 
 	reason := nestedLane(lane, noEnv)
-	if !strings.Contains(reason, "enc/w1") {
+	if !strings.Contains(reason, plan.LaneBranch("enc", "w1")) {
 		t.Fatalf("the reason must name the lane: %q", reason)
 	}
 	if !strings.Contains(reason, statePath) {
@@ -115,9 +115,30 @@ func TestNestedLaneRefusesARecordedLaneWorktree(t *testing.T) {
 	}
 }
 
+// A lane in flight across the name change still sits on the legacy branch, and
+// the guard must still refuse it.
+func TestNestedLaneRefusesARecordedLegacyLaneWorktree(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "root")
+	lane := filepath.Join(t.TempDir(), "lane")
+	legacy := plan.LegacyLaneBranch("enc", "w1")
+	runGit(t, repo, "worktree", "add", "-q", "-b", legacy, lane, "main")
+	recordLane(t, repo, "enc", legacy)
+
+	reason := nestedLane(lane, noEnv)
+	if !strings.Contains(reason, legacy) {
+		t.Fatalf("the reason must name the legacy branch: %q", reason)
+	}
+}
+
 func TestNestedLaneAllowsAWorktreeTheStateDoesNotRecord(t *testing.T) {
 	repo, lane := laneWorktree(t, "enc", "w1")
-	recordLane(t, repo, "enc", "enc/w2")
+	recordLane(t, repo, "enc", plan.LaneBranch("enc", "w2"))
 	if reason := nestedLane(lane, noEnv); reason != "" {
 		t.Fatalf("a worktree no state records is not a lane: %q", reason)
 	}
@@ -127,7 +148,7 @@ func TestNestedLaneAllowsAWorktreeTheStateDoesNotRecord(t *testing.T) {
 // and a lane that runs a plan from one is caught by its environment.
 func TestNestedLaneAllowsASubdirectoryOfTheLane(t *testing.T) {
 	repo, lane := laneWorktree(t, "enc", "w1")
-	recordLane(t, repo, "enc", "enc/w1")
+	recordLane(t, repo, "enc", plan.LaneBranch("enc", "w1"))
 	sub := filepath.Join(lane, "internal")
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		t.Fatal(err)
@@ -139,8 +160,51 @@ func TestNestedLaneAllowsASubdirectoryOfTheLane(t *testing.T) {
 
 func TestNestedLaneAllowsTheMainCheckout(t *testing.T) {
 	repo, _ := laneWorktree(t, "enc", "w1")
-	recordLane(t, repo, "enc", "enc/w1")
+	recordLane(t, repo, "enc", plan.LaneBranch("enc", "w1"))
 	if reason := nestedLane(repo, noEnv); reason != "" {
 		t.Fatalf("the main checkout must stay free: %q", reason)
+	}
+}
+
+// An encounter named ai has the new lane branch ai/ai/w1 and the legacy one
+// ai/w1. The legacy shape must not read as an ai/ prefix with nothing behind
+// it, or the guard would miss a recorded lane worktree.
+func TestNestedLaneRefusesARecordedLaneWorktreeNamedAIInTheLegacyShape(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "root")
+	lane := filepath.Join(t.TempDir(), "lane")
+	legacy := plan.LegacyLaneBranch("ai", "w1")
+	runGit(t, repo, "worktree", "add", "-q", "-b", legacy, lane, "main")
+	recordLane(t, repo, "ai", legacy)
+
+	reason := nestedLane(lane, noEnv)
+	if !strings.Contains(reason, legacy) {
+		t.Fatalf("the reason must name the legacy branch: %q", reason)
+	}
+}
+
+// The new shape of an encounter named ai still reads as ai / w1.
+func TestCutLaneBranchReadsBothShapes(t *testing.T) {
+	for _, tc := range []struct{ branch, encounter, minion string }{
+		{"ai/enc/w1", "enc", "w1"},
+		{"enc/w1", "enc", "w1"},
+		{"ai/ai/w1", "ai", "w1"},
+		{"ai/w1", "ai", "w1"},
+	} {
+		encounter, minion, ok := cutLaneBranch(tc.branch)
+		if !ok || encounter != tc.encounter || minion != tc.minion {
+			t.Fatalf("cutLaneBranch(%q) = %q, %q, %v; want %q, %q, true",
+				tc.branch, encounter, minion, ok, tc.encounter, tc.minion)
+		}
+	}
+	for _, branch := range []string{"main", "ai/", "ai", ""} {
+		if _, _, ok := cutLaneBranch(branch); ok {
+			t.Fatalf("cutLaneBranch(%q) must not read as a lane branch", branch)
+		}
 	}
 }
