@@ -1,0 +1,296 @@
+package sin
+
+// The harness line: what the model reads about the wall clock, the turn's
+// elapsed time, the timebox when one is set and the round. One line per model
+// call, built fresh, on the wire and never in the log.
+//
+// The clock is injected, never slept on: a scripted clock hands the turn its
+// start and each call's now, so a twenty-nine minute turn is one test call.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// scriptClock is a clock a test scripts: each read takes the next instant, and
+// the last one repeats, so a turn reads a start and each model call reads one
+// later time without a sleep anywhere.
+type scriptClock struct {
+	mu    sync.Mutex
+	at    []time.Time
+	calls int
+}
+
+func (c *scriptClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	i := c.calls
+	c.calls++
+	if i >= len(c.at) {
+		i = len(c.at) - 1
+	}
+	return c.at[i]
+}
+
+// harnessAt is a UTC instant on one fixed day, minutes after midnight, so a
+// test reads 10:34 back off the wire and never a zone the machine happens to
+// prefer.
+func harnessAt(hour, minute int) time.Time {
+	return time.Date(2026, 12, 8, hour, minute, 0, 0, time.UTC)
+}
+
+// wireMessages decodes one recorded request body's messages. A content part
+// list is folded to its text, so a test reads the line either way.
+func wireMessages(t *testing.T, body string) []Message {
+	t.Helper()
+	var req struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatalf("request is not json: %v", err)
+	}
+	out := make([]Message, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		msg := Message{Role: m.Role}
+		if err := json.Unmarshal(m.Content, &msg.Content); err != nil {
+			t.Fatalf("message content of role %s is not a string: %s", m.Role, m.Content)
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
+// harnessLineOf is the harness line a request carried: it must be the last
+// message and there must be exactly one.
+func harnessLineOf(t *testing.T, i int, body string) string {
+	t.Helper()
+	msgs := wireMessages(t, body)
+	lines := 0
+	line := ""
+	for _, m := range msgs {
+		if strings.HasPrefix(m.Content, "harness:") {
+			lines++
+			line = m.Content
+		}
+	}
+	if lines != 1 {
+		t.Fatalf("request %d carried %d harness lines, want 1", i, lines)
+	}
+	last := msgs[len(msgs)-1]
+	if last.Role != "user" || last.Content != line {
+		t.Fatalf("request %d: the harness line is not the last message, which is %+v", i, last)
+	}
+	return line
+}
+
+// clockAgent wires an agent with a scripted clock, so a turn reads its start
+// and every model call's now without a second of wall time.
+func clockAgent(t *testing.T, url string, o Options, at ...time.Time) *Agent {
+	t.Helper()
+	a := gateAgent(t, url, Config{}, o)
+	clk := &scriptClock{at: at}
+	a.now = clk.now
+	return a
+}
+
+// TestHarnessLineWithNoTimebox proves every call of a multi-round turn with no
+// timebox carries the line, that it names no timebox, and that the round it
+// names is the call's own.
+func TestHarnessLineWithNoTimebox(t *testing.T) {
+	srv := newAnswerServer(t,
+		streamCall("bogus", 10, 5),
+		streamCall("bogus", 10, 5),
+		streamText("done: nothing left", 10, 5),
+	)
+	a := clockAgent(t, srv.URL, Options{},
+		harnessAt(10, 5),  // the turn begins
+		harnessAt(10, 6),  // call 1
+		harnessAt(10, 20), // call 2
+		harnessAt(10, 34), // call 3
+	)
+
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if srv.count() != 3 {
+		t.Fatalf("requests = %d, want 3", srv.count())
+	}
+
+	// One line per call, in the shape the brief names, and no timebox word.
+	for i := range srv.count() {
+		line := harnessLineOf(t, i, srv.body(t, i))
+		if strings.Contains(line, "timebox") {
+			t.Fatalf("request %d named a timebox with none set: %s", i, line)
+		}
+		if want := fmt.Sprintf("round %d", i+1); !strings.HasSuffix(line, ", "+want) {
+			t.Fatalf("request %d line = %q, want it to end %q", i, line, want)
+		}
+	}
+
+	// The times are the call's own, the elapsed minutes grow, and the line is
+	// the exact shape the brief writes.
+	want := []string{
+		"harness: time 10:06 UTC, turn 1m, round 1",
+		"harness: time 10:20 UTC, turn 15m, round 2",
+		"harness: time 10:34 UTC, turn 29m, round 3",
+	}
+	for i, w := range want {
+		if got := harnessLineOf(t, i, srv.body(t, i)); got != w {
+			t.Fatalf("request %d line = %q, want %q", i, got, w)
+		}
+	}
+
+	// The elapsed time never goes backwards across the turn.
+	prev := -1
+	for i := range srv.count() {
+		line := harnessLineOf(t, i, srv.body(t, i))
+		turn := elapsedMinutes(t, line)
+		if turn < prev {
+			t.Fatalf("request %d: turn elapsed went back from %dm to %dm", i, prev, turn)
+		}
+		prev = turn
+	}
+}
+
+// elapsedMinutes reads the turn field off a harness line.
+func elapsedMinutes(t *testing.T, line string) int {
+	t.Helper()
+	for _, part := range strings.Split(line, ", ") {
+		rest, ok := strings.CutPrefix(part, "turn ")
+		if !ok {
+			continue
+		}
+		var m int
+		if _, err := fmt.Sscanf(rest, "%dm", &m); err != nil {
+			t.Fatalf("line %q has no readable elapsed minutes: %v", line, err)
+		}
+		return m
+	}
+	t.Fatalf("line %q names no elapsed minutes", line)
+	return 0
+}
+
+// TestHarnessLineWithTimebox proves a set timebox is named with the minutes
+// left before the deadline and the minutes past it after.
+func TestHarnessLineWithTimebox(t *testing.T) {
+	srv := newAnswerServer(t,
+		streamCall("bogus", 10, 5),
+		streamText("done: nothing left", 10, 5),
+	)
+	a := clockAgent(t, srv.URL, Options{Timebox: 20 * time.Minute},
+		harnessAt(10, 5),  // the turn begins
+		harnessAt(10, 13), // call 1: 8m in, 12m left
+		harnessAt(10, 34), // call 2: 29m in, 9m past the timebox
+	)
+
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if srv.count() != 2 {
+		t.Fatalf("requests = %d, want 2", srv.count())
+	}
+	if got, want := harnessLineOf(t, 0, srv.body(t, 0)),
+		"harness: time 10:13 UTC, turn 8m, timebox 20m, 12m left, round 1"; got != want {
+		t.Fatalf("request 0 line = %q, want %q", got, want)
+	}
+	if got, want := harnessLineOf(t, 1, srv.body(t, 1)),
+		"harness: time 10:34 UTC, turn 29m, timebox 20m, 9m past the timebox, round 2"; got != want {
+		t.Fatalf("request 1 line = %q, want %q", got, want)
+	}
+}
+
+// TestHarnessLineIsNotInTheLog proves the line never reaches the log: no record
+// of any kind holds it, and neither does the file on disk.
+func TestHarnessLineIsNotInTheLog(t *testing.T) {
+	srv := newAnswerServer(t,
+		streamCall("bogus", 10, 5),
+		streamText("done: nothing left", 10, 5),
+	)
+	a := clockAgent(t, srv.URL, Options{Timebox: 20 * time.Minute},
+		harnessAt(10, 5), harnessAt(10, 13), harnessAt(10, 34))
+
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range a.log.Transcript() {
+		if strings.Contains(recordText(r), "harness:") {
+			t.Fatalf("log record carries the harness line: %+v", r)
+		}
+	}
+	b, err := os.ReadFile(a.log.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "harness:") {
+		t.Fatalf("the log file carries the harness line:\n%s", b)
+	}
+	// The model still read it: the wire is where it belongs.
+	if !strings.Contains(srv.body(t, 0), "harness:") {
+		t.Fatalf("the first request carried no harness line: %s", srv.body(t, 0))
+	}
+}
+
+// recordText is every string a record holds, so a test says "no record carries
+// this" without listing the fields.
+func recordText(r Record) string {
+	var b strings.Builder
+	b.WriteString(r.Kind)
+	b.WriteString(r.Note)
+	b.WriteString(r.Body)
+	b.WriteString(r.Prompt)
+	b.WriteString(r.Input)
+	if r.Msg != nil {
+		b.WriteString(r.Msg.Role)
+		b.WriteString(r.Msg.Content)
+		for _, c := range r.Msg.ToolCalls {
+			b.WriteString(c.Function.Name)
+			b.WriteString(c.Function.Arguments)
+		}
+	}
+	return b.String()
+}
+
+// TestTimeboxSetterAndGetter proves the setter reads back, zero turns the
+// timebox off, and a negative value is refused rather than clamped.
+func TestTimeboxSetterAndGetter(t *testing.T) {
+	a := &Agent{}
+	if got := a.Timebox(); got != 0 {
+		t.Fatalf("a zero agent reports timebox %v, want 0", got)
+	}
+	if err := a.SetTimebox(20 * time.Minute); err != nil {
+		t.Fatalf("SetTimebox(20m) = %v, want nil", err)
+	}
+	if got := a.Timebox(); got != 20*time.Minute {
+		t.Fatalf("Timebox = %v, want 20m", got)
+	}
+	if err := a.SetTimebox(0); err != nil {
+		t.Fatalf("SetTimebox(0) = %v, want nil", err)
+	}
+	if got := a.Timebox(); got != 0 {
+		t.Fatalf("Timebox after zero = %v, want 0", got)
+	}
+
+	was := a.Timebox()
+	err := a.SetTimebox(-time.Minute)
+	if err == nil {
+		t.Fatal("SetTimebox(-1m) = nil, want a refusal")
+	}
+	if got := a.Timebox(); got != was {
+		t.Fatalf("a refused timebox moved the field to %v, want %v", got, was)
+	}
+	// A zero agent's getter and a nil receiver's getter both answer rather than
+	// panic: the key path may ask before any session exists.
+	var nilAgent *Agent
+	if got := nilAgent.Timebox(); got != 0 {
+		t.Fatalf("a nil agent reports timebox %v, want 0", got)
+	}
+}

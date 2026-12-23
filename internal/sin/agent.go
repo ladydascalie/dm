@@ -77,6 +77,16 @@ type Agent struct {
 	// set-url` mid-session moves it.
 	dir       string
 	workspace string
+	// timebox is how long a turn may run before the harness line tells the
+	// model it is over. Zero is off. The key path sets it while the turn
+	// goroutine reads it for every call, so it sits under timeboxMu the way
+	// keys sits under keysMu.
+	timebox   time.Duration
+	timeboxMu sync.Mutex
+	// now is the clock the harness line reads. Nil is time.Now, so a session
+	// with no seam runs on the wall clock; a test scripts it to see a turn past
+	// its deadline without sleeping.
+	now func() time.Time
 }
 
 // Steer queues a line for the turn in flight. The loop appends it as a user
@@ -185,6 +195,10 @@ type Options struct {
 	MCP *MCPConfig
 	// Git is how a resumed session reads the tree. Nil runs the git on PATH.
 	Git Git
+	// Timebox is how long one turn may run before the harness line tells the
+	// model it is past its deadline. Zero is no timebox, and that is the
+	// default: nothing here invents a deadline the operator never asked for.
+	Timebox time.Duration
 	// Trace draws the span tree of a turn. Nil, or a tracer that returns a
 	// no-op, emits nothing: the loop still runs its call sites and pays a
 	// method call for each.
@@ -232,6 +246,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 		trace:     o.Trace,
 		dir:       cfg.Dir,
 		workspace: cfg.Workspace,
+		timebox:   o.Timebox,
 	}
 	// One router per session, so every turn shares one endpoint list and one
 	// cache. It answers for whichever model the client names, because a model
@@ -372,6 +387,40 @@ func (a *Agent) SetKey(name string) error {
 		r.SetKey(key)
 	}
 	a.keyName = name
+	return nil
+}
+
+// clock is the wall time the harness line reads, safe on a zero Agent.
+func (a *Agent) clock() time.Time {
+	if a == nil || a.now == nil {
+		return time.Now()
+	}
+	return a.now()
+}
+
+// Timebox is how long a turn may run before the harness line says it is past
+// its deadline. Zero is no timebox, which is the default and what a zero Agent
+// reports.
+func (a *Agent) Timebox() time.Duration {
+	if a == nil {
+		return 0
+	}
+	a.timeboxMu.Lock()
+	defer a.timeboxMu.Unlock()
+	return a.timebox
+}
+
+// SetTimebox moves the session's timebox. Zero turns it off. A negative value
+// is refused rather than clamped: a deadline before the turn began is not a
+// number the operator asked for, and silently reading it as off would hide the
+// mistake.
+func (a *Agent) SetTimebox(d time.Duration) error {
+	if d < 0 {
+		return fmt.Errorf("timebox %v is negative: a timebox is a positive duration or zero to turn it off", d)
+	}
+	a.timeboxMu.Lock()
+	defer a.timeboxMu.Unlock()
+	a.timebox = d
 	return nil
 }
 
@@ -654,8 +703,15 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 
 		msgs := a.prompts.Messages(a.log.contextMessages())
+		// The census counts what the conversation is made of, before the harness
+		// line joins the request: the line is the harness's own clock, so it is
+		// not part of the transcript's share.
 		decls := a.tools.decls()
 		chars := requestChars(msgs, decls, len(a.prompts.System))
+		// The harness line is built fresh for this call and appended to the
+		// wire slice only: it is the model's clock, never something the operator
+		// said, so it never reaches the log.
+		msgs = append(msgs, Message{Role: "user", Content: a.harnessLine(turn, round+1)})
 		sink := StreamSink{Text: a.Stream, Think: a.Think}
 		// The span wraps the call itself, so its duration is measured rather
 		// than inferred from the log's timestamps, and it ends as the call
@@ -1069,6 +1125,42 @@ func (a *Agent) Local(ctx context.Context, cmdline string) (string, error) {
 		return out, err
 	}
 	return out, nil
+}
+
+// harnessLine is the clock the model reads: the wall time, how long this turn
+// has run, the timebox when one is set, and the round the call is in. It is
+// built fresh at every model call, so the minute and the round it names are the
+// call's own.
+//
+// The line is the harness speaking, not the operator, so it rides a role "user"
+// message with the harness: prefix and never reaches the log. A provider that
+// refused a mid-conversation system message would break the request outright,
+// and OpenRouter passes some models through providers that do exactly that;
+// the prefix is what tells the model, and a later reader, that this line is
+// harness talk and not the operator's words.
+func (a *Agent) harnessLine(t *turnSpan, round int) string {
+	now := a.clock()
+	started := now
+	if t != nil {
+		started = t.started
+	}
+	elapsed := now.Sub(started)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "harness: time %s UTC, turn %dm",
+		now.UTC().Format("15:04"), int(elapsed.Minutes()))
+	if box := a.Timebox(); box > 0 {
+		over := elapsed - box
+		if over > 0 {
+			fmt.Fprintf(&b, ", timebox %dm, %dm past the timebox", int(box.Minutes()), int(over.Minutes()))
+		} else {
+			fmt.Fprintf(&b, ", timebox %dm, %dm left", int(box.Minutes()), int((box - elapsed).Minutes()))
+		}
+	}
+	fmt.Fprintf(&b, ", round %d", round)
+	return b.String()
 }
 
 // turnTokens sums prompt and completion tokens across usage records, which is
