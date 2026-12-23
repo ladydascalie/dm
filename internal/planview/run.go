@@ -148,7 +148,7 @@ func RunFleet(ctx context.Context, o FleetOptionsVM) int {
 	m.modelAt = time.Now()
 	keep := fleetFirstKey(model, m.expanded)
 	m.rebuildOrder(keep)
-	m.preview, m.previewFor, m.previewHeader, m.previewErr = fleetPreview(ctx, o.Session, o.Backend, model, keep)
+	m.preview, m.previewHeader, m.previewErr = fleetPreview(ctx, o.Session, o.Backend, model, keep)
 	// A frame with no terminal is text: the one-shot frame has always been
 	// plain, so the painted runs are read back as text.
 	fmt.Fprint(o.Out, tui.StripStyles(m.View()))

@@ -66,7 +66,6 @@ func fleetViewFixture(t *testing.T) (plan.FleetModel, fleetViewModel, plan.Fleet
 	m.model = model
 	m.rebuildOrder(fleetRowKey(model.Rows[0]))
 	m.preview = "preview line one\npreview line two"
-	m.previewFor = fleetRowKey(model.Rows[0])
 	m.previewHeader = "lane %1"
 	return model, m, model.Rows[0]
 }
@@ -119,12 +118,12 @@ func TestFleetPreviewFallsBackToTheReportWhenTheLaneIsGone(t *testing.T) {
 	session := Session{Open: func(backend string) (Fleet, error) {
 		return nil, fmt.Errorf("unknown mux %q, want dm", backend)
 	}}
-	text, key, header, errText := fleetPreview(t.Context(), session, "no-such-mux", model, fleetRowKey(model.Rows[0]))
+	text, header, errText := fleetPreview(t.Context(), session, "no-such-mux", model, fleetRowKey(model.Rows[0]))
 	if text != "report body\n" {
 		t.Fatalf("preview %q, want the report body", text)
 	}
-	if key != fleetRowKey(model.Rows[0]) || !strings.Contains(header, "report A") {
-		t.Fatalf("preview key %q header %q", key, header)
+	if !strings.Contains(header, "report A") {
+		t.Fatalf("preview header %q", header)
 	}
 	if !strings.Contains(errText, "unknown mux") {
 		t.Fatalf("the unreadable lane should be named, got %q", errText)
@@ -134,7 +133,7 @@ func TestFleetPreviewFallsBackToTheReportWhenTheLaneIsGone(t *testing.T) {
 	}
 
 	model.Rows[0].Pane = ""
-	text, _, header, errText = fleetPreview(t.Context(), session, "no-such-mux", model, fleetRowKey(model.Rows[0]))
+	text, header, errText = fleetPreview(t.Context(), session, "no-such-mux", model, fleetRowKey(model.Rows[0]))
 	if text != "report body\n" || !strings.Contains(header, "report A") {
 		t.Fatalf("a gone lane should show the report: text %q header %q", text, header)
 	}
@@ -806,7 +805,7 @@ func TestFleetOneRepoFrameIsUnchanged(t *testing.T) {
 
 	got := tui.StripStyles(m.View())
 	for i, line := range strings.Split(got, "\n") {
-		if n := displayWidth(line); n != 100 {
+		if n := tui.DisplayWidth(line); n != 100 {
 			t.Fatalf("row %d ends at %d cells, want 100: %q", i, n, line)
 		}
 	}

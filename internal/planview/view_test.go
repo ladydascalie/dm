@@ -1282,7 +1282,7 @@ func TestViewOncePadsRowsToTheFrameWidth(t *testing.T) {
 		t.Fatalf("%d lines for a %d row frame", len(lines), m.height)
 	}
 	for i, line := range lines {
-		if got := displayWidth(line); got != m.width {
+		if got := tui.DisplayWidth(line); got != m.width {
 			t.Fatalf("line %d is %d cells wide, want %d: %q", i, got, m.width, line)
 		}
 	}

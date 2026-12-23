@@ -131,7 +131,7 @@ func ovWrapLine(line string, column int) []string {
 		}
 		at, ok := ovBreakAt(line, column)
 		if !ok {
-			return append(out, clipVisible(line, column))
+			return append(out, tui.ClipVisible(line, column))
 		}
 		out = append(out, line[:at])
 		line = strings.TrimLeft(line[at:], " ")
@@ -143,7 +143,7 @@ func ovWrapLine(line string, column int) []string {
 func ovBreakAt(line string, column int) (int, bool) {
 	at, width := -1, 0
 	for i := 0; i < len(line); {
-		if n := escapeLen(line[i:]); n > 0 {
+		if n := tui.EscapeLen(line[i:]); n > 0 {
 			i += n
 			continue
 		}
@@ -199,7 +199,7 @@ func ovCells(line string) int {
 }
 
 // ovPlain is a painted line without its escapes. It walks the same sequences
-// escapeLen finds, so the reader's search and the frame's padding both read the
+// tui.EscapeLen finds, so the reader's search and the frame's padding both read the
 // text and never a colour parameter.
 func ovPlain(line string) string {
 	if !strings.ContainsRune(line, 0x1b) {
@@ -207,7 +207,7 @@ func ovPlain(line string) string {
 	}
 	var b strings.Builder
 	for i := 0; i < len(line); {
-		if n := escapeLen(line[i:]); n > 0 {
+		if n := tui.EscapeLen(line[i:]); n > 0 {
 			i += n
 			continue
 		}

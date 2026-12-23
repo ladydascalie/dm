@@ -257,7 +257,7 @@ func replay(stream string, rows, cols int) []string {
 	}
 	row, col := 0, 0
 	for i := 0; i < len(stream); {
-		if n := escapeLen(stream[i:]); n > 0 {
+		if n := tui.EscapeLen(stream[i:]); n > 0 {
 			seq := stream[i : i+n]
 			i += n
 			switch {
@@ -327,7 +327,7 @@ func TestLoopCollapseAllLeavesNoGhosts(t *testing.T) {
 	// terminal, so no row can keep a tail from the frame before it.
 	all := frames(out.String())
 	for _, row := range frameRows(all[len(all)-1]) {
-		if got := displayWidth(tui.StripStyles(row)); got != 80 {
+		if got := tui.DisplayWidth(tui.StripStyles(row)); got != 80 {
 			t.Fatalf("a row ends at %d cells, want 80: %q", got, tui.StripStyles(row))
 		}
 	}

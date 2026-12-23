@@ -6,7 +6,6 @@ package devview
 // drift apart in style, width or clipping.
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 	"time"
@@ -136,12 +135,6 @@ func (m devFleetModel) listLines(width int) ([][]segment.Seg, int) {
 	return lines, cursorLine
 }
 
-// rule is the full-width rule under the header and above the footer: the same
-// glyph and ground the plan fleet draws.
-func (m devFleetModel) rule() []segment.Seg {
-	return []segment.Seg{tui.FleetDim(strings.Repeat("─", max(0, m.width)))}
-}
-
 // sourceLine names where the rows came from and how old they are: the registry
 // path and the age of the snapshot, which is the only clock the view holds.
 func (m devFleetModel) sourceLine() string {
@@ -160,7 +153,7 @@ func (m devFleetModel) header() [][]segment.Seg {
 		tui.FleetSpread([]segment.Seg{tui.FleetBold("dm dev fleet")}, []segment.Seg{right}, m.width),
 		{tui.FleetDim(cells.Truncate(m.sourceLine(), max(1, m.width)))},
 	}
-	return append(out, m.rule())
+	return append(out, tui.FleetRule(m.width))
 }
 
 // headerHeight counts the rows header draws, so the list keeps the frame inside
@@ -170,47 +163,20 @@ func (m devFleetModel) headerHeight() int { return 3 }
 // listBody is the list and the preview over the room the header and footer
 // leave.
 func (m devFleetModel) listBody() [][]segment.Seg {
-	room := max(6, m.height-m.headerHeight()-2) // 2 is the footer rule and its key line
-	previewH := min(10, max(3, room/3))
-	rows := max(3, room-previewH)
 	lines, cursorLine := m.listLines(m.width)
-	out := tui.FleetWindow(lines, cursorLine, rows)
-	for len(out) < rows {
-		out = append(out, nil)
-	}
-	return append(out, m.previewRows(previewH)...)
+	return tui.FleetListBody(tui.FleetList{Height: m.height, HeaderHeight: m.headerHeight(), Cursor: cursorLine}, lines, m.previewRows)
 }
 
 // previewRows is the selected run's pane under the list: the header naming the
 // pane and whether it is live, the error beside it, then the screen.
 func (m devFleetModel) previewRows(height int) [][]segment.Seg {
-	head := []segment.Seg{tui.FleetSection("PREVIEW")}
-	if m.previewHeader != "" {
-		head = append(head, tui.FleetPlain(" "), tui.FleetDim(m.previewHeader))
-	}
-	rows := [][]segment.Seg{m.rule(), head}
-	if m.previewErr != "" {
-		// The error stands even when a screen fills the pane: a dead run
-		// reading as a live one is the failure the view must not make.
-		rows = append(rows, []segment.Seg{tui.FleetStatus("blocked", cells.Truncate("! "+m.previewErr, max(1, m.width)))})
-	}
-	room := max(1, height-len(rows))
-	var text []string
-	if m.preview != "" {
-		text = strings.Split(strings.ReplaceAll(m.preview, "\t", "    "), "\n")
-		for i := range text {
-			text[i] = cells.Truncate(text[i], max(1, m.width))
-		}
-		if len(text) > room {
-			text = text[len(text)-room:]
-		}
-	} else if m.previewErr == "" {
-		rows = append(rows, []segment.Seg{tui.FleetDim("no run selected")})
-	}
-	for _, line := range text {
-		rows = append(rows, []segment.Seg{tui.FleetPlain(line)})
-	}
-	return rows
+	return tui.FleetPreviewRows(tui.FleetPreview{
+		Width:  m.width,
+		Header: m.previewHeader,
+		Err:    m.previewErr,
+		Text:   m.preview,
+		Empty:  "no run selected",
+	}, height)
 }
 
 // detailCard is the card `enter` and `d` open: every field the record carries,
@@ -288,16 +254,7 @@ func (m devFleetModel) detailPreviewRows(inner int) [][]segment.Seg {
 
 // actionBox is the box `space` opens: the two asks the view can make.
 func (m devFleetModel) actionBox() [][]segment.Seg {
-	rows := [][]segment.Seg{{tui.FleetDim("space"), tui.FleetPlain("   "), tui.FleetDim("esc closes")}}
-	for i, action := range devFleetActions {
-		line := fmt.Sprintf("%s  %s", action.Key, action.Label)
-		if i == m.action {
-			rows = append(rows, []segment.Seg{tui.FleetSelected(line)})
-			continue
-		}
-		rows = append(rows, []segment.Seg{tui.FleetPlain(line)})
-	}
-	return tui.FleetBox(rows, tui.FleetMaxCells(rows), tui.FleetTheme.Accents[0])
+	return tui.FleetActionBox(devFleetActions, m.action)
 }
 
 // footer is the rule and the key line, or the last action's answer.
@@ -312,7 +269,7 @@ func (m devFleetModel) footer() [][]segment.Seg {
 	if m.notice != "" {
 		keys = m.notice
 	}
-	return [][]segment.Seg{m.rule(), {tui.FleetDim(cells.Truncate(keys, max(1, m.width)))}}
+	return [][]segment.Seg{tui.FleetRule(m.width), {tui.FleetDim(cells.Truncate(keys, max(1, m.width)))}}
 }
 
 // render is the whole frame, top down, before it is clipped to the window.
@@ -335,16 +292,7 @@ func (m devFleetModel) render() []tui.FleetRow {
 // frameRows is the frame clipped to the window: a frame one line taller than
 // the screen scrolls the alt screen and pushes the header off the top.
 func (m devFleetModel) frameRows() []tui.FleetRow {
-	out := m.render()
-	if m.height > 0 && len(out) > m.height {
-		out = out[:m.height]
-	}
-	if m.width > 0 {
-		for i := range out {
-			out[i] = out[i].Fit(m.width)
-		}
-	}
-	return out
+	return tui.FleetClamp(m.render(), m.width, m.height)
 }
 
 // fill paints the frame into s, one row per screen row. The loop owns the
@@ -354,29 +302,10 @@ func (m devFleetModel) fill(s *tui.Screen) {
 		return
 	}
 	m.width, m.height = s.Cols, s.Rows
-	for y, row := range m.frameRows() {
-		if y >= s.Rows {
-			break
-		}
-		row.Write(s, y)
-	}
+	tui.FleetPaint(s, m.frameRows())
 }
 
 // View is the frame as text with the runs' escapes: what --once prints.
 func (m devFleetModel) View() string {
-	rows := m.frameRows()
-	var buf bytes.Buffer
-	for i, row := range rows {
-		if i > 0 {
-			buf.WriteByte('\n')
-		}
-		if row.Painted {
-			buf.WriteString(row.Text)
-			continue
-		}
-		for _, s := range row.Runs {
-			segment.Write(&buf, s)
-		}
-	}
-	return buf.String()
+	return tui.FleetText(m.frameRows())
 }

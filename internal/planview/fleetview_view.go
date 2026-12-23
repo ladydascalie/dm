@@ -1,7 +1,6 @@
 package planview
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 
@@ -164,19 +163,7 @@ func (m fleetViewModel) render() []tui.FleetRow {
 // operator then loses the counts they were reading. The clamp is the guarantee:
 // the renderer may be wrong about its budget, the frame still fits.
 func (m fleetViewModel) rows() []tui.FleetRow {
-	out := m.render()
-	if m.height > 0 && len(out) > m.height {
-		out = out[:m.height]
-	}
-	if m.width > 0 {
-		for i := range out {
-			// Every row reaches the frame edge: the block's rule is the full
-			// width, and a row that stopped short would leave the ground behind
-			// it to the terminal.
-			out[i] = out[i].Fit(m.width)
-		}
-	}
-	return out
+	return tui.FleetClamp(m.render(), m.width, m.height)
 }
 
 // fill paints the frame into s, one row per screen row. The loop owns the screen
@@ -186,32 +173,13 @@ func (m fleetViewModel) fill(s *tui.Screen) {
 		return
 	}
 	m.width, m.height = s.Cols, s.Rows
-	for y, row := range m.rows() {
-		if y >= s.Rows {
-			break
-		}
-		row.Write(s, y)
-	}
+	tui.FleetPaint(s, m.rows())
 }
 
 // View is the frame as text with the runs' escapes: what --once prints and what
 // the program in frame.go draws.
 func (m fleetViewModel) View() string {
-	rows := m.rows()
-	var buf bytes.Buffer
-	for i, row := range rows {
-		if i > 0 {
-			buf.WriteByte('\n')
-		}
-		if row.Painted {
-			buf.WriteString(row.Text)
-			continue
-		}
-		for _, s := range row.Runs {
-			segment.Write(&buf, s)
-		}
-	}
-	return buf.String()
+	return tui.FleetText(m.rows())
 }
 
 // splitView puts the fleet on top and the open plan underneath. The plan keeps
@@ -295,7 +263,7 @@ func (m fleetViewModel) header() [][]segment.Seg {
 		note := "state  no state.json for " + strings.Join(missing, ", ") + ": those units read as planned"
 		out = append(out, []segment.Seg{tui.FleetStatus("blocked", cells.Truncate(note, max(1, m.width)))})
 	}
-	return append(out, m.fleetRule())
+	return append(out, tui.FleetRule(m.width))
 }
 
 // headerHeight counts the rows header draws, so the list keeps the frame
@@ -309,45 +277,18 @@ func (m fleetViewModel) headerHeight() int {
 }
 
 func (m fleetViewModel) listBody() [][]segment.Seg {
-	room := max(6, m.height-m.headerHeight()-2) // 2 is the footer rule and its key line
-	previewH := min(10, max(3, room/3))
-	rows := max(3, room-previewH)
 	lines, cursorLine := m.listLines(m.width)
-	out := tui.FleetWindow(lines, cursorLine, rows)
-	for len(out) < rows {
-		out = append(out, nil)
-	}
-	return append(out, m.previewRows(previewH)...)
+	return tui.FleetListBody(tui.FleetList{Height: m.height, HeaderHeight: m.headerHeight(), Cursor: cursorLine}, lines, m.previewRows)
 }
 
 func (m fleetViewModel) previewRows(height int) [][]segment.Seg {
-	head := []segment.Seg{tui.FleetSection("PREVIEW")}
-	if m.previewFor != "" {
-		head = append(head, tui.FleetPlain(" "), tui.FleetDim(m.previewHeader))
-	}
-	rows := [][]segment.Seg{m.fleetRule(), head}
-	if m.previewErr != "" {
-		// The error stands even when a report fills the pane: a dead lane
-		// reading as a live one is the failure this view must not make.
-		rows = append(rows, []segment.Seg{tui.FleetStatus("blocked", cells.Truncate("! "+m.previewErr, max(1, m.width)))})
-	}
-	room := max(1, height-len(rows))
-	var text []string
-	if m.preview != "" {
-		text = strings.Split(strings.ReplaceAll(m.preview, "\t", "    "), "\n")
-		for i := range text {
-			text[i] = cells.Truncate(text[i], max(1, m.width))
-		}
-		if len(text) > room {
-			text = text[len(text)-room:]
-		}
-	} else if m.previewErr == "" {
-		rows = append(rows, []segment.Seg{tui.FleetDim("no lane selected")})
-	}
-	for _, line := range text {
-		rows = append(rows, []segment.Seg{tui.FleetPlain(line)})
-	}
-	return rows
+	return tui.FleetPreviewRows(tui.FleetPreview{
+		Width:  m.width,
+		Header: m.previewHeader,
+		Err:    m.previewErr,
+		Text:   m.preview,
+		Empty:  "no lane selected",
+	}, height)
 }
 
 func (m fleetViewModel) detailOverlay() [][]segment.Seg {
@@ -486,16 +427,7 @@ func (m fleetViewModel) detailPreviewRows(inner int) [][]segment.Seg {
 }
 
 func (m fleetViewModel) actionBox() [][]segment.Seg {
-	rows := [][]segment.Seg{{tui.FleetDim("space"), tui.FleetPlain("   "), tui.FleetDim("esc closes")}}
-	for i, action := range fleetActions {
-		line := fmt.Sprintf("%s  %s", action.Key, action.Label)
-		if i == m.action {
-			rows = append(rows, []segment.Seg{tui.FleetSelected(line)})
-			continue
-		}
-		rows = append(rows, []segment.Seg{tui.FleetPlain(line)})
-	}
-	return tui.FleetBox(rows, tui.FleetMaxCells(rows), tui.FleetTheme.Accents[0])
+	return tui.FleetActionBox(fleetActions, m.action)
 }
 
 func (m fleetViewModel) footer() [][]segment.Seg {
@@ -515,5 +447,5 @@ func (m fleetViewModel) footer() [][]segment.Seg {
 	if m.notice != "" {
 		keys = m.notice
 	}
-	return [][]segment.Seg{m.fleetRule(), {tui.FleetDim(keys)}}
+	return [][]segment.Seg{tui.FleetRule(m.width), {tui.FleetDim(keys)}}
 }

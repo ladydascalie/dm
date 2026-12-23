@@ -77,7 +77,6 @@ type fleetMsg struct {
 	model         plan.FleetModel
 	keep          string
 	preview       string
-	previewFor    string
 	previewHeader string
 	previewErr    string
 	at            time.Time
@@ -141,7 +140,6 @@ type fleetViewModel struct {
 	cursor int
 
 	preview       string
-	previewFor    string
 	previewHeader string
 	previewErr    string
 
@@ -204,17 +202,16 @@ func (m fleetViewModel) refresh() fleetCmd {
 		if keep == "" {
 			keep = fleetFirstKey(model, expanded)
 		}
-		var preview, forKey, header, previewErr string
+		var preview, header, previewErr string
 		// The plan pane owns the rows the preview would use, so skip the pane
 		// capture while it is open and pay for it again once the split closes.
 		if m.plan == nil {
-			preview, forKey, header, previewErr = fleetPreview(ctx, m.session, backend, model, keep)
+			preview, header, previewErr = fleetPreview(ctx, m.session, backend, model, keep)
 		}
 		return fleetEvent{msg: fleetMsg{
 			model:         model,
 			keep:          keep,
 			preview:       preview,
-			previewFor:    forKey,
 			previewHeader: header,
 			previewErr:    previewErr,
 			at:            at,
@@ -237,7 +234,6 @@ func (m fleetViewModel) update(msg any) (fleetViewModel, []fleetCmd) {
 		}
 		m.rebuildOrder(msg.keep)
 		m.preview = msg.preview
-		m.previewFor = msg.previewFor
 		m.previewHeader = msg.previewHeader
 		m.previewErr = msg.previewErr
 		m.modelAt = msg.at

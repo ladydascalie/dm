@@ -3,6 +3,7 @@ package planview
 import (
 	"dm/internal/cells"
 	"dm/internal/plan"
+	"dm/internal/tui"
 	"strings"
 )
 
@@ -44,7 +45,7 @@ func whereWidth(s plan.Snapshot) int {
 }
 
 func spread(left, right string, width int) string {
-	gap := width - displayWidth(left) - displayWidth(right)
+	gap := width - tui.DisplayWidth(left) - tui.DisplayWidth(right)
 	if gap < 1 {
 		gap = 1
 	}

@@ -13,10 +13,10 @@ import (
 	"dm/internal/cells"
 )
 
-// escapeLen is the byte length of the escape sequence s starts with, or 0 when
+// EscapeLen is the byte length of the escape sequence s starts with, or 0 when
 // it starts with none: a renderer's text carries SGR, and the width must not
 // read a parameter as text.
-func escapeLen(s string) int {
+func EscapeLen(s string) int {
 	if len(s) == 0 || s[0] != 0x1b {
 		return 0
 	}
@@ -45,11 +45,11 @@ func escapeLen(s string) int {
 	return 2
 }
 
-// displayWidth is how many cells s paints: its text, never its escapes.
-func displayWidth(s string) int {
+// DisplayWidth is how many cells s paints: its text, never its escapes.
+func DisplayWidth(s string) int {
 	n := 0
 	for i := 0; i < len(s); {
-		if k := escapeLen(s[i:]); k > 0 {
+		if k := EscapeLen(s[i:]); k > 0 {
 			i += k
 			continue
 		}
@@ -64,15 +64,15 @@ func displayWidth(s string) int {
 	return n
 }
 
-// clipVisible keeps the first budget cells of s and every escape it passes, so
+// ClipVisible keeps the first budget cells of s and every escape it passes, so
 // a clipped line keeps the colours it had before the cut.
-func clipVisible(s string, budget int) string {
+func ClipVisible(s string, budget int) string {
 	if budget <= 0 {
 		return ""
 	}
 	var b strings.Builder
 	for i := 0; i < len(s); {
-		if k := escapeLen(s[i:]); k > 0 {
+		if k := EscapeLen(s[i:]); k > 0 {
 			b.WriteString(s[i : i+k])
 			i += k
 			continue
@@ -97,10 +97,10 @@ func clipVisible(s string, budget int) string {
 	return b.String()
 }
 
-// padVisible pads s to n cells with spaces. A line already at or past n cells is
+// PadVisible pads s to n cells with spaces. A line already at or past n cells is
 // returned as it is.
-func padVisible(s string, n int) string {
-	if w := displayWidth(s); w < n {
+func PadVisible(s string, n int) string {
+	if w := DisplayWidth(s); w < n {
 		return s + strings.Repeat(" ", n-w)
 	}
 	return s
@@ -111,7 +111,7 @@ func padVisible(s string, n int) string {
 func StripStyles(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
-		if n := escapeLen(s[i:]); n > 0 {
+		if n := EscapeLen(s[i:]); n > 0 {
 			i += n
 			continue
 		}
