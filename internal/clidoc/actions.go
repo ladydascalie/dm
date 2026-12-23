@@ -1,8 +1,8 @@
 package clidoc
 
-// actionExample is one dm exec body: the action name and a minimal JSON object
+// actionSample is one dm exec body: the action name and a minimal JSON object
 // that carries only the fields that action needs.
-type actionExample struct {
+type actionSample struct {
 	name    string
 	example string
 }
@@ -13,7 +13,7 @@ type actionExample struct {
 // w1p1/w1p2 for a split pair. The reply fields are left out, and so is any
 // field the action reads with a working default. keys and data hold raw bytes,
 // so their JSON is a base64 string: "Aw==" is ctrl+c.
-var actionExamples = []actionExample{
+var actionExamples = []actionSample{
 	{"ping", `{"action":"ping"}`},
 	{"term-colours", `{"action":"term-colours","fg":"#c0c0c0","bg":"#101010"}`},
 	{"stats", `{"action":"stats"}`},
@@ -117,4 +117,13 @@ func actionExampleOf(name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// actionExample returns the example body for an action name, falling back to a
+// bare action object when the tables carry no example for it.
+func actionExample(name string) string {
+	if ex, ok := actionExampleOf(name); ok {
+		return ex
+	}
+	return `{"action":"` + name + `"}`
 }
