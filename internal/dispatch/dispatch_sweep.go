@@ -22,7 +22,7 @@ func Settle(ctx context.Context, o DispatchOpts, p plan.Plan, st *plan.State, u 
 	// leaves the unit where it was, so nothing is claimed and the next sweep
 	// judges it again.
 	judge := func(status, note string) string {
-		if !setUnit(o.Out, st, u.ID, status, note) {
+		if !setStatus(o.Out, st.SetUnit, u.ID, status, note) {
 			return "held"
 		}
 		return status
@@ -171,7 +171,7 @@ func AcceptTimedOut(cmdCtx context.Context, o DispatchOpts) bool {
 func SettleVerdict(st *plan.State, u plan.Unit, report string) string {
 	raw, err := os.ReadFile(report)
 	if err != nil {
-		if !setUnit(nil, st, u.ID, "blocked", "settled with no readable report at "+report) {
+		if !setStatus(nil, st.SetUnit, u.ID, "blocked", "settled with no readable report at "+report) {
 			return "held"
 		}
 		return "blocked"
@@ -186,13 +186,13 @@ func SettleVerdict(st *plan.State, u plan.Unit, report string) string {
 			seen = line
 		}
 		if line == u.Verdict {
-			if !setUnit(nil, st, u.ID, "done", "verdict: "+line) {
+			if !setStatus(nil, st.SetUnit, u.ID, "done", "verdict: "+line) {
 				return "held"
 			}
 			return "done"
 		}
 	}
-	if !setUnit(nil, st, u.ID, "failed",
+	if !setStatus(nil, st.SetUnit, u.ID, "failed",
 		fmt.Sprintf("wanted verdict %q, last Merge verdict: %s", u.Verdict, seen)) {
 		return "held"
 	}
@@ -258,7 +258,7 @@ func reconcileUnit(ctx context.Context, h fleet.Client, job unitJob, agents map[
 			d.WouldBlock = append(d.WouldBlock, u.ID)
 			return false
 		}
-		if !setUnit(o.Out, st, u.ID, "blocked", "minion "+m.ID+" has no live agent") {
+		if !setStatus(o.Out, st.SetUnit, u.ID, "blocked", "minion "+m.ID+" has no live agent") {
 			return false
 		}
 		d.Blocked = append(d.Blocked, u.ID)
@@ -275,7 +275,7 @@ func reconcileUnit(ctx context.Context, h fleet.Client, job unitJob, agents map[
 			d.WouldBlock = append(d.WouldBlock, u.ID)
 			return false
 		}
-		if !setUnit(o.Out, st, u.ID, "blocked", "lane is waiting on you in "+a.Pane) {
+		if !setStatus(o.Out, st.SetUnit, u.ID, "blocked", "lane is waiting on you in "+a.Pane) {
 			return false
 		}
 		d.Blocked = append(d.Blocked, u.ID)

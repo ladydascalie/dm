@@ -116,19 +116,12 @@ func reportStateWrite(out io.Writer, id, status string, err error) {
 	fmt.Fprintf(out, "could not record %s as %s: %v\n", id, status, err)
 }
 
-// setUnit writes one unit status and reports whether the state took it. A
-// caller that gets false must not report the status it asked for.
-func setUnit(out io.Writer, st *plan.State, id, status, note string) bool {
-	if err := st.SetUnit(id, status, note); err != nil {
-		reportStateWrite(out, id, status, err)
-		return false
-	}
-	return true
-}
-
-// setMinion writes one minion status and reports whether the state took it.
-func setMinion(out io.Writer, st *plan.State, id, status, note string) bool {
-	if err := st.SetMinion(id, status, note); err != nil {
+// setStatus writes one unit or minion status and reports whether the state
+// took it. The caller passes the state method that owns that status: SetUnit
+// for a unit, SetMinion for a minion. A caller that gets false must not report
+// the status it asked for.
+func setStatus(out io.Writer, set func(id, status, note string) error, id, status, note string) bool {
+	if err := set(id, status, note); err != nil {
 		reportStateWrite(out, id, status, err)
 		return false
 	}
