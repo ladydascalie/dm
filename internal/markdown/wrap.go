@@ -19,18 +19,21 @@ func isControl(r rune) bool {
 	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f)
 }
 
-// sanitize drops every control byte and turns a tab into the spaces up to the
-// next stop, so a painted row can never move a cursor. col is the column the
-// text starts at, so a tab lands where the row will see it.
-func sanitize(text string, col int) string {
-	clean := true
+// HasControl reports whether text holds anything Sanitize would change.
+func HasControl(text string) bool {
 	for _, r := range text {
 		if isControl(r) {
-			clean = false
-			break
+			return true
 		}
 	}
-	if clean {
+	return false
+}
+
+// Sanitize drops every control byte and turns a tab into the spaces up to the
+// next stop, so a painted row can never move a cursor. col is the column the
+// text starts at, so a tab lands where the row will see it.
+func Sanitize(text string, col int) string {
+	if !HasControl(text) {
 		return text
 	}
 	var b strings.Builder
@@ -305,7 +308,7 @@ func (r *render) flatten(spans []Span, col int) (string, []spanRange) {
 	var b strings.Builder
 	var out []spanRange
 	for _, s := range spans {
-		text := sanitize(s.Text, col)
+		text := Sanitize(s.Text, col)
 		if text == "" {
 			continue
 		}

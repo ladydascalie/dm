@@ -2128,7 +2128,7 @@ func (m *model) blockTitle(width int, c blockCall, edge theme.RGB) []segment.Seg
 		return nil
 	}
 	room := max(width-blockTitleOverhead, 0)
-	name := sanitize(c.name, max(room, 1))
+	name := markdown.Sanitize(c.name, max(room, 1))
 	left := cells.Cells(name)
 
 	// The half-width ceiling is the first bound, so the meta can never squeeze
@@ -2939,7 +2939,7 @@ func (m *model) statusSegs(l layout) []segment.Seg {
 			fg = th.States["error"].Colour
 		}
 		notice = segment.ClipSegs([]segment.Seg{
-			{Text: sanitize(m.notice, 0), FG: fg, BG: th.Palette.RailBG},
+			{Text: markdown.Sanitize(m.notice, 0), FG: fg, BG: th.Palette.RailBG},
 		}, room)
 	}
 
@@ -3045,56 +3045,6 @@ const (
 	blockOverhead = blockGutter + 2*blockPad
 )
 
-// isControl reports whether r is a byte the view must never paint: the C0
-// controls, DEL, and the C1 block, which carries the eight-bit twins of ESC's
-// introducers. A terminal acts on them, so a row drops them instead of
-// measuring them as cells.
-func isControl(r rune) bool {
-	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f)
-}
-
-// hasControl reports whether text holds anything sanitize would change.
-func hasControl(text string) bool {
-	for _, r := range text {
-		if isControl(r) {
-			return true
-		}
-	}
-	return false
-}
-
-// sanitize is the view's own door for text it did not write: a model's answer,
-// a tool's result, a line read back from the log. Every control is dropped and
-// every tab becomes the spaces up to the next tab stop, so a painted row can
-// never carry a cursor move or an introducer. col is the column the text starts
-// at, so a tab lands on a stop the painted row sees.
-func sanitize(text string, col int) string {
-	if !hasControl(text) {
-		return text
-	}
-	var b strings.Builder
-	b.Grow(len(text) + tabStop)
-	start := 0
-	for i := 0; i < len(text); {
-		r, n := utf8.DecodeRuneInString(text[i:])
-		if !isControl(r) {
-			i += n
-			continue
-		}
-		b.WriteString(text[start:i])
-		col += cells.Cells(text[start:i])
-		if r == '\t' {
-			pad := tabStop - col%tabStop
-			b.WriteString(strings.Repeat(" ", pad))
-			col += pad
-		}
-		i += n
-		start = i
-	}
-	b.WriteString(text[start:])
-	return b.String()
-}
-
 // wrapLine breaks text into rows of at most width cells, at its spaces. A word
 // wider than the row hard-breaks at the width, because the body has no room to
 // elide and a long address must still be readable. Cutting walks grapheme
@@ -3109,7 +3059,7 @@ func wrapLine(text string, width int) []string {
 // A row the wrap breaks off is expanded against the first row's column; a break
 // lands at a space, so a tab past it has already become spaces.
 func wrapLineAt(text string, width, col int) []string {
-	text = sanitize(text, col)
+	text = markdown.Sanitize(text, col)
 	total := cells.Cells(text)
 	if width < 1 || total <= width {
 		return []string{text}
