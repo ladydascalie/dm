@@ -190,7 +190,7 @@ func (r *registry) poolFallback(ctx context.Context, name string, client MCPClie
 	r.poolNote.Do(func() {
 		r.note("mcp: pool: " + cause.Error() + "; using a local dial")
 	})
-	local, err := dialMCPLocal(ctx, s)
+	local, err := dialMCP(ctx, s, "mcp")
 	if err != nil {
 		return nil, false
 	}
@@ -208,18 +208,19 @@ func dialMCPForTools(ctx context.Context, s MCPServer) (MCPClient, error) {
 	if client != nil {
 		return client, nil
 	}
-	return dialMCPLocal(ctx, s)
+	return dialMCP(ctx, s, "mcp")
 }
 
-// dialMCPLocal picks the transport the definition names.
-func dialMCPLocal(ctx context.Context, s MCPServer) (MCPClient, error) {
+// dialMCP picks the transport the definition names. The prefix names the
+// caller in the error.
+func dialMCP(ctx context.Context, s MCPServer, prefix string) (MCPClient, error) {
 	switch s.Transport() {
 	case "stdio":
 		return DialMCPStdio(ctx, s)
 	case "http":
 		return DialMCPHTTP(ctx, s)
 	}
-	return nil, fmt.Errorf("mcp: server %q has neither a command nor a url", s.Name)
+	return nil, fmt.Errorf("%s: server %q has neither a command nor a url", prefix, s.Name)
 }
 
 // addMCPTools registers every tool the server lists with the exposure its

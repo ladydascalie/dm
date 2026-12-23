@@ -278,7 +278,7 @@ func (b *CodeBridge) attempt(ctx context.Context, script string, timeout time.Du
 		}
 	}()
 
-	if err := writeBridgeFrame(conn, bridgeFrame{Script: script, Nonce: b.nonce}); err != nil {
+	if err := writeJSONLine(conn, bridgeFrame{Script: script, Nonce: b.nonce}); err != nil {
 		return CodeResult{}, fmt.Errorf("bridge: request: %w", err)
 	}
 	reader := bufio.NewReader(conn)
@@ -299,7 +299,7 @@ func (b *CodeBridge) attempt(ctx context.Context, script string, timeout time.Du
 			} else {
 				reply.Content = content
 			}
-			if err := writeBridgeFrame(conn, reply); err != nil {
+			if err := writeJSONLine(conn, reply); err != nil {
 				return CodeResult{}, fmt.Errorf("bridge: tool reply: %w", err)
 			}
 			continue
@@ -349,7 +349,7 @@ func (b *CodeBridge) start(ctx context.Context, pane string) error {
 	if err != nil {
 		return err
 	}
-	nonce, err := bridgeNonce()
+	nonce, err := randomNonce("bridge")
 	if err != nil {
 		return err
 	}
@@ -485,11 +485,13 @@ func bridgeSession(id string) string {
 	return name[:24] + "-" + hex.EncodeToString(sum[:4])
 }
 
-// bridgeNonce is 16 random bytes in hex: the job's proof that sin is asking.
-func bridgeNonce() (string, error) {
+// randomNonce is 16 random bytes in hex: the job's proof that sin is asking,
+// and the run's proof that a request comes from the session's own user. The
+// prefix names the caller in the error.
+func randomNonce(prefix string) (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("bridge: nonce: %w", err)
+		return "", fmt.Errorf("%s: nonce: %w", prefix, err)
 	}
 	return hex.EncodeToString(b), nil
 }
@@ -528,9 +530,10 @@ func readBoundedLine(r *bufio.Reader, limit int) ([]byte, error) {
 	}
 }
 
-// writeBridgeFrame writes one JSON line.
-func writeBridgeFrame(w io.Writer, frame bridgeFrame) error {
-	b, err := json.Marshal(frame)
+// writeJSONLine writes one value as one JSON line. The bridge frame and the
+// pool reply are both one line each way.
+func writeJSONLine(w io.Writer, v any) error {
+	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
