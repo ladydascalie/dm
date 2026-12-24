@@ -32,9 +32,13 @@ import (
 // collects text appends it. An empty name is a sequence nothing binds: the
 // caller drops it. Mouse is set instead of Name when the sequence was a mouse
 // report: a wheel notch, a button press or a release. A mouse is not a key, so
-// the loop hands it to a MouseView alone.
+// the loop hands it to a MouseView alone. Name is "paste" and Text carries the
+// block when the sequence was a bracketed paste; the framing markers never
+// reach Text, an empty paste is still one key, and the body is never re-parsed
+// for escape sequences.
 type Key struct {
 	Name  string
+	Text  string
 	Mouse *Mouse
 }
 
@@ -95,6 +99,18 @@ func DecodeAll(buf []byte) ([]Key, []byte) {
 func decodeEscape(buf []byte) (Key, int, bool) {
 	if len(buf) == 1 {
 		return Key{Name: "esc"}, 1, true
+	}
+	// A bracketed paste has its own grammar: the text between the markers is
+	// the key's body and nothing inside it is a sequence to decode. It is
+	// measured before the mouse report and seqLen, because a paste body can
+	// hold anything, including a byte seqLen would take for a final byte.
+	if pn, isPaste := pasteLen(buf); isPaste {
+		if pn == 0 {
+			// The end marker is still arriving. The caller keeps every byte and
+			// tries again after the next read.
+			return Key{}, 0, false
+		}
+		return pasteKey(buf[:pn]), pn, true
 	}
 	// An SGR mouse report has its own grammar, ESC [ < then fields then M or m.
 	// It is measured before seqLen's, because a report with a field that is not
