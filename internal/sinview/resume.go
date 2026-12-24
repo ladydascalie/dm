@@ -244,7 +244,7 @@ func mintedAt(id string) (time.Time, string, bool) {
 // is still found by the id a lane carries, and a minted id is hidden from the
 // row but not from the search.
 func (m *model) resumeMatches() []int {
-	query := string(m.prompt)
+	query := m.paintedText()
 	kept := palette.Filter(m.resumeOptions(), query)
 	if query == "" {
 		return kept

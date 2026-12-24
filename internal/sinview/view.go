@@ -961,10 +961,14 @@ func (m *model) typeKey(k tui.Key) {
 		if m.caret > 0 {
 			m.prompt = append(m.prompt[:m.caret-1], m.prompt[m.caret:]...)
 			m.caret--
+			// The removed rune may have been a placeholder, so its block is
+			// freed here and the store never grows past the line.
+			m.compactPastes()
 		}
 	case "delete":
 		if m.caret < len(m.prompt) {
 			m.prompt = append(m.prompt[:m.caret], m.prompt[m.caret+1:]...)
+			m.compactPastes()
 		}
 	default:
 		r, ok := printable(k.Name)
@@ -1238,8 +1242,10 @@ func (m *model) maxOffset() int {
 // already holds needs nothing the turn owns, so it runs at once.
 func (m *model) enter() []tui.Cmd {
 	// Every placeholder is spliced back to its block before the text leaves the
-	// view, so the model, the log and the history see real text.
-	text := strings.TrimSpace(m.promptText())
+	// view, so the model, the log and the history see real text. The trim takes
+	// whitespace off the line's own runes only: a block keeps its leading and
+	// trailing bytes exactly as pasted.
+	text := m.sendText()
 	// A read command reaches its panel while a turn runs. Everything else that
 	// acts on the session waits, and a plain line steers.
 	if m.busy && !readsCommand(text) {
@@ -1318,8 +1324,9 @@ type localDone struct{ err error }
 // the line in the field, so the operator can send it when the turn ends. Losing
 // it would be the one outcome a queue exists to prevent.
 func (m *model) queueLine(want sin.QueuedLine) []tui.Cmd {
-	// The queued strip and the loop both see real text, never a placeholder.
-	text := strings.TrimSpace(m.promptText())
+	// The queued strip and the loop both see real text, never a placeholder,
+	// and a block keeps every byte it was pasted with.
+	text := m.sendText()
 	if text == "" {
 		return nil
 	}
@@ -1372,7 +1379,7 @@ func (m *model) dequeue() {
 	for _, line := range held {
 		parts = append(parts, line.Input)
 	}
-	if own := m.promptText(); strings.TrimSpace(own) != "" {
+	if own := m.sendText(); own != "" {
 		parts = append(parts, own)
 	}
 	text := strings.Join(parts, "\n")
@@ -2036,7 +2043,7 @@ func (m *model) pickerOpen() bool {
 	if m.annotate {
 		return false
 	}
-	line := string(m.prompt)
+	line := m.paintedText()
 	return len(line) > 0 && strings.HasPrefix(line, "/") && !strings.ContainsFunc(line, unicode.IsSpace)
 }
 
@@ -2067,7 +2074,7 @@ func (m *model) blockOpen() bool {
 
 // pickerQuery is the line after the slash, which is what the filter ranks.
 func (m *model) pickerQuery() string {
-	return strings.TrimPrefix(string(m.prompt), "/")
+	return strings.TrimPrefix(m.paintedText(), "/")
 }
 
 // pickerMatches is the table filtered against the query: indexes into
@@ -2387,7 +2394,11 @@ func (m *model) recallUp() {
 		return
 	}
 	if !m.recalling {
-		m.draft = string(m.prompt)
+		// The draft is saved as real text: a raw placeholder rune saved here
+		// would come back naming a store entry that a ctrl+u has already
+		// dropped, so the recalled draft would hold a dead rune.
+		// Untrimmed, so draftPos still indexes the same line it was taken from.
+		m.draft = expandRunes(m.pastes, m.prompt)
 		m.draftPos = m.caret
 		m.recalling = true
 		m.histIdx = 0
@@ -2438,6 +2449,7 @@ func (m *model) deleteWord() {
 	}
 	m.prompt = append(m.prompt[:start], m.prompt[at:]...)
 	m.caret = start
+	m.compactPastes()
 }
 
 // setInput replaces the line and puts the caret where the caller says.

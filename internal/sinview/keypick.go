@@ -79,6 +79,9 @@ func (m *model) showKeys() {
 		return
 	}
 	if len(m.prompt) > 0 {
+		// Held as raw runes, not painted: close restores it through setInput,
+		// and a placeholder rune still names its entry in the store, which the
+		// empty search never clears.
 		m.keyHeld = string(m.prompt)
 	}
 	m.keyOpen = true
@@ -158,7 +161,7 @@ func (m *model) keyOptions() []palette.Command {
 // keyMatches is the rows the filter keeps, as indexes into the loop's names,
 // best match first and the file order for an empty query.
 func (m *model) keyMatches() []int {
-	return palette.Filter(m.keyOptions(), string(m.prompt))
+	return palette.Filter(m.keyOptions(), m.paintedText())
 }
 
 // pickKey switches the session to the highlighted key. The gate is the one the

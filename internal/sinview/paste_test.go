@@ -257,3 +257,102 @@ func TestPasteTypedPlane15RuneIsPlainText(t *testing.T) {
 		t.Fatalf("the backed placeholder expanded to %d runes, want the block", len(got))
 	}
 }
+
+// TestPasteKeepsLeadingSpaceBytes pins the send trim: whitespace comes off the
+// line's own runes, never off a block, so a body that opens with a space reaches
+// the loop byte for byte.
+func TestPasteKeepsLeadingSpaceBytes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		body string
+	}{
+		{"leading space", " " + strings.Repeat("s", 600)},
+		{"trailing space", strings.Repeat("s", 600) + " "},
+		{"both", "  " + strings.Repeat("s", 600) + "\n"},
+	} {
+		m := newModel("main")
+		fake := &fakeChat{}
+		m.agent = fake
+		m.cols, m.rows = 100, 24
+		pasteOf(m, c.body)
+		cmds := m.key(tui.Key{Name: "enter"})
+		if len(cmds) != 1 || cmds[0].Read == nil {
+			t.Fatalf("%s: enter asked for %+v, want one read", c.name, cmds)
+		}
+		m.apply(cmds[0].Read())
+		if fake.input != c.body {
+			t.Fatalf("%s: the loop saw %d bytes, want %d", c.name, len(fake.input), len(c.body))
+		}
+	}
+	// The same holds for the queue path: the steer keeps its leading space.
+	fake := &queueChat{}
+	q := busyModel(t, fake)
+	body := " " + strings.Repeat("q", 600)
+	pasteOf(q, body)
+	q.key(tui.Key{Name: "alt+enter"})
+	if len(fake.held) != 1 || fake.held[0].Input != body {
+		t.Fatalf("the queue got %d lines, want the block byte for byte", len(fake.held))
+	}
+}
+
+// TestPasteStoreDoesNotLeak pins the store against the line: a placeholder the
+// line no longer names is freed on the next edit, so paste-and-backspace rounds
+// hold no bytes at all.
+func TestPasteStoreDoesNotLeak(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 100, 24
+	body := strings.Repeat("y", 600)
+	for i := 0; i < 200; i++ {
+		pasteOf(m, body)
+		if len(m.prompt) != 1 || len(m.pastes) != 1 {
+			t.Fatalf("round %d: line %d store %d, want one each", i, len(m.prompt), len(m.pastes))
+		}
+		m.key(tui.Key{Name: "backspace"})
+		if len(m.prompt) != 0 || len(m.pastes) != 0 {
+			t.Fatalf("round %d: after backspace line %d store %d, want both empty", i, len(m.prompt), len(m.pastes))
+		}
+	}
+	// Two live placeholders keep their order and their own blocks.
+	a, b := strings.Repeat("a", 600), strings.Repeat("b", 600)
+	pasteOf(m, a)
+	pasteOf(m, b)
+	if len(m.pastes) != 2 {
+		t.Fatalf("two pastes made %d entries", len(m.pastes))
+	}
+	if got := m.promptText(); got != a+b {
+		t.Fatalf("the two blocks expand to %d runes, want %d", len(got), len(a)+len(b))
+	}
+}
+
+// TestPasteDraftRecallHasNoDeadRune pins the history draft: the draft is saved
+// as real text, so a ctrl+u that drops the store cannot leave a placeholder rune
+// in the line pointing at nothing.
+func TestPasteDraftRecallHasNoDeadRune(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 100, 24
+	m.hist = []string{"SENT LINE"}
+	body := strings.Repeat("y", 600)
+	pasteOf(m, body)
+
+	m.key(tui.Key{Name: "up"})
+	if got := string(m.prompt); got != "SENT LINE" {
+		t.Fatalf("up did not recall the sent line: %q", got)
+	}
+	// ctrl+u drops the store while the draft still holds the block.
+	m.key(tui.Key{Name: "ctrl+u"})
+	if len(m.pastes) != 0 {
+		t.Fatalf("ctrl+u left %d store entries", len(m.pastes))
+	}
+	m.key(tui.Key{Name: "down"})
+	if len(m.pastes) != 0 {
+		t.Fatalf("the restored draft repopulated the store: %d entries", len(m.pastes))
+	}
+	if got := string(m.prompt); got != body {
+		t.Fatalf("the draft came back as %d runes, want the literal block of %d", len([]rune(got)), len(body))
+	}
+	for _, r := range m.prompt {
+		if r >= placeholderBase {
+			t.Fatalf("the restored draft holds a dead placeholder rune %#x", r)
+		}
+	}
+}

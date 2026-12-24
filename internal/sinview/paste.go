@@ -13,6 +13,7 @@ package sinview
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -136,6 +137,75 @@ func expandRunes(store []pasteBlock, rs []rune) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// paintedText is the line as the frame shows it: every placeholder as its
+// label. The pickers and the mention read this rather than the raw runes, so
+// they agree with setInput about what the line says.
+func (m *model) paintedText() string {
+	return paintRunes(m.pastes, m.prompt)
+}
+
+// sendText is the line as the provider reads it. The trim takes whitespace off
+// the line's own runes, never off a block: a placeholder is not typed text, so a
+// block that starts or ends with a space keeps every byte it was pasted with.
+func (m *model) sendText() string {
+	lo, hi := 0, len(m.prompt)
+	for lo < hi && unicode.IsSpace(m.prompt[lo]) {
+		lo++
+	}
+	for hi > lo && unicode.IsSpace(m.prompt[hi-1]) {
+		hi--
+	}
+	return expandRunes(m.pastes, m.prompt[lo:hi])
+}
+
+// compactPastes drops every store entry the line no longer names, and rewrites
+// the surviving runes to their new indexes. An entry deleted off the line is
+// freed here, so 200 paste-and-backspace rounds hold no bytes at all. Two runes
+// naming one entry share the surviving copy.
+func (m *model) compactPastes() {
+	if len(m.pastes) == 0 {
+		return
+	}
+	kept := make([]pasteBlock, 0, len(m.pastes))
+	seen := map[int]rune{}
+	for _, r := range m.prompt {
+		if r < placeholderBase {
+			continue
+		}
+		old := int(r - placeholderBase)
+		if old >= len(m.pastes) {
+			continue
+		}
+		if _, ok := seen[old]; ok {
+			continue
+		}
+		seen[old] = placeholderBase + rune(len(kept))
+		kept = append(kept, m.pastes[old])
+	}
+	if len(kept) == len(m.pastes) {
+		renamed := true
+		for old, r := range seen {
+			if r == placeholderBase+rune(old) {
+				continue
+			}
+			renamed = false
+			break
+		}
+		if renamed {
+			return
+		}
+	}
+	for i, r := range m.prompt {
+		if r < placeholderBase {
+			continue
+		}
+		if n, ok := seen[int(r-placeholderBase)]; ok {
+			m.prompt[i] = n
+		}
+	}
+	m.pastes = kept
 }
 
 // insertRunes splices rs into the line at the caret in one move. A paste is one
