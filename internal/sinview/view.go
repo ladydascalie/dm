@@ -911,7 +911,7 @@ func (m *model) editFrame(k tui.Key) []tui.Cmd {
 		// there is nothing to queue into, so it is an ordinary send. A command
 		// line is never a follow-up, so it takes enter's rule instead of the
 		// queue: the model must not read the operator's slash line as a message.
-		if !m.busy || isCommandLine([]rune(m.promptText())) {
+		if !m.busy || isCommandLine(m.promptText()) {
 			return m.enter()
 		}
 		return m.queueLine(sin.QueuedLine{Kind: "follow-up"})

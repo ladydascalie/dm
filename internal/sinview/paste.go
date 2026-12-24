@@ -12,6 +12,7 @@ package sinview
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -108,7 +109,33 @@ func paintedMention(store []pasteBlock, prompt []rune, span mention) mention {
 // through it, so the model, the log, the history and the queued strip see real
 // text and never a placeholder rune.
 func (m *model) promptText() string {
-	return paintRunes(m.pastes, m.prompt)
+	return expandRunes(m.pastes, m.prompt)
+}
+
+// expandRunes is a span of the line with every placeholder spliced back to its
+// block, byte for byte. It is the send-side twin of paintRunes: paintRunes puts
+// the label on the screen, expandRunes puts the block in the text that leaves
+// the view.
+func expandRunes(store []pasteBlock, rs []rune) string {
+	plain := true
+	for _, r := range rs {
+		if _, ok := placeholderBlock(store, r); ok {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return string(rs)
+	}
+	var b strings.Builder
+	for _, r := range rs {
+		if blk, ok := placeholderBlock(store, r); ok {
+			b.WriteString(blk.body)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // insertRunes splices rs into the line at the caret in one move. A paste is one
