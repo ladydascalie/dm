@@ -1611,6 +1611,10 @@ func (m *model) tick() {
 	}
 	if m.busy {
 		m.spin++
+		// A steer leaves the queue when the loop delivers it, which is mid-turn
+		// and not an apply: without this read the strip would keep painting a
+		// line the model has already read.
+		m.syncQueued()
 	}
 	m.pollTrace()
 	// The live page is rewritten here, on the loop's own goroutine, so no

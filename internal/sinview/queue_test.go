@@ -506,6 +506,34 @@ func TestAnImageStaysForTheNextTurn(t *testing.T) {
 	}
 }
 
+// TestTickSyncsTheQueue proves the strip drops a steer the loop has already
+// delivered: delivery happens mid-turn, so the only frame that can notice is a
+// tick, and without it the strip would paint a line the model has read.
+func TestTickSyncsTheQueue(t *testing.T) {
+	fake := &queueChat{}
+	m := busyModel(t, fake)
+
+	typeLine(m, "check the tests first")
+	m.key(tui.Key{Name: "enter"})
+	if len(m.queued) != 1 {
+		t.Fatalf("the view holds %+v, want the steer before delivery", m.queued)
+	}
+
+	// The loop delivers mid-turn: the line leaves its queue and the turn runs on.
+	fake.held = nil
+	m.tick()
+
+	if len(m.queued) != 0 {
+		t.Fatalf("the strip still paints %+v, want it empty after the loop read the line", m.queued)
+	}
+	if !m.busy {
+		t.Fatal("the tick ended the turn")
+	}
+	if fake.taken != 0 {
+		t.Fatal("the tick took the queue: only alt+up may do that")
+	}
+}
+
 // TestApplyTurnSyncsTheQueue proves the view re-reads the queue when a turn
 // ends, so a cut-short turn's surviving lines are painted and restorable.
 func TestApplyTurnSyncsTheQueue(t *testing.T) {
