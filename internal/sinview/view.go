@@ -228,6 +228,10 @@ type model struct {
 	// prompt is the line being typed; caret is an index into it.
 	prompt []rune
 	caret  int
+	// pastes is the store behind the placeholder runes in the line: one block
+	// per live placeholder, at the index its rune names. A rune in plane 15 is
+	// a placeholder only when it names an entry here.
+	pastes []pasteBlock
 
 	// resume is the session picker while it is open, and the row it has
 	// selected. The prompt line is its filter, so typing narrows it with keys
@@ -871,8 +875,8 @@ func (m *model) editFrame(k tui.Key) []tui.Cmd {
 			return nil
 		}
 		// Cancel drops the line the operator was composing, the way sin
-		// cancels a turn.
-		m.prompt, m.caret = nil, 0
+		// cancels a turn, and the blocks behind its placeholders with it.
+		m.prompt, m.caret, m.pastes = nil, 0, nil
 	case "ctrl+t":
 		m.showThink = !m.showThink
 		m.notice, m.noticeErr = "thinking hidden", false
@@ -907,7 +911,7 @@ func (m *model) editFrame(k tui.Key) []tui.Cmd {
 		// there is nothing to queue into, so it is an ordinary send. A command
 		// line is never a follow-up, so it takes enter's rule instead of the
 		// queue: the model must not read the operator's slash line as a message.
-		if !m.busy || isCommandLine(string(m.prompt)) {
+		if !m.busy || isCommandLine([]rune(m.promptText())) {
 			return m.enter()
 		}
 		return m.queueLine(sin.QueuedLine{Kind: "follow-up"})
@@ -946,7 +950,11 @@ func (m *model) typeKey(k tui.Key) {
 	case "ctrl+e":
 		m.caret = len(m.prompt)
 	case "ctrl+u":
-		m.prompt, m.caret = nil, 0
+		m.prompt, m.caret, m.pastes = nil, 0, nil
+	case "paste":
+		// A bracketed paste is one insert, never a rune-by-rune walk: a large
+		// block becomes one placeholder rune, so the line stays short.
+		m.pasteText(k.Text)
 	case "ctrl+w":
 		m.deleteWord()
 	case "backspace":
@@ -987,7 +995,7 @@ func (m *model) clearImages() {
 func editsLine(k tui.Key) bool {
 	switch k.Name {
 	case "backspace", "delete", "left", "right", "ctrl+a", "ctrl+e", "ctrl+u",
-		"ctrl+w", "shift+enter", "ctrl+j":
+		"ctrl+w", "shift+enter", "ctrl+j", "paste":
 		return true
 	}
 	_, ok := printable(k.Name)
@@ -1229,7 +1237,9 @@ func (m *model) maxOffset() int {
 // unless it only reads: a command that asks the frame or the log for what it
 // already holds needs nothing the turn owns, so it runs at once.
 func (m *model) enter() []tui.Cmd {
-	text := strings.TrimSpace(string(m.prompt))
+	// Every placeholder is spliced back to its block before the text leaves the
+	// view, so the model, the log and the history see real text.
+	text := strings.TrimSpace(m.promptText())
 	// A read command reaches its panel while a turn runs. Everything else that
 	// acts on the session waits, and a plain line steers.
 	if m.busy && !readsCommand(text) {
@@ -1248,7 +1258,7 @@ func (m *model) enter() []tui.Cmd {
 		m.notice, m.noticeErr = "! wants a command after it", true
 		return nil
 	}
-	m.prompt, m.caret = nil, 0
+	m.prompt, m.caret, m.pastes = nil, 0, nil
 	if text != "" {
 		m.remember(text)
 	}
@@ -1308,7 +1318,8 @@ type localDone struct{ err error }
 // the line in the field, so the operator can send it when the turn ends. Losing
 // it would be the one outcome a queue exists to prevent.
 func (m *model) queueLine(want sin.QueuedLine) []tui.Cmd {
-	text := strings.TrimSpace(string(m.prompt))
+	// The queued strip and the loop both see real text, never a placeholder.
+	text := strings.TrimSpace(m.promptText())
 	if text == "" {
 		return nil
 	}
@@ -1332,8 +1343,8 @@ func (m *model) queueLine(want sin.QueuedLine) []tui.Cmd {
 		}
 		f.FollowUp(text)
 	}
-	// The line is the loop's now, so the field lets it go.
-	m.prompt, m.caret = nil, 0
+	// The line is the loop's now, so the field lets it go, blocks and all.
+	m.prompt, m.caret, m.pastes = nil, 0, nil
 	m.queued = append(m.queued, sin.QueuedLine{Kind: want.Kind, Input: text})
 	if want.Kind == "steer" {
 		m.notice, m.noticeErr = "queued: steer", false
@@ -1361,7 +1372,7 @@ func (m *model) dequeue() {
 	for _, line := range held {
 		parts = append(parts, line.Input)
 	}
-	if own := string(m.prompt); strings.TrimSpace(own) != "" {
+	if own := m.promptText(); strings.TrimSpace(own) != "" {
 		parts = append(parts, own)
 	}
 	text := strings.Join(parts, "\n")
@@ -1535,7 +1546,9 @@ func (m *model) edit() []tui.Cmd {
 	if m.editPath != "" {
 		return nil
 	}
-	path, err := writePromptFile(string(m.prompt))
+	// The editor opens the real text: every placeholder is spliced back before
+	// the file is written, so ctrl+g shows the block the operator pasted.
+	path, err := writePromptFile(m.promptText())
 	if err != nil {
 		m.notice, m.noticeErr = "editor: "+err.Error(), true
 		return nil
@@ -1563,8 +1576,9 @@ func (m *model) applyNotice(n tui.Notice) {
 		m.notice, m.noticeErr = "editor: "+n.Err.Error(), true
 		return
 	}
-	text := editorText(string(b))
-	m.setInput(text, len([]rune(text)))
+	// The editor rewrote the line, so the old store is dropped whole and a
+	// returned block over the threshold becomes one fresh placeholder.
+	m.applyEdited(editorText(string(b)))
 	m.notice, m.noticeErr = "", false
 }
 
@@ -2413,6 +2427,11 @@ func (m *model) deleteWord() {
 	}
 	for start > 0 && !unicode.IsSpace(m.prompt[start-1]) {
 		start--
+		// A placeholder is one word of its own: the run stops after it, so
+		// ctrl+w removes the block without taking the text beside it.
+		if _, ok := placeholderBlock(m.pastes, m.prompt[start]); ok {
+			break
+		}
 	}
 	if start == at {
 		return
