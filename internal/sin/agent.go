@@ -796,6 +796,8 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 		}
 		if usage != nil {
 			_ = a.log.noteUsage(usage, a.client.ModelOf(), chars)
+		} else if a.CustomProvider() {
+			_ = a.log.noteUsageUnknown(a.client.ModelOf())
 		}
 
 		if len(answer.ToolCalls) == 0 {
@@ -1127,6 +1129,8 @@ func (a *Agent) handoff(ctx context.Context, round int) error {
 	if usage != nil {
 		// The handoff is a model call like any other, so the bill names it.
 		_ = a.log.noteUsage(usage, a.client.ModelOf(), chars)
+	} else if a.CustomProvider() {
+		_ = a.log.noteUsageUnknown(a.client.ModelOf())
 	}
 	a.report(Turn{Kind: "result", Name: "handoff", Text: answer.Content})
 	return nil
@@ -1389,6 +1393,8 @@ func (a *Agent) Fold(ctx context.Context) error {
 	if usage != nil {
 		// The fold is a model call like any other, so the bill names it.
 		_ = a.log.noteUsage(usage, a.client.ModelOf(), ReqChars{Sys: len(a.prompts.Fold), Msgs: b.Len()})
+	} else if a.CustomProvider() {
+		_ = a.log.noteUsageUnknown(a.client.ModelOf())
 	}
 	if strings.TrimSpace(summary.Content) == "" {
 		return a.fail("fold", fmt.Errorf("fold: the model returned no summary"))

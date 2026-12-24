@@ -282,9 +282,13 @@ func hasUsage(recs []Record) bool {
 	return false
 }
 
-// costUnknown reports whether any usage record lacks a provider price.
+// costUnknown reports whether any usage record lacks a provider price, or a
+// custom call reported no cost at all.
 func costUnknown(recs []Record) bool {
 	for _, r := range recs {
+		if r.Kind == "usage-unknown" {
+			return true
+		}
 		if r.Kind == "usage" && r.Usage != nil && r.Usage.CostUnknown {
 			return true
 		}
@@ -374,6 +378,8 @@ func turnSpend(recs []Record) (cost float64, rounds int, spent bool) {
 				continue
 			}
 			cost += r.Usage.Cost
+			spent = true
+		case "usage-unknown":
 			spent = true
 		case "msg":
 			if r.Msg != nil && r.Msg.Role == "assistant" && len(r.Msg.ToolCalls) > 0 {

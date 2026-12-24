@@ -233,6 +233,17 @@ func BuildStats(recs []Record) *Stats {
 				cur.costUnknown = cur.costUnknown || r.Usage.CostUnknown
 			}
 
+		case "usage-unknown":
+			// A custom call that reported no usage. The session, its turn and the
+			// assistant message just before it carry an unknown cost.
+			st.costUnknown = true
+			if cur != nil {
+				cur.costUnknown = true
+			}
+			if attach && lastModel != nil {
+				lastModel.costUnknown = true
+			}
+
 		case "fail":
 			st.fails = append(st.fails, failure{at: ts, source: r.Note, text: r.Body})
 
