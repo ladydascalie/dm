@@ -1,0 +1,332 @@
+package client
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"time"
+
+	"dm/internal/cells"
+	"dm/internal/layout"
+	"dm/internal/panel"
+	"dm/internal/pet"
+	"dm/internal/rail"
+	"dm/internal/theme"
+	"dm/internal/wire"
+)
+
+// The pet screen's entry geometry: a name row, the creature's rows, the state
+// word and one blank row between entries, each entry one cell wider than the
+// creature on either side.
+const (
+	petEntryW = pet.CellsW + 2
+	petEntryH = pet.CellsH + 3
+)
+
+// petScreen is the open pet screen. It is client-owned state: it opens on the
+// action, ends on esc, q or the action again, and never enters the session
+// tree.
+type petScreen struct {
+	// openedAt is when the screen opened, so every creature's frame comes from
+	// the time elapsed since.
+	openedAt time.Time
+	// frames holds the frame index each drawn pane showed at the last step, so
+	// stepPet marks the frame dirty only when one moved.
+	frames map[string]int
+}
+
+// openPet raises the pet screen over the panes. A second call while it is open
+// closes it, as the dashboard toggles.
+func openPet(t *tui) {
+	if t.pet != nil {
+		closePet(t)
+		return
+	}
+	if t.snap == nil || t.snap.Cols < 1 || t.snap.Rows < 1 {
+		return
+	}
+	// The screen takes the desk, so the facts box stands down under it.
+	t.takeDesk()
+	p := &petScreen{openedAt: t.panNow(), frames: map[string]int{}}
+	for _, pane := range petPanes(t.snap) {
+		p.frames[pane.ID] = pet.Frame(pet.Mood(pane.Status), 0)
+	}
+	t.pet = p
+	t.mode = "pet"
+	t.disarm()
+	t.dirty = true
+}
+
+// closePet drops the pet screen without sending anything. Its buffered input
+// goes with it, so no key pressed over it reaches a pane afterwards.
+func closePet(t *tui) {
+	if t.pet == nil && t.mode != "pet" {
+		return
+	}
+	t.pet = nil
+	if t.mode == "pet" {
+		t.mode = ""
+	}
+	t.inbuf = nil
+	t.pending = false
+	t.dirty = true
+	t.openDeferredFloats()
+}
+
+// petPanes lists the panes the pet screen draws: every live pane in the
+// session that is not shelved, in the session order the snapshot carries.
+func petPanes(win *wire.Snapshot) []wire.AllPane {
+	if win == nil {
+		return nil
+	}
+	out := make([]wire.AllPane, 0, len(win.All))
+	for _, p := range win.All {
+		if p.Shelf {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// petPaneName is the entry's label: the pane name, falling back to its app and
+// then its id, as a rail row does.
+func petPaneName(p wire.AllPane) string {
+	switch {
+	case p.Name != "":
+		return p.Name
+	case p.App != "":
+		return p.App
+	}
+	return p.ID
+}
+
+// petKey consumes one key while the pet screen is open. esc and q close it and
+// every other key is swallowed, so no key reaches a pane. It returns false
+// when it needs more bytes for an escape sequence or a rune.
+func (t *tui) petKey() bool {
+	if t.pet == nil {
+		closePet(t)
+		return true
+	}
+	if len(t.inbuf) == 0 {
+		return true
+	}
+	if p := t.km().PrefixBytes(); len(p) > 0 && bytes.HasPrefix(t.inbuf, p) {
+		// The prefix key pressed again closes the pet screen, as it closes the
+		// dashboard: the screen owns its keys raw, so the prefix never arms.
+		t.takePetBytes(len(p))
+		closePet(t)
+		return true
+	}
+	b := t.inbuf[0]
+	switch {
+	case b == 0x1b:
+		return t.petEscapeKey()
+	case b == 'q':
+		t.takePetBytes(1)
+		closePet(t)
+	case b >= 0x80:
+		return t.petRuneKey()
+	default:
+		// Any other key is swallowed whole and reaches no pane.
+		t.takePetBytes(1)
+	}
+	return true
+}
+
+// petEscapeKey consumes the escape sequence at the head of the buffer. It
+// reports false while a CSI sequence is still arriving, so the caller waits for
+// the rest of it; the expiry closes on a stall. A lone esc closes the screen
+// and a longer sequence is swallowed whole.
+func (t *tui) petEscapeKey() bool {
+	n := escapeRun(t.inbuf)
+	if n == len(t.inbuf) && n > 1 && (t.inbuf[1] == '[' || t.inbuf[1] == 'O') {
+		// The head of a CSI sequence is still arriving. Wait for the rest; the
+		// expiry closes on a stall.
+		if !t.pending {
+			t.pending = true
+			t.escAt = time.Now()
+		}
+		return false
+	}
+	t.takePetBytes(n)
+	if n == 1 {
+		closePet(t)
+	}
+	return true
+}
+
+// petRuneKey swallows one multi-byte rune from the head of the buffer. It
+// reports false while the rune is still arriving, so the caller waits for the
+// rest of it.
+func (t *tui) petRuneKey() bool {
+	_, size, _, wait := textRune(t.inbuf)
+	if wait {
+		if !t.pending {
+			t.pending = true
+			t.escAt = time.Now()
+		}
+		return false
+	}
+	t.takePetBytes(size)
+	return true
+}
+
+// takePetBytes consumes n bytes of buffered input and clears the wait for a
+// sequence's tail.
+func (t *tui) takePetBytes(n int) {
+	t.inbuf = append([]byte(nil), t.inbuf[n:]...)
+	t.pending = false
+}
+
+// expirePet closes a pet screen whose lone esc never finished arriving. A bare
+// esc is the close key, so a stalled one means close.
+func (t *tui) expirePet(now time.Time) {
+	if t.pet == nil || !t.pending {
+		return
+	}
+	if now.Sub(t.escAt) <= escTimeout {
+		return
+	}
+	t.pending = false
+	t.inbuf = t.inbuf[:0]
+	closePet(t)
+}
+
+// stepPet advances the creatures to now and reports whether any drawn pane's
+// frame index moved since the last step, so tick marks the frame dirty only
+// then. The tick's now is the same clock the screen opened on, so a test that
+// sets the client clock steps the animation without sleeping.
+func (t *tui) stepPet(now time.Time) bool {
+	if t.pet == nil || t.snap == nil {
+		return false
+	}
+	elapsed := now.Sub(t.pet.openedAt)
+	moved := false
+	next := make(map[string]int, len(t.pet.frames))
+	for _, p := range petPanes(t.snap) {
+		idx := pet.Frame(pet.Mood(p.Status), elapsed)
+		next[p.ID] = idx
+		if t.pet.frames[p.ID] != idx {
+			moved = true
+		}
+	}
+	t.pet.frames = next
+	return moved
+}
+
+// petGrid is where the pet screen paints: the panel's interior and the entry
+// slots it holds. Zero columns is a screen too small for one entry.
+type petGrid struct {
+	rect       layout.Rect
+	cols, rows int
+}
+
+// petLayout sizes the pet screen: the panel's interior over the whole
+// terminal, packed with as many entries as fit left to right and wrapped down.
+func petLayout(win *wire.Snapshot) petGrid {
+	if win == nil || win.Cols < 1 || win.Rows < 1 {
+		return petGrid{}
+	}
+	inner := layout.Rect{X: 1, Y: 1, W: win.Cols - 2, H: win.Rows - 2}
+	if inner.W < petEntryW || inner.H < petEntryH {
+		return petGrid{rect: inner}
+	}
+	return petGrid{rect: inner, cols: inner.W / petEntryW, rows: inner.H / petEntryH}
+}
+
+// drawPet paints the pet screen: a full-screen panel titled " pet " holding one
+// entry per live non-shelved pane, or one line when the screen cannot hold a
+// single entry.
+func drawPet(buf *bytes.Buffer, th theme.Theme, win *wire.Snapshot, elapsed time.Duration, set theme.GlyphSet) {
+	g := petLayout(win)
+	if g.cols < 1 || g.rows < 1 {
+		petTooSmall(buf, th, win)
+		return
+	}
+	panel.PaintPanel(buf, panel.Box{
+		Theme: th, Rect: g.rect,
+		Title: panel.PanelTitle{
+			Text:  th.Glyphs.BorderHorizontal + " pet ",
+			Style: "\x1b[0m\x1b[90m" + groundSGR(th.Palette.RailBG),
+			Fill:  th.Glyphs.BorderHorizontal,
+		},
+	}, func(b *bytes.Buffer, r layout.Rect) {
+		slots := g.cols * g.rows
+		for i, p := range petPanes(win) {
+			if i >= slots {
+				break
+			}
+			slot := layout.Rect{
+				X: r.X + (i%g.cols)*petEntryW,
+				Y: r.Y + (i/g.cols)*petEntryH,
+				W: petEntryW,
+				H: petEntryH,
+			}
+			paintPetEntry(b, th, p, slot, elapsed, set)
+		}
+	})
+	buf.WriteString("\x1b[0m")
+}
+
+// petTooSmall paints the one line a screen too small for a single entry shows,
+// and nothing else. The whole grid is filled with the rail ground first, so the
+// panes and the rail do not show through around the line.
+func petTooSmall(buf *bytes.Buffer, th theme.Theme, win *wire.Snapshot) {
+	if win == nil || win.Cols < 1 || win.Rows < 1 {
+		return
+	}
+	ground := groundSGR(th.Palette.RailBG)
+	blank := strings.Repeat(" ", win.Cols)
+	for y := 0; y < win.Rows; y++ {
+		fmt.Fprintf(buf, "\x1b[%d;1H%s%s\x1b[0m", y+1, ground, blank)
+	}
+	line := cells.Clip(" too small for the pet screen ", win.Cols)
+	fmt.Fprintf(buf, "\x1b[1;1H%s%s%s\x1b[0m", ground, th.Palette.RailDim.FG(), line)
+}
+
+// paintPetEntry paints one pane's entry in its slot: the pane name clipped to
+// the creature's width, the creature in its state colour on the rail ground,
+// and the state word the pane reported. The creature is pet.CellsH rows of half
+// blocks from pet.Cell, or one row of pet.Face and blank rows under it on the
+// ASCII glyph set. The slot's last row stays blank, as the gap between entries.
+func paintPetEntry(b *bytes.Buffer, th theme.Theme, p wire.AllPane, slot layout.Rect, elapsed time.Duration, set theme.GlyphSet) {
+	ground := groundSGR(th.Palette.RailBG)
+	mood := pet.Mood(p.Status)
+	// One foreground and one background pair colours every cell of the
+	// creature: the pane state's theme colour on the rail ground.
+	creature := theme.Style{
+		Fg: styleColor(rail.StateStyle(th, p.Status).Colour),
+		Bg: styleColor(th.Palette.RailBG),
+	}.SGR()
+
+	name := cells.Pad(cells.Clip(petPaneName(p), pet.CellsW), petEntryW)
+	fmt.Fprintf(b, "\x1b[%d;%dH%s%s%s\x1b[0m",
+		slot.Y+1, slot.X+1, ground, th.Palette.RailText.FG(), name)
+
+	frame := pet.Frame(mood, elapsed)
+	for cy := 0; cy < pet.CellsH; cy++ {
+		var row strings.Builder
+		row.WriteString(" ")
+		if set == theme.GlyphASCII {
+			if cy == 0 {
+				row.WriteString(cells.Pad(pet.Face(mood), pet.CellsW))
+			} else {
+				row.WriteString(cells.Pad("", pet.CellsW))
+			}
+		} else {
+			for cx := 0; cx < pet.CellsW; cx++ {
+				row.WriteRune(pet.Cell(mood, frame, cx, cy))
+			}
+		}
+		row.WriteString(" ")
+		fmt.Fprintf(b, "\x1b[%d;%dH%s%s\x1b[0m", slot.Y+2+cy, slot.X+1, creature, row.String())
+	}
+
+	// A pane that reported no state word draws the row blank, as it reported
+	// nothing. The creature is the egg in that case.
+	word := cells.Pad(cells.Clip(p.Status, pet.CellsW), petEntryW)
+	fmt.Fprintf(b, "\x1b[%d;%dH%s%s%s\x1b[0m",
+		slot.Y+2+pet.CellsH, slot.X+1, ground, th.Palette.RailDim.FG(), word)
+}

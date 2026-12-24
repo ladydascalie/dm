@@ -141,6 +141,8 @@ func (t *tui) runClientAction(name string) bool {
 		openSwitcher(t)
 	case "command-palette":
 		openCommandPalette(t)
+	case "pet":
+		openPet(t)
 	case "picker":
 		t.openPicker()
 	case "rename-workspace":
