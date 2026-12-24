@@ -184,6 +184,8 @@ sin reads the wrappers in this order, and the first `sin-tool-*` that names a to
 | `/` | list the commands |
 | `@` | list the workspace's files |
 
+A paste longer than 512 characters lands as one placeholder painted `[pasted N characters]`, while `ctrl+v` still attaches a clipboard image. The line carries the whole block when you send it, `ctrl+g` opens the editor on the real text, and backspace removes a placeholder in one press.
+
 A line that starts with `/` hands the keys to the command list: `up` / `down` move the selection, `tab` completes it, `enter` runs it. The caret inside an `@word` hands them to the file list.
 
 The annotate mode owns the keys while it is open, at `/annotate`. It swallows every other key.
