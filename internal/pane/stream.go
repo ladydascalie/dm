@@ -329,23 +329,24 @@ func (p *paneProc) drainPtyWrites() {
 	}
 }
 
-// ptyFrame returns the pty for one queued frame, waiting out the spawn when
-// the shell has not started yet. A write can reach the daemon before the
-// shell exists: the server pushes the adopted set and answers the split
-// before the fork returns, so a keystroke sent right after a split would
-// otherwise vanish. The wait is the spawn grace, so a pane with no shell
-// still drains and drops.
+// ptyFrame returns the pty for one queued frame. A write can reach the daemon
+// before the shell exists: the server pushes the adopted set and answers the
+// split before the fork returns. The writer waits for setShell, or for shutdown
+// before startup, instead of dropping the write on a timer.
 func (p *paneProc) ptyFrame() ptyspawn.Pty {
-	deadline := time.Now().Add(spawnGrace)
-	for {
-		if ptmx, _ := p.shellProc(); ptmx != nil {
-			return ptmx
-		}
-		if time.Now().After(deadline) {
-			return nil
-		}
-		time.Sleep(time.Millisecond)
+	p.shellMu.Lock()
+	if p.ptmx != nil {
+		p.shellMu.Unlock()
+		return p.ptmx
 	}
+	ready := p.shellReadyLocked()
+	p.shellMu.Unlock()
+
+	<-ready
+
+	p.shellMu.Lock()
+	defer p.shellMu.Unlock()
+	return p.ptmx
 }
 
 // wantsStampsLocked reports whether any subscriber asked for the stage stamp,

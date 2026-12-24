@@ -47,6 +47,7 @@ func Run(args []string) error {
 		// Nothing can serve this pane. Stop the accept loop and the reaper
 		// before the error leaves Run.
 		_ = ln.Close()
+		p.signalShellReady()
 		close(p.done)
 		return err
 	}
