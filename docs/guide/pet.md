@@ -22,7 +22,8 @@ not on the shelf.
 
 The screen reads its own keys, so no keymap mode carries it. It swallows every
 key you press while it is open, and every key reaches no pane. Only `esc` and
-`q` close it. A press of the mouse does nothing while the screen is up.
+`q` close it. The pointer picks an entry too; read on for the pointer and the
+bubble.
 
 ## The entries
 
@@ -34,10 +35,27 @@ down the screen. A shelved pane has no entry.
 | the name row | the pane's name, clipped to the width of the creature |
 | the creature | five rows of half blocks in the pane state's colour |
 | the state word | the word the pane reported: `working`, `idle`, `blocked`, `done`, `error` or `unknown` |
+| the bubble row | the last line of the pane's visible screen, elided at about 20 cells |
+
+The bubble reads the bottom-most line of the pane that is not blank. A pane in
+the active window is read straight from its own terminal, with no request. A
+pane in another window is asked for a read once a second while the screen is
+open, and the bubble holds the last line that reply carried. A pane that has
+reported nothing yet draws a blank bubble row, and a screen too small for an
+entry draws its one line as before.
 
 A pane takes the theme colour of its state word as the creature's colour, and
 the sidebar ground as the ground behind it. No new theme key and no new palette
 colour belongs to the screen.
+
+## The pointer
+
+A left press on an entry closes the screen and goes to that pane, in whatever
+window or workspace the pane lives. The press picks the entry the reader sees:
+the same slot that drew the creature takes the click.
+
+A press outside every entry does nothing and the screen stays open. So do a
+right press, a wheel, and a release.
 
 ## The moods
 
