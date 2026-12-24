@@ -27,12 +27,16 @@ type paneProc struct {
 	title    string // the last scrubbed OSC window title; guarded by mu
 	titleRaw string // the last OSC window title a program set; guarded by mu
 
-	// shellMu guards ptmx and cmd: the daemon starts the shell only after
-	// the server's adopted set arrives, so a serve goroutine can reach the
+	// shellMu guards ptmx, cmd and shellReady: the daemon starts the shell only
+	// after the server's adopted set arrives, so a serve goroutine can reach the
 	// pane before the pty exists. A leaf lock, never held while taking mu.
-	shellMu sync.Mutex
-	ptmx    ptyspawn.Pty
-	cmd     *exec.Cmd
+	// shellReady closes when setShell publishes the pty. It is created lazily
+	// because tests build paneProc literals.
+	shellMu        sync.Mutex
+	ptmx           ptyspawn.Pty
+	cmd            *exec.Cmd
+	shellReady     chan struct{}
+	shellReadyOnce sync.Once
 
 	// adopted closes on the server's first set-secrets push, the signal
 	// that the scrub list is in place and the shell may start. adoptOnce
@@ -449,9 +453,27 @@ func (p *paneProc) shellProc() (ptyspawn.Pty, *exec.Cmd) {
 	return p.ptmx, p.cmd
 }
 
+// shellReadyLocked returns the startup signal, creating it for tests that build
+// a paneProc literal. The caller holds shellMu.
+func (p *paneProc) shellReadyLocked() chan struct{} {
+	if p.shellReady == nil {
+		p.shellReady = make(chan struct{})
+	}
+	return p.shellReady
+}
+
+// signalShellReady wakes a writer waiting for a shell that started or a daemon
+// that stopped before one did.
+func (p *paneProc) signalShellReady() {
+	p.shellMu.Lock()
+	defer p.shellMu.Unlock()
+	p.shellReadyOnce.Do(func() { close(p.shellReadyLocked()) })
+}
+
 // setShell publishes the spawned pty and command to the serve goroutines.
 func (p *paneProc) setShell(ptmx ptyspawn.Pty, cmd *exec.Cmd) {
 	p.shellMu.Lock()
 	defer p.shellMu.Unlock()
 	p.ptmx, p.cmd = ptmx, cmd
+	p.shellReadyOnce.Do(func() { close(p.shellReadyLocked()) })
 }

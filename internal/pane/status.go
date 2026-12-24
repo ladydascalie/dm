@@ -218,6 +218,7 @@ func (p *paneProc) storeStatusLocked(st wire.Status) {
 }
 
 func (p *paneProc) shutdown() {
+	p.signalShellReady()
 	ptmx, cmd := p.shellProc()
 	if ptmx != nil {
 		_ = ptmx.Close()

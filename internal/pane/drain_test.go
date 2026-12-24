@@ -2,6 +2,7 @@ package pane
 
 import (
 	"bytes"
+	"io"
 	"net"
 	"os"
 	"testing"
@@ -190,4 +191,61 @@ func TestStalledPtyRecoversWithoutLosingTheSocket(t *testing.T) {
 	}
 	// The socket answered under the full backlog and still answers now.
 	drainSocket(t, cli, msgs, time.Second)
+}
+
+// TestWriteBeforeShellStartSurvivesDelayedStart proves a write queued before
+// the PTY exists waits for setShell instead of being dropped after spawnGrace.
+func TestWriteBeforeShellStartSurvivesDelayedStart(t *testing.T) {
+	t.Parallel()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	p := &paneProc{}
+	received := make(chan string, 1)
+	go func() {
+		buf := make([]byte, len("early\r"))
+		if _, err := io.ReadFull(r, buf); err != nil {
+			received <- ""
+			return
+		}
+		received <- string(buf)
+	}()
+
+	p.queueWrite([]byte("early"), true)
+	time.Sleep(2 * spawnGrace)
+	if got := p.ptyDrops(); got != 0 {
+		t.Fatalf("early write dropped before the shell started: %d drops", got)
+	}
+	p.setShell(testPty{w}, nil)
+	select {
+	case got := <-received:
+		if got != "early\r" {
+			t.Fatalf("PTY received %q, want %q", got, "early\\r")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("early write never reached the PTY after the shell started")
+	}
+	if got := p.ptyDrops(); got != 0 {
+		t.Fatalf("early write counted as dropped: %d", got)
+	}
+}
+
+// TestPtyFrameWakesWhenShutdownPrecedesShellStart proves a writer cannot stay
+// blocked forever when the daemon stops before its shell starts.
+func TestPtyFrameWakesWhenShutdownPrecedesShellStart(t *testing.T) {
+	t.Parallel()
+	p := &paneProc{}
+	returned := make(chan any, 1)
+	go func() { returned <- p.ptyFrame() }()
+	p.shutdown()
+	select {
+	case got := <-returned:
+		if got != nil {
+			t.Fatalf("ptyFrame returned %v after shutdown before startup, want nil", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ptyFrame stayed blocked after shutdown before startup")
+	}
 }
