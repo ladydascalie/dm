@@ -316,6 +316,9 @@ type tui struct {
 	// pet is the open pet screen, nil when closed. It lives in mode "pet" and
 	// owns the keyboard while it is up.
 	pet *petScreen
+	// petID numbers the pet screen's read requests, in its own space, so a
+	// reply never lands in the dashboard's preview or its screen.
+	petID int
 	// sw is the floating native switcher, nil when closed. swX and swY are
 	// the query cursor cell its last paint asked for, swAt and swPane are the
 	// last preview request, and swID numbers the next one.
