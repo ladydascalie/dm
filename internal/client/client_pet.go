@@ -112,6 +112,13 @@ func (t *tui) petKey() bool {
 	if len(t.inbuf) == 0 {
 		return true
 	}
+	if p := t.km().PrefixBytes(); len(p) > 0 && bytes.HasPrefix(t.inbuf, p) {
+		// The prefix key pressed again closes the pet screen, as it closes the
+		// dashboard: the screen owns its keys raw, so the prefix never arms.
+		t.takePetBytes(len(p))
+		closePet(t)
+		return true
+	}
 	b := t.inbuf[0]
 	switch {
 	case b == 0x1b:

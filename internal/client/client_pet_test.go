@@ -148,6 +148,38 @@ func TestPetEscClosesAndOtherKeysSwallowed(t *testing.T) {
 	testutil.NoMsg(t, got)
 }
 
+// TestPetPrefixCloses: a second prefix press closes the pet screen, as it
+// closes the dashboard, so the prefix never arms and no keys frame reaches the
+// conn. The first press opens the screen through openPet, because the "pet"
+// keymap binding lands in the key-docs unit and is not in this branch.
+func TestPetPrefixCloses(t *testing.T) {
+	t.Parallel()
+	tu, got, _ := petTUI(t)
+	openPet(tu)
+	if tu.pet == nil || tu.mode != "pet" {
+		t.Fatalf("openPet left pet %v and mode %q, want an open screen", tu.pet, tu.mode)
+	}
+	// The prefix byte plus the bound key, as the dashboard test feeds its own.
+	feed(tu, "\x02T")
+	if tu.pet != nil || tu.mode != "" {
+		t.Fatalf("the prefix press left pet %v and mode %q, want the screen closed", tu.pet, tu.mode)
+	}
+	testutil.NoMsg(t, got)
+}
+
+// TestPetPrefixAloneCloses: the prefix byte alone on the pet screen closes it
+// and sends nothing, the way it closes the dashboard.
+func TestPetPrefixAloneCloses(t *testing.T) {
+	t.Parallel()
+	tu, got, _ := petTUI(t)
+	openPet(tu)
+	feed(tu, "\x02")
+	if tu.pet != nil || tu.mode != "" {
+		t.Fatalf("a lone prefix byte left pet %v and mode %q, want the screen closed", tu.pet, tu.mode)
+	}
+	testutil.NoMsg(t, got)
+}
+
 // TestPetQCloses: q closes the screen too.
 func TestPetQCloses(t *testing.T) {
 	t.Parallel()
