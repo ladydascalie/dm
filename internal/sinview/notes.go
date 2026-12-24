@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"dm/internal/markdown"
 	"dm/internal/palette"
 	"dm/internal/segment"
 	"dm/internal/sin"
@@ -316,7 +317,6 @@ func (m *model) clampNotesSel() {
 // both doors remove the emptied file. A note with text is the new selection,
 // with the filter cleared so it is the row the operator sees.
 func (m *model) applyNoteEdited(path string, n tui.Notice) {
-	b, _ := os.ReadFile(path)
 	if n.Err != nil {
 		// A fresh note is the editor's to clean up. An existing note is the
 		// operator's file, so a failed editor must not remove it.
@@ -327,8 +327,21 @@ func (m *model) applyNoteEdited(path string, n tui.Notice) {
 		m.notice, m.noticeErr = "editor: "+n.Err.Error(), true
 		return
 	}
-	if strings.TrimSpace(string(b)) == "" || len(b) == 0 {
-		_ = os.Remove(path)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		// An unreadable file is not an emptied one. Leave it for the operator
+		// and report the read failure instead of removing it.
+		m.reloadNotes()
+		m.notice, m.noticeErr = "note: "+err.Error(), true
+		return
+	}
+	if strings.TrimSpace(string(b)) == "" {
+		if err := os.Remove(path); err != nil {
+			m.reloadNotes()
+			m.clampNotesSel()
+			m.notice, m.noticeErr = "note empty: "+err.Error(), true
+			return
+		}
 		m.reloadNotes()
 		m.clampNotesSel()
 		m.notice, m.noticeErr = "note empty: removed", false
@@ -396,31 +409,60 @@ func (m *model) overlayNotes(rows []rowRun) {
 }
 
 // notesColRows is the column's own rows: the header, the list, and ground under
-// both to the frame's height. The list is windowed to the rows left, sliding
-// only as far as the selection needs, so the selected row is never dropped.
+// both to the frame's height. A notice takes the bottom row, because the
+// footer's right-aligned notice would otherwise be clipped away by the overlay.
+// The list is windowed to the rows left, sliding only as far as the selection
+// needs, so the selected row is never dropped.
 func (m *model) notesColRows(width, height int) [][]segment.Seg {
 	out := make([][]segment.Seg, 0, height)
 	if height <= 0 {
 		return out
 	}
+	if height == 1 && m.notice != "" {
+		return append(out, m.notesNoticeRow(width))
+	}
 	out = append(out, notesHeadRow(width, m.notesHeadText()))
+	listRows := height - 1
+	if m.notice != "" {
+		listRows--
+	}
 	rows := m.noteRows()
 	sel := selIn(rows, m.notesSel)
 	switch {
+	case listRows <= 0:
 	case len(m.notes) == 0:
 		out = append(out, notesNoteRow(width, "no notes yet"))
 	case len(rows) == 0:
 		out = append(out, notesNoteRow(width, "no note matches"))
 	default:
-		start, visible := listWindow(len(rows), height-1, sel)
+		start, visible := listWindow(len(rows), listRows, sel)
 		for i := start; i < start+visible; i++ {
 			out = append(out, notesRow(width, m.notes[rows[i]].Title, i == sel))
 		}
 	}
-	for len(out) < height {
+	bottom := height
+	if m.notice != "" {
+		bottom--
+	}
+	for len(out) < bottom {
 		out = append(out, []segment.Seg{ground(width)})
 	}
+	if m.notice != "" {
+		out = append(out, m.notesNoticeRow(width))
+	}
 	return out[:height]
+}
+
+// notesNoticeRow paints the current notice on the column's bottom row. The ink
+// matches the footer's: dim for a result, error red for a refusal or failure.
+func (m *model) notesNoticeRow(width int) []segment.Seg {
+	bg := th.Palette.RailBG
+	fg := th.Palette.RailDim
+	if m.noticeErr {
+		fg = th.States["error"].Colour
+	}
+	text := segment.Elide(markdown.Sanitize(m.notice, 0), max(width-1, 1), th.Glyphs.Ellipsis)
+	return padSegs([]segment.Seg{{Text: " " + text, FG: fg, BG: bg}}, width, bg)
 }
 
 // notesHeadRow paints the column's header: the count and the keys, in the

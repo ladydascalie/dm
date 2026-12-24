@@ -8,6 +8,7 @@ package sinview
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,6 +77,34 @@ func openNotesByCommand(t *testing.T, m *model) {
 	if !m.notesOpen {
 		t.Fatalf("/notes opened no column: %q", m.notice)
 	}
+}
+
+// notesRunEditor runs the editor ctrl+e asks for and applies its answer. The
+// script either leaves the note alone or empties it, so the return path reads
+// the real file rather than a test's guess about what the editor did.
+func notesRunEditor(t *testing.T, m *model, mode string) {
+	t.Helper()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "editor.sh")
+	body := "#!/bin/sh\n"
+	if mode == "empty" {
+		body += "for last do :; done\n: > \"$last\"\n"
+	}
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EDITOR", script)
+	cmds := m.key(tui.Key{Name: "ctrl+e"})
+	if len(cmds) != 1 || cmds[0].Exec == nil {
+		t.Fatalf("ctrl+e asked for %+v, want one program", cmds)
+	}
+	args := cmds[0].Exec.Args
+	err := exec.Command(args[0], args[1:]...).Run()
+	notice := tui.Notice{Text: cmds[0].Exec.Done}
+	if err != nil {
+		notice.Text, notice.Err = cmds[0].Exec.Fail, err
+	}
+	m.apply(notice)
 }
 
 // TestNotesColumnTogglesAndAClosedColumnPaintsTheSameFrame pins the overlay's
@@ -330,6 +359,9 @@ func TestNotesEditorEmptyFileIsRemoved(t *testing.T) {
 	openNotesColumn(t, m)
 	cmds := m.key(tui.Key{Name: "ctrl+n"})
 	path := m.notePath
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	m.apply(tui.Notice{Text: cmds[0].Exec.Done})
 
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -707,6 +739,152 @@ func TestNotesCtrlDAndCtrlEUseFilteredSelection(t *testing.T) {
 			t.Fatalf("ctrl+e changed the filter from %q to %q", filter, m.promptText())
 		}
 	})
+}
+
+// TestNotesColumnPaintsNoticesOnItsBottomRow pins the notice's home while the
+// column is open. The footer's right-aligned copy used to be clipped away.
+func TestNotesColumnPaintsNoticesOnItsBottomRow(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		bodies     []string
+		act        func(*testing.T, *model)
+		wantNotice string
+		wantPaint  string
+		wantErr    bool
+	}{
+		{
+			name:   "delete",
+			bodies: []string{"first note\n"},
+			act: func(t *testing.T, m *model) {
+				m.key(tui.Key{Name: "ctrl+d"})
+			},
+			wantNotice: "deleted first note",
+			wantPaint:  "deleted first note",
+		},
+		{
+			name:   "busy refusal",
+			bodies: []string{"a note\n"},
+			act: func(t *testing.T, m *model) {
+				m.busy = true
+				m.cancel = func(error) {}
+				m.key(tui.Key{Name: "ctrl+e"})
+			},
+			wantNotice: "busy: finish or esc first",
+			wantPaint:  "busy: finish or esc first",
+			wantErr:    true,
+		},
+		{
+			name:   "remove error",
+			bodies: []string{"first note\n", "second note\n"},
+			act: func(t *testing.T, m *model) {
+				if err := os.Remove(m.notes[0].Path); err != nil {
+					t.Fatal(err)
+				}
+				m.key(tui.Key{Name: "ctrl+d"})
+			},
+			wantNotice: "delete: ",
+			wantPaint:  "delete: remove",
+			wantErr:    true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := notesModel(t, tc.bodies...)
+			m.cols = 100
+			openNotesColumn(t, m)
+			tc.act(t, m)
+			if !strings.HasPrefix(m.notice, tc.wantNotice) || m.noticeErr != tc.wantErr {
+				t.Fatalf("notice = %q err=%v, want prefix %q err=%v", m.notice, m.noticeErr, tc.wantNotice, tc.wantErr)
+			}
+			frame := m.frame()
+			for y, row := range frame {
+				if got := segment.SegCells(row.segs); got != m.cols {
+					t.Fatalf("row %d is %d cells, want %d", y, got, m.cols)
+				}
+			}
+			bottom := frame[len(frame)-1].segs
+			if got := plainRow(bottom); !strings.Contains(got, tc.wantPaint) {
+				t.Fatalf("the column's bottom row is %q, want it to paint %q", got, tc.wantPaint)
+			}
+			if got := strings.Count(m.view(), tc.wantPaint); got != 1 {
+				t.Fatalf("the frame paints %q %d times, want once", tc.wantPaint, got)
+			}
+			if tc.wantErr {
+				found := false
+				for _, seg := range bottom {
+					if seg.FG == th.States["error"].Colour && strings.Contains(seg.Text, tc.wantPaint) {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("the bottom row does not paint %q in the error ink", tc.wantPaint)
+				}
+			}
+		})
+	}
+}
+
+// TestNotesEditorReadFailureLeavesNoteAlone pins the difference between an
+// unreadable file and an emptied one. A successful editor exit must not turn a
+// read failure into a removal.
+func TestNotesEditorReadFailureLeavesNoteAlone(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a mode 000 file; this refusal needs an unprivileged user")
+	}
+	m, _ := notesModel(t, "do not erase\n")
+	openNotesColumn(t, m)
+	rows := m.noteRows()
+	path := m.notes[rows[selIn(rows, m.notesSel)]].Path
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+
+	notesRunEditor(t, m, "noop")
+
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the unreadable note was removed: %v", err)
+	}
+	if !m.noticeErr || !strings.HasPrefix(m.notice, "note: ") {
+		t.Fatalf("notice = %q err=%v, want one read error", m.notice, m.noticeErr)
+	}
+	if len(m.notes) != 1 {
+		t.Fatalf("the re-read list holds %d notes, want 1", len(m.notes))
+	}
+	if want := strings.TrimSuffix(filepath.Base(path), ".md"); m.notes[0].Title != want {
+		t.Fatalf("the re-read title is %q, want the unreadable file's fallback %q", m.notes[0].Title, want)
+	}
+}
+
+// TestNotesEditorEmptyRemoveFailureIsAnError pins the removal result. An
+// emptied file that cannot be removed stays on disk and reports the error.
+func TestNotesEditorEmptyRemoveFailureIsAnError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove a file in a mode 0500 directory; this refusal needs an unprivileged user")
+	}
+	m, _ := notesModel(t, "erase me\n")
+	openNotesColumn(t, m)
+	rows := m.noteRows()
+	path := m.notes[rows[selIn(rows, m.notesSel)]].Path
+	if err := os.Chmod(m.notesDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(m.notesDir, 0o700) })
+
+	notesRunEditor(t, m, "empty")
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the emptied note did not remain readable: %v", err)
+	}
+	if len(b) != 0 {
+		t.Fatalf("the fake editor left %q, want an empty file", b)
+	}
+	if !m.noticeErr || !strings.HasPrefix(m.notice, "note empty: ") || m.notice == "note empty: removed" {
+		t.Fatalf("notice = %q err=%v, want the removal error", m.notice, m.noticeErr)
+	}
+	if len(m.notes) != 1 {
+		t.Fatalf("the re-read list holds %d notes, want the file that remains", len(m.notes))
+	}
 }
 
 // TestNotesColumnKeepsEveryRowColsCellsWide pins the geometry: with the column
