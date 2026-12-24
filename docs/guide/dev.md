@@ -88,6 +88,11 @@ sin writes one on every shelf pane it makes and reads it back on the next start
 to close the panes whose owner is gone. A pane with no mark is never closed by
 that sweep, because a sweep must not close what it cannot identify.
 
+A close is the sweep working, not a fault, so it writes a `sweep` record and no
+`fail` record. The transcript paints one dim line, `⤷ sweep: pane w1p4: closed,
+the owner is dead: ...`, and the failure count a report prints never sees it. A
+close that dm refuses is a real failure and still writes a `fail` record.
+
 ```sh
 dm dev --shelf --owner "$mark" --group sin go run .
 ```

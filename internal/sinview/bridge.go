@@ -476,7 +476,7 @@ func (r *dmRunner) Sweep(ctx context.Context) {
 			r.recordFailFrom("sweep", fmt.Sprintf("pane %s: %v", p.id, err))
 			continue
 		}
-		r.recordFailFrom("sweep", fmt.Sprintf("pane %s: closed, the owner is dead: %s (pid %d, %s)",
+		r.recordSweep(fmt.Sprintf("pane %s: closed, the owner is dead: %s (pid %d, %s)",
 			p.id, o.session, o.pid, o.log))
 	}
 }
@@ -608,6 +608,17 @@ func (r *dmRunner) recordFailFrom(source, text string) {
 		return
 	}
 	_ = r.log.Fail(source, text)
+}
+
+// recordSweep writes one sweep record for a pane the sweep closed. A close is
+// the sweep working, not a failure, so it takes its own kind: the transcript
+// paints it dim and the failure count never sees it. A runner with no log
+// records nothing.
+func (r *dmRunner) recordSweep(text string) {
+	if r.log == nil {
+		return
+	}
+	_ = r.log.Sweep(text)
 }
 
 // paneName names the pane in a failure, even when the failure is that no pane

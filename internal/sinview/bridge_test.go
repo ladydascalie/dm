@@ -1407,8 +1407,10 @@ func closesOf(calls []string) []string {
 const deadPID = 1 << 30
 
 // TestSweepClosesADeadOwner proves the whole point: a sin-group shelf pane whose
-// owner pid is gone is closed, and one fail record names the pane and the dead
-// session so the operator can find it.
+// owner pid is gone is closed, and one sweep record names the pane and the dead
+// session so the operator can find it. The record is its own kind and not a
+// failure: a sweep that worked is the harness doing its job, so the transcript
+// paints it dim and the failure count never sees it.
 func TestSweepClosesADeadOwner(t *testing.T) {
 	mark := formatOwner(owner{session: "20260101-111111", pid: deadPID, log: "/state/sessions/x/20260101-111111.jsonl"})
 	r, calls := sweepRunner(t, "20260101-120000", shelfRowList(sinShelfGroup, map[string]string{"w1p4": mark}))
@@ -1419,8 +1421,11 @@ func TestSweepClosesADeadOwner(t *testing.T) {
 	recs := r.log.Transcript()
 	var said string
 	for _, rec := range recs {
-		if rec.Kind == "fail" && rec.Note == "sweep" {
-			said = rec.Body
+		if rec.Kind == "fail" {
+			t.Fatalf("a close recorded a failure: %+v", rec)
+		}
+		if rec.Kind == "sweep" {
+			said = rec.Note
 		}
 	}
 	if said == "" {

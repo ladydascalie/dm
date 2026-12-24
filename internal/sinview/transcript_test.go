@@ -584,3 +584,31 @@ func TestTranscriptPaintsAnAbortedTurn(t *testing.T) {
 		t.Fatalf("the abort row paints the error mark:\n%s", view)
 	}
 }
+
+// TestTranscriptPaintsASweepInQuietInk pins the sweep row: a pane the sweep
+// closed at start is the harness doing its job, so the line takes the quiet ink
+// and never the error mark, and no reader can take a normal start for a fault.
+func TestTranscriptPaintsASweepInQuietInk(t *testing.T) {
+	log := fakeLog(t, "main",
+		sin.Record{Kind: "sweep", Note: "pane w1p4: closed, the owner is dead: 20260101-111111 (pid 42, /state/x.jsonl)"},
+		userRecord("hi"),
+	)
+	m := modelFor(t, log, 72, 30)
+
+	view := m.view()
+	if !strings.Contains(view, "⤷ sweep: pane w1p4: closed") {
+		t.Fatalf("the transcript is missing the sweep line:\n%s", view)
+	}
+	if strings.Contains(view, th.States["error"].Glyph+" ") {
+		t.Fatalf("the sweep row paints the error mark:\n%s", view)
+	}
+	grid := testutilGrid(t, m)
+	mark := cellOfText(t, grid, "⤷")
+	if !sameRGB(mark.Style.Fg, th.Palette.RailDim) {
+		t.Fatalf("the sweep row paints %v, want the rail dim %v", mark.Style.Fg, th.Palette.RailDim)
+	}
+	// A sweep record is not a failure, so the failure count must not see it.
+	if got := sin.BuildStats(log.Transcript()).Timeline("main").Failures; len(got) != 0 {
+		t.Fatalf("the sweep record counted as %d failures: %+v", len(got), got)
+	}
+}

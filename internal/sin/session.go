@@ -464,6 +464,14 @@ func (s *Session) Fail(source, text string) error {
 	return s.write(Record{Kind: "fail", Note: source, Body: text})
 }
 
+// Sweep records one shelf pane the sweep closed because its owner is gone. It
+// is not a failure: the pane was an orphan and closing it is the harness doing
+// its job, so the record carries its own kind and never lands in the failure
+// count a reader trusts.
+func (s *Session) Sweep(text string) error {
+	return s.write(Record{Kind: "sweep", Note: text})
+}
+
 // Abort records the operator cutting the turn short at the keyboard. It is not
 // a failure, so it writes no fail record, and the message it carries joins the
 // conversation: the model reads its own stop as the operator's decision rather

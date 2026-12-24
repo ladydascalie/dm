@@ -877,6 +877,17 @@ func failLine(r sin.Record) string {
 	return th.States["error"].Glyph + " " + r.Note
 }
 
+// sweepLine renders one sweep record as the transcript's dim line: the sweep
+// closed a shelf pane whose owner is gone, which is the harness doing its job.
+// It is not a failure and takes no error ink, and the row names the pane and
+// the dead owner so the operator can tell what went away.
+func sweepLine(r sin.Record) string {
+	if r.Note == "" {
+		return "⤷ sweep"
+	}
+	return "⤷ sweep: " + r.Note
+}
+
 // abortLine renders one aborted turn: the operator's own stop, in the quiet ink
 // so it never reads as a failure. The record's body is the message the model
 // reads, which is the conversation's business and not the row's.
@@ -1055,6 +1066,11 @@ func (m *model) buildRows(width int, recs []sin.Record) ([][]segment.Seg, []answ
 			// of the row.
 			line(abortLine(r), th.Palette.RailDim)
 			space()
+		case "sweep":
+			// The shelf sweep closed a pane whose owner is dead. That is the
+			// harness doing its job at start, not a turn failing, so the row
+			// takes the quiet ink and the error mark stays for a real failure.
+			line(sweepLine(r), th.Palette.RailDim)
 		case "route":
 			// A routing decision is one dim line, written when the pick changes
 			// and not once a turn: the header stays identity only.
