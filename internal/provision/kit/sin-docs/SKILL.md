@@ -144,7 +144,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm`. The state 
 | `<config>/themes/` | dm's themes, beside `config.kdl` | no |
 | `<state>/tools/` | the `sin-tool-*` wrappers dm ships | yes, on a registry build |
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and its `*.timeline.html` page | yes |
-| `<state>/notes/<workspace>/` | one `.md` file per note the notes column lists, outside the pruner's walk | yes: the directory on every open of the column, a `.md` file on `ctrl+n` or `ctrl+e` through the editor, and a file removed on `ctrl+d` or an emptied editor |
+| `<state>/notes/<workspace>/` | one `.md` file per note the notes column lists, outside the pruner's walk | yes: the directory on every open of the column, a `.md` file on `ctrl+n` through the editor, `ctrl+e` opens the selected note in the editor, and a file goes on `ctrl+d` or when an editor empties it |
 | `<state>/scratch/<workspace>/<session>/` | the probe files the tools write | yes |
 | `<state>/mcp.log` | one line per MCP handshake and failure | yes |
 | `<state>/mcp-auth.json` | the MCP OAuth credential and pending sign-ins, one entry per server, at mode 0600 | yes, on a login |
