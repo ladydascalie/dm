@@ -62,6 +62,15 @@ func (m *model) canOpenNotes() (string, bool) {
 	return "", true
 }
 
+// notesHidden says the column is open on a frame too narrow to paint it. The
+// floor is the paint's own rule and not only the door's: a resize can bring the
+// frame under 60 columns while the column is open, and a column painted on a
+// 20 cell frame would push every row past the edge. The column stands down and
+// the footer says so, rather than the frame quietly lying about how wide it is.
+func (m *model) notesHidden() bool {
+	return m.notesOpen && m.cols < notesMinCols
+}
+
 // toggleNotes is the door both the command and the key open. It closes an open
 // column and opens a closed one.
 func (m *model) toggleNotes() []tui.Cmd {
@@ -89,14 +98,20 @@ func (m *model) openNotes() []tui.Cmd {
 		m.notice, m.noticeErr = "notes: "+err.Error(), true
 		return nil
 	}
-	if len(m.prompt) > 0 {
-		m.notesHeld, m.notesHeldCaret = string(m.prompt), m.caret
-	}
+	// The line is held whole: the runes, the caret, and the paste blocks those
+	// runes name. Holding the text alone would leave a placeholder rune with no
+	// block behind it, so the line would come back as a private use rune the
+	// operator cannot read and the block would be gone. The filter line starts
+	// on a store of its own, so a paste typed into the filter is dropped when the
+	// column closes and never takes the held block's index.
+	m.notesHeld = append([]rune(nil), m.prompt...)
+	m.notesHeldPastes = append([]pasteBlock(nil), m.pastes...)
+	m.notesHeldCaret = m.caret
+	m.prompt, m.caret, m.pastes = nil, 0, nil
 	m.notesOpen = true
 	m.notesDir = dir
 	m.notes = sin.ListNotes(dir)
 	m.notesSel, m.notesQuery = 0, ""
-	m.setInput("", 0)
 	m.notice, m.noticeErr = "", false
 	return nil
 }
@@ -108,9 +123,13 @@ func (m *model) closeNotes() {
 	m.notesOpen = false
 	m.notes, m.notesDir = nil, ""
 	m.notesSel, m.notesQuery = 0, ""
-	held, caret := m.notesHeld, m.notesHeldCaret
-	m.notesHeld, m.notesHeldCaret = "", 0
-	m.setInput(held, caret)
+	// The runes and the blocks come back together, so a placeholder the line
+	// held before the column opened is a placeholder again and not an orphan
+	// rune. The caret lands where it was taken from.
+	m.prompt = append([]rune(nil), m.notesHeld...)
+	m.pastes = append([]pasteBlock(nil), m.notesHeldPastes...)
+	m.caret = min(max(m.notesHeldCaret, 0), len(m.prompt))
+	m.notesHeld, m.notesHeldPastes, m.notesHeldCaret = nil, nil, 0
 }
 
 // notesKey is the column's own key rule while it is open: up and down move, enter
@@ -286,6 +305,13 @@ func (m *model) selectNote(path string) {
 // width. Nothing is re-wrapped and the layout is untouched: a closed column
 // paints the frame it always painted.
 func (m *model) overlayNotes(rows []rowRun) {
+	// Below the floor the paint keeps the rule the door only asked: no column is
+	// painted, so every row stays the width frame() built it at. The column is
+	// still open, the footer says it is hidden, and a resize back over the floor
+	// paints it again.
+	if m.notesHidden() {
+		return
+	}
 	col := m.notesCols()
 	main := max(m.cols-col-1, 0)
 	colRows := m.notesColRows(col, len(rows))

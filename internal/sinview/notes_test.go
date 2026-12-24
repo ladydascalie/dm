@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"dm/internal/cells"
 	"dm/internal/segment"
@@ -432,6 +433,110 @@ func TestNotesColumnPaintsItsRows(t *testing.T) {
 // sameString trims the padding off a painted row and compares it whole.
 func sameString(got, want string) bool {
 	return strings.TrimRight(got, " ") == want
+}
+
+// TestNotesHiddenBelowTheFloorKeepsEveryRowColsCellsWide pins the paint rule the
+// door alone could not: a resize under 60 columns leaves the column open in
+// state and paints no column, so every frame row is exactly cols cells wide and
+// the frame still builds. A resize back over the floor paints the column again.
+func TestNotesHiddenBelowTheFloorKeepsEveryRowColsCellsWide(t *testing.T) {
+	m, _ := notesModel(t, "a note\n")
+	m.cols = 100
+	openNotesColumn(t, m)
+	wide := m.view()
+
+	for _, cols := range []int{59, 40, 20, 10} {
+		m.cols = cols
+		if !m.notesOpen {
+			t.Fatalf("%d cols: the column left the state, want it open and hidden", cols)
+		}
+		if !m.notesHidden() {
+			t.Fatalf("%d cols: the column does not report itself hidden", cols)
+		}
+		for y, r := range m.frame() {
+			if got := segment.SegCells(r.segs); got != cols {
+				t.Fatalf("%d cols: row %d is %d cells, want %d", cols, y, got, cols)
+			}
+		}
+		if lines := strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n"); len(lines) != m.rows {
+			t.Fatalf("%d cols: the frame painted %d rows, want %d", cols, len(lines), m.rows)
+		}
+		// The footer says the column is standing down, until the row is too
+		// narrow to carry the words at all.
+		if label := "notes hidden"; cols >= 40 && !strings.Contains(m.view(), label) {
+			t.Errorf("%d cols: the footer does not say the column is hidden", cols)
+		}
+	}
+
+	m.cols = 100
+	if m.notesHidden() {
+		t.Fatal("the column is still hidden at 100 columns")
+	}
+	if got := m.view(); got != wide {
+		t.Fatalf("the column did not come back after the resize:\n%s", got)
+	}
+}
+
+// TestNotesHeldLineKeepsItsPasteBlock pins the hold's other half: a placeholder
+// rune is only a rune while its block lives, so the held line carries its store
+// with it and esc restores the exact pre-open line, caret and pastes.
+func TestNotesHeldLineKeepsItsPasteBlock(t *testing.T) {
+	body := strings.Repeat("word ", 200)
+	m, _ := notesModel(t, "a note\n")
+	m.pasteText(body)
+	typeLine(m, " and tail")
+	m.key(tui.Key{Name: "left"})
+	before, caret := append([]rune(nil), m.prompt...), m.caret
+	if want := 1000 + len(" and tail"); utf8.RuneCountInString(m.promptText()) != want {
+		t.Fatalf("the line reads %d runes before the open, want %d", utf8.RuneCountInString(m.promptText()), want)
+	}
+
+	openNotesColumn(t, m)
+	if len(m.prompt) != 0 || len(m.pastes) != 0 {
+		t.Fatalf("the open column left line %d store %d, want an empty filter", len(m.prompt), len(m.pastes))
+	}
+	m.key(tui.Key{Name: "esc"})
+
+	if string(m.prompt) != string(before) {
+		t.Fatalf("the prompt came back as %q, want %q", string(m.prompt), string(before))
+	}
+	if m.caret != caret {
+		t.Fatalf("the caret came back at %d, want %d", m.caret, caret)
+	}
+	if len(m.pastes) != 1 {
+		t.Fatalf("the store came back with %d blocks, want the one it held", len(m.pastes))
+	}
+	if got := utf8.RuneCountInString(m.promptText()); got != 1000+len(" and tail") {
+		t.Fatalf("the restored line reads %d runes, want the block and the tail", got)
+	}
+	if !strings.HasPrefix(m.promptText(), body) {
+		t.Fatalf("the restored block is not the block that was pasted")
+	}
+}
+
+// TestNotesInsertLandsBesideALivePlaceholder pins the same rule on enter: the
+// note goes in beside the held placeholder and the held block is live, so
+// promptText carries both the block's text and the note.
+func TestNotesInsertLandsBesideALivePlaceholder(t *testing.T) {
+	body := strings.Repeat("word ", 200)
+	m, _ := notesModel(t, "the note text\n")
+	m.pasteText(body)
+	openNotesColumn(t, m)
+	m.key(tui.Key{Name: "enter"})
+
+	got := m.promptText()
+	if !strings.HasPrefix(got, body) {
+		t.Fatalf("the line reads %q, want the block first", got)
+	}
+	if !strings.HasSuffix(got, "the note text") {
+		t.Fatalf("the note did not land beside the block: %q", got)
+	}
+	if want := 1000 + len("the note text"); utf8.RuneCountInString(got) != want {
+		t.Fatalf("the line reads %d runes, want %d", utf8.RuneCountInString(got), want)
+	}
+	if len(m.pastes) != 1 {
+		t.Fatalf("the store holds %d blocks, want the held one", len(m.pastes))
+	}
 }
 
 // TestNotesRowsAreClippedAndTheCaretSurvives pins the clip: the main content is

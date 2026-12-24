@@ -2850,7 +2850,7 @@ func idleHints() []hintbar.Hint {
 // it is named here so a future door cannot open it on nothing.
 func (m *model) promptIdle() bool {
 	return len(m.prompt) == 0 && !m.pickerOpen() && !m.resumeOpen && !m.modelOpen &&
-		!m.keyOpen && !m.mentionOpen() && m.panel == nil && !m.annotate
+		!m.keyOpen && !m.mentionOpen() && !m.notesOpen && m.panel == nil && !m.annotate
 }
 
 // footerRow is the row that speaks only when it has something to say: a notice,
@@ -2877,7 +2877,7 @@ func (m *model) footerRow(l layout) []segment.Seg {
 	if len(hints) == 0 && m.notice == "" && m.scrollLabel() == "" && !m.busy && m.promptIdle() {
 		hints = idleHints()
 	}
-	if len(hints) == 0 && m.notice == "" && m.scrollLabel() == "" && !m.busyHere(l) {
+	if len(hints) == 0 && m.notice == "" && m.scrollLabel() == "" && !m.busyHere(l) && !m.notesHidden() {
 		return m.row(l, m.ground(l.width))
 	}
 	bar := hintbar.Bar{
@@ -2946,13 +2946,34 @@ func (m *model) statusSegs(l layout) []segment.Seg {
 		scroll = []segment.Seg{{Text: label, FG: th.Palette.BarAccent, BG: th.Palette.RailBG}}
 	}
 
-	// What the notice may spend: the row, less the mark, the scroll position and
-	// the gaps that separate them.
-	room := max(l.width, 0) - segment.SegCells(mark) - segment.SegCells(scroll)
-	if len(mark) > 0 && len(scroll) > 0 {
-		room -= spacerCells
+	// The notes column standing down on a frame too narrow to paint it. It sits
+	// beside the scroll position and not in the notice, because it is a state
+	// the frame is in and not something the last action said: resizing back over
+	// the floor clears it without a key.
+	var hidden []segment.Seg
+	if m.notesHidden() {
+		hidden = []segment.Seg{{
+			Text: "notes hidden: under " + strconv.Itoa(notesMinCols) + " columns",
+			FG:   th.Palette.BarAccent,
+			BG:   th.Palette.RailBG,
+		}}
 	}
-	if len(mark) > 0 || len(scroll) > 0 {
+
+	// What the notice may spend: the row, less the groups beside it and the gaps
+	// between them. The groups are the same list the notice is sewn in front of,
+	// so the count and the paint cannot disagree: k groups cost k-1 gaps, and one
+	// more gap stands between them and a notice.
+	groups := 0
+	room := max(l.width, 0)
+	for _, group := range [][]segment.Seg{hidden, mark, scroll} {
+		if len(group) == 0 {
+			continue
+		}
+		groups++
+		room -= segment.SegCells(group)
+	}
+	if groups > 0 {
+		room -= (groups - 1) * spacerCells
 		room -= spacerCells
 	}
 	var notice []segment.Seg
@@ -2967,7 +2988,7 @@ func (m *model) statusSegs(l layout) []segment.Seg {
 	}
 
 	segs := append([]segment.Seg{}, notice...)
-	for _, group := range [][]segment.Seg{mark, scroll} {
+	for _, group := range [][]segment.Seg{hidden, mark, scroll} {
 		if len(group) == 0 {
 			continue
 		}

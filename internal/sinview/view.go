@@ -286,19 +286,23 @@ type model struct {
 	// over this workspace's note files. notes is the list read when the column
 	// opened, notesDir the directory it was read from, and notesSel the row the
 	// filter keeps that is selected, with notesQuery the query it was chosen for.
-	// notesHeld and notesHeldCaret are the line the field carried when the
-	// column opened, put back when it closes, for the reason modelHeld holds one.
+	// notesHeld, notesHeldPastes and notesHeldCaret are the line the field
+	// carried when the column opened, put back when it closes, for the reason
+	// modelHeld holds one. The runes and the blocks are held together: a
+	// placeholder rune is only a rune while the store behind it lives, so holding
+	// the text alone would hand back an orphan rune on esc.
 	//
 	// notePath is the fresh note file an editor owns, beside editPath: the two
 	// editors answer the same notice and only one file is theirs at a time.
-	notesOpen      bool
-	notes          []sin.Note
-	notesDir       string
-	notesSel       int
-	notesQuery     string
-	notesHeld      string
-	notesHeldCaret int
-	notePath       string
+	notesOpen       bool
+	notes           []sin.Note
+	notesDir        string
+	notesSel        int
+	notesQuery      string
+	notesHeld       []rune
+	notesHeldPastes []pasteBlock
+	notesHeldCaret  int
+	notePath        string
 
 	// pick is the command picker's selected row, an index into the rows the
 	// filter keeps. pickQuery is the query it was chosen for, so a changed
