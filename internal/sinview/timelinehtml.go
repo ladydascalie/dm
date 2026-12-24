@@ -139,8 +139,8 @@ func newTimelinePage(v sin.Timeline) timelinePage {
 		Spend: fmt.Sprintf("wall %s · %s in turns · model %s · tools %s",
 			timelineDur(v.Totals.Wall), timelineDur(v.Totals.Active),
 			timelineDur(v.Totals.ModelTime), timelineDur(v.Totals.ToolTime)),
-		Tokens: fmt.Sprintf("%s in / %s out · $%.5f",
-			timelineComma(v.Totals.In), timelineComma(v.Totals.Out), v.Totals.Cost),
+		Tokens: fmt.Sprintf("%s in / %s out · %s",
+			timelineComma(v.Totals.In), timelineComma(v.Totals.Out), timelineCostLabel(v.Totals.Cost, v.Totals.CostUnknown)),
 	}
 	if v.Totals.Folds > 0 {
 		p.Totals += " · " + timelinePlural(v.Totals.Folds, "fold")
@@ -188,7 +188,7 @@ func newTimelinePage(v sin.Timeline) timelinePage {
 			N:      t.N,
 			When:   timelineAt(t.Start),
 			Dur:    timelineDur(t.Dur),
-			Cost:   fmt.Sprintf("$%.5f", t.Cost),
+			Cost:   timelineCostLabel(t.Cost, t.CostUnknown),
 			Trace:  t.Trace,
 			Prompt: timelineSplit(t.Prompt, timelinePromptHead),
 		}
@@ -285,15 +285,22 @@ func timelineLabel(e sin.TimelineEvent) string {
 // timelineDetail is the event's last column, in the words the TUI panel uses:
 // tokens in and out with the fixed part for a model call, size and arguments
 // for a tool.
+func timelineCostLabel(cost float64, unknown bool) string {
+	if unknown {
+		return "cost not reported"
+	}
+	return fmt.Sprintf("$%.5f", cost)
+}
+
 func timelineDetail(e sin.TimelineEvent) string {
 	switch e.Kind {
 	case "model":
 		if e.Fixed > 0 {
-			return fmt.Sprintf("%s in (%s fixed) → %s out   $%.5f",
-				timelineComma(e.In), timelineComma(e.Fixed), timelineComma(e.Out), e.Cost)
+			return fmt.Sprintf("%s in (%s fixed) → %s out   %s",
+				timelineComma(e.In), timelineComma(e.Fixed), timelineComma(e.Out), timelineCostLabel(e.Cost, e.CostUnknown))
 		}
-		return fmt.Sprintf("%s in → %s out   $%.5f",
-			timelineComma(e.In), timelineComma(e.Out), e.Cost)
+		return fmt.Sprintf("%s in → %s out   %s",
+			timelineComma(e.In), timelineComma(e.Out), timelineCostLabel(e.Cost, e.CostUnknown))
 	case "local":
 		return fmt.Sprintf("%s out", sizeBytes(e.Size))
 	case "fold":

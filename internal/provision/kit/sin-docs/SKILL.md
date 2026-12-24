@@ -1,6 +1,6 @@
 ---
 name: sin-docs
-description: "Use when you ask about sin, dm's chat loop over OpenRouter: which model it runs, where the key comes from, the round or token cap, the context floor, the runtime, skills-hide, MCP servers and their exposures, the frame key bindings, the slash commands, the tool gate that asks before every tool call, steering a running turn, and where sin keeps its config, state and logs. Names sin.kdl, sin-allow, $XDG_CONFIG_HOME/dm, SIN_MODEL and docs/guide/sin.md."
+description: "Use when you ask about sin, dm's chat loop over OpenRouter or a custom OpenAI-compatible provider: which model it runs, where the key comes from, provider-url and provider-key, the round or token cap, the context floor, the runtime, skills-hide, MCP servers and their exposures, the frame key bindings, the slash commands, the tool gate that asks before every tool call, steering a running turn, and where sin keeps its config, state and logs. Names sin.kdl, provider-url, sin-allow, $XDG_CONFIG_HOME/dm, SIN_MODEL, SIN_PROVIDER_URL and docs/guide/sin.md."
 ---
 
 # sin-docs
@@ -23,7 +23,7 @@ The quotes are part of the line. A model is a KDL string, so an unquoted id is r
 sin: ~/.config/dm/sin.kdl: line 1: model wants a string, got "vendor/model-id"
 ```
 
-The built-in default is `DefaultModel` in `internal/sin/config.go`, and it is `deepseek/deepseek-v4.1-flash-1017`. The window and the `/model` picker both read the catalog cache at `$XDG_CACHE_HOME/sin/models.json`, so a missing cache reads as a model with no known window. `/model` needs a key; the file and `SIN_MODEL` do not.
+The built-in default is `DefaultModel` in `internal/sin/config.go`, and it is `deepseek/deepseek-v4.1-flash-1017`. The window and the `/model` picker both read the catalog cache at `$XDG_CACHE_HOME/sin/models.json`, so a missing cache reads as a model with no known window. `/model` needs a key; the file and `SIN_MODEL` do not. With a custom provider, `/model` is unavailable in this increment and names the local `/v1/models` catalog and picker as a follow-up.
 
 ## The settings file
 
@@ -32,6 +32,8 @@ One file holds every sin setting: `sin.kdl` in dm's config directory. One node p
 | node | value | what it changes |
 | --- | --- | --- |
 | `model` | a quoted model id | the model every call sends |
+| `provider-url` | a quoted `http` or `https` API base with a host and no query or fragment | use a custom OpenAI-compatible provider; unset keeps OpenRouter |
+| `provider-key` | a quoted secret or `!command` | optional bearer credential for the custom provider; never falls back to the OpenRouter key |
 | `turn-limit` | an integer of at least 0, bare or quoted | the tokens one turn may spend; unset is no cap |
 | `rounds` | an integer of at least 1, bare or quoted | the rounds before sin asks whether to carry on; unset is no cap |
 | `state-days-kept` | an integer of 1 to 36500, bare or quoted | how many days a session log or a scratch directory may sit before sin removes it; unset is 30 |
@@ -57,6 +59,15 @@ keys {
 }
 default-key "work"
 ```
+
+For llama-server on this machine, use its OpenAI-compatible base and the local model id:
+
+```kdl
+model "hackoffice/Qwen4-Uncensored:IQ2_XXS"
+provider-url "http://127.0.0.1:9931/v1"
+```
+
+sin appends `/chat/completions` for chat. This run needs no `provider-key` and sends no `Authorization` header. Add `provider-key "!op read op://local/llama/key"` only when the server requires bearer authentication. `provider-url` must be `http` or `https`, name a host, and carry no query, fragment or user information; a bad value is refused at its line.
 
 A wrong value is refused at its line, with the file named first:
 
@@ -92,6 +103,8 @@ The environment wins over the file, for one run.
 | variable | what it sets |
 | --- | --- |
 | `SIN_MODEL` | the model |
+| `SIN_PROVIDER_URL` | a custom OpenAI-compatible API base for one run; empty keeps the file's setting |
+| `SIN_PROVIDER_KEY` | the optional custom-provider key for one run, using the same secret grammar |
 | `SIN_TURN_LIMIT` | the turn's token cap |
 | `SIN_ROUNDS` | the round cap; a value below 1 is refused |
 | `SIN_ROUTE_CONTEXT` | the context floor, in the same grammar as `route-context` |
@@ -127,7 +140,9 @@ The lines inside the block are key names, not nodes. `default-key` names the ent
 
 `sin-key` stays the single unnamed file; the named keys live in `sin.kdl`. `/key` lists the names the block holds and switches the session to one, and `/key work` switches straight. The switch lasts the session and writes no file. An unknown name is one notice: `no key named "home"; keys: work, personal`. With no keys block, both doors refuse with `no keys block in sin.kdl`.
 
-An interactive frame in a terminal needs a key. With no key it prints `sin: no OpenRouter key: set OPENROUTER_API_KEY or write <config>/sin-key` and exits 1. `--once` answers with no key, in a terminal or through a pipe, and so do `--prompt`, `--stats`, `--config`, `--tools`, `--skills`, `--mcp` and `--mcp-call`. `--routes`, `-p` and the `/model` picker do.
+For a custom provider the separate order is `SIN_PROVIDER_KEY`, then `provider-key` in `sin.kdl`. A set `SIN_PROVIDER_KEY` wins over the file even when its value is empty, and an empty value means no `Authorization` header. The OpenRouter key is never consulted, resolved or sent to a custom provider. With no provider key, a custom-provider frame, `-p`, `--once` and reports start without an OpenRouter key.
+
+An interactive frame in a terminal needs an OpenRouter key when `provider-url` is unset. With no key it prints `sin: no OpenRouter key: set OPENROUTER_API_KEY or write <config>/sin-key` and exits 1. `--once` answers with no key, in a terminal or through a pipe, and so do `--prompt`, `--stats`, `--config`, `--tools`, `--skills`, `--mcp` and `--mcp-call`. For OpenRouter, `--routes`, `-p` and the `/model` picker need a key. A custom provider starts keyless and never installs the OpenRouter router. `--routes` refuses with `sin: --routes is unavailable with a custom provider in this increment`. `/model`, `/route`, `/reroute`, `/route-floor` and `/key` refuse clearly with a custom-provider message instead of contacting OpenRouter.
 
 ## Where sin keeps its files
 
@@ -150,7 +165,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm`. The state 
 | `<state>/mcp-auth.json` | the MCP OAuth credential and pending sign-ins, one entry per server, at mode 0600 | yes, on a login |
 | `<cache>/sin/models.json` | the model catalog the picker and the window read | yes |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. The scratch tree spells a workspace the same way, and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints the config, prompt, catalog, key, agents, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints the config, prompt, catalog, key, agents, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`. A custom-provider run adds `provider <url>`, `route    unavailable with a custom provider`, a window row naming the local catalog follow-up, and `provider key from` when a provider key is resolved. It never prints the key. Custom errors identify the custom provider by name; OpenRouter errors keep `openrouter`.
 
 A scratch directory written under the old flat name, `<state>/scratch/<session>/`, is orphaned: the pruner walks the workspace-keyed shape and never sees it. Delete `<state>/scratch/*` by hand once.
 
@@ -225,7 +240,7 @@ The notes column owns the keys while it is open. `alt+n` or `/notes` opens it fr
 | `/keybindings` | show the keys the frame answers |
 | `/fold` | fold the conversation into a summary |
 | `/reload` | reload skills and clear the model catalog cache: the next `/model` fetches it again |
-| `/model` | switch the session's model |
+| `/model` | switch the session's model; unavailable with a custom provider in this increment |
 | `/route` | show the hosts this model could route to |
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
@@ -237,7 +252,7 @@ The notes column owns the keys while it is open. `alt+n` or `/notes` opens it fr
 | `/comment` | the alias that dispatches `/annotate` |
 | `/sessions` | the plural alias that dispatches `/session` |
 
-`/key` with no name opens a picker over the names the `keys` block holds: the line is the filter, `up` / `down` move, `enter` switches, `esc` closes, and the current row is marked `current`. `/key work` switches straight, and the notice names the key it landed on.
+`/key` with no name opens a picker over the names the `keys` block holds: the line is the filter, `up` / `down` move, `enter` switches, `esc` closes, and the current row is marked `current`. `/key work` switches straight, and the notice names the key it landed on. With a custom provider, `/model`, `/route`, `/reroute`, `/route-floor` and `/key` refuse with `is unavailable with a custom provider in this increment`.
 
 `/reload` walks the skill directories again, clears the session's held catalog rows, and removes `<cache>/sin/models.json` without calling the network. The next `/model` fetches and caches the catalog again. An absent cache counts as cleared. If a catalog read is in flight, `/reload` keeps the rows and cache and tells the operator to retry `/reload`, so an old answer cannot restore stale state. The notice keeps the skill report and adds the catalog result or removal error.
 

@@ -361,10 +361,20 @@ func (s *Session) Note(kind, detail string) error {
 // hit rate without every line carrying a zero.
 func (s *Session) noteUsage(u *Usage, model string, chars ReqChars) error {
 	note := fmt.Sprintf("%d in / %d out / %d total, $%.5f", u.PromptTokens, u.CompletionTokens, u.TotalTokens, u.Cost)
+	if u.CostUnknown {
+		note = fmt.Sprintf("%d in / %d out / %d total, cost not reported", u.PromptTokens, u.CompletionTokens, u.TotalTokens)
+	}
 	if cached := u.CachedOf(); cached > 0 {
 		note = fmt.Sprintf("%s (%d cached)", note, cached)
 	}
 	return s.write(Record{Kind: "usage", Note: note, Usage: u, Model: model, Chars: &chars})
+}
+
+// noteUsageUnknown records a custom-provider call that returned no usage at all.
+// Without a record the log would hold nothing for that call, and every
+// aggregate would read the turn's cost as a known $0.
+func (s *Session) noteUsageUnknown(model string) error {
+	return s.write(Record{Kind: "usage-unknown", Note: "cost not reported", Model: model})
 }
 
 // route records one routing decision: the host the request was pinned to, the

@@ -112,6 +112,9 @@ func (m *model) canPickModel() (pickRefusal, bool) {
 	if m.agent == nil {
 		return pickRefusal{reason: "no session open"}, false
 	}
+	if why, custom := customCommandRefusal(m.agent, "/model"); custom {
+		return pickRefusal{reason: why + ": the local /v1/models catalog is a follow-up"}, false
+	}
 	if _, ok := m.agent.(modeler); !ok {
 		return pickRefusal{reason: "this session cannot switch models"}, false
 	}
@@ -253,6 +256,9 @@ func (m *model) modelMatches() []int {
 // cache is read only for a model the held rows do not name, so a pick costs
 // nothing.
 func (m *model) windowFor(id string) int {
+	if p, ok := m.agent.(providerAwareness); ok && p.CustomProvider() {
+		return 0
+	}
 	if w := sin.ContextWindow(m.models, id); w != 0 {
 		return w
 	}

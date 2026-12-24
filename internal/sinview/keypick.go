@@ -44,6 +44,9 @@ func (m *model) canPickKey() (string, bool) {
 	if m.agent == nil {
 		return "no session open", false
 	}
+	if why, custom := customCommandRefusal(m.agent, "/key"); custom {
+		return why, false
+	}
 	ring, ok := m.agent.(keyring)
 	if !ok {
 		return "this session cannot switch keys", false

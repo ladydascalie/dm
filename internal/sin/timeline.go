@@ -30,12 +30,13 @@ type TimelineTotals struct {
 	Wall       time.Duration
 	// Active is the time spent inside turns, which the header prints as
 	// "in turns". The gap while the operator reads is idle, not spent.
-	Active    time.Duration
-	ModelTime time.Duration
-	ToolTime  time.Duration
-	In        int
-	Out       int
-	Cost      float64
+	Active      time.Duration
+	ModelTime   time.Duration
+	ToolTime    time.Duration
+	In          int
+	Out         int
+	Cost        float64
+	CostUnknown bool
 }
 
 // Failure is one fail record: when it happened, which part of the harness
@@ -60,11 +61,12 @@ type TimelineSurface struct {
 
 // Turn is one prompt and what it spent.
 type TimelineTurn struct {
-	N      int
-	Start  time.Time
-	Dur    time.Duration
-	Prompt string
-	Cost   float64
+	N           int
+	Start       time.Time
+	Dur         time.Duration
+	Prompt      string
+	Cost        float64
+	CostUnknown bool
 	// Trace is the turn's trace id, read off the records it wrote. Empty for a
 	// turn that ran with no endpoint; a renderer prints no trace column then.
 	Trace  string
@@ -77,15 +79,16 @@ type TimelineEvent struct {
 	Name string
 	// Offset is the event's position on the turn clock, measured from the
 	// turn's start. It is never a duration.
-	Offset time.Duration
-	Dur    time.Duration
-	Args   string
-	Text   string
-	In     int
-	Out    int
-	Cost   float64
-	Size   int
-	Fixed  int
+	Offset      time.Duration
+	Dur         time.Duration
+	Args        string
+	Text        string
+	In          int
+	Out         int
+	Cost        float64
+	CostUnknown bool
+	Size        int
+	Fixed       int
 }
 
 // Tool is one row of the tool table, largest output first.
@@ -114,14 +117,15 @@ func (s *Stats) Timeline(id string) Timeline {
 		ID:     id,
 		Models: append([]string(nil), s.models...),
 		Totals: TimelineTotals{
-			Turns:      len(s.turns),
-			ModelCalls: s.modelCalls,
-			Locals:     s.locals,
-			Folds:      s.folds,
-			Wall:       s.wall,
-			In:         s.in,
-			Out:        s.out,
-			Cost:       s.cost,
+			Turns:       len(s.turns),
+			ModelCalls:  s.modelCalls,
+			Locals:      s.locals,
+			Folds:       s.folds,
+			Wall:        s.wall,
+			In:          s.in,
+			Out:         s.out,
+			Cost:        s.cost,
+			CostUnknown: s.costUnknown,
 		},
 		Surface: TimelineSurface{
 			Calls:  s.surface.calls,
@@ -143,12 +147,13 @@ func (s *Stats) Timeline(id string) Timeline {
 		dur := ts.end.Sub(ts.start)
 		view.Totals.Active += dur
 		turn := TimelineTurn{
-			N:      ts.n,
-			Start:  ts.start,
-			Dur:    dur,
-			Prompt: ts.prompt,
-			Cost:   ts.cost,
-			Trace:  ts.trace,
+			N:           ts.n,
+			Start:       ts.start,
+			Dur:         dur,
+			Prompt:      ts.prompt,
+			Cost:        ts.cost,
+			CostUnknown: ts.costUnknown,
+			Trace:       ts.trace,
 		}
 		for _, e := range ts.events {
 			switch e.kind {
@@ -158,17 +163,18 @@ func (s *Stats) Timeline(id string) Timeline {
 				view.Totals.ToolTime += e.dur
 			}
 			turn.Events = append(turn.Events, TimelineEvent{
-				Kind:   e.kind,
-				Name:   e.name,
-				Offset: e.at.Sub(ts.start),
-				Dur:    e.dur,
-				Args:   e.args,
-				Text:   e.text,
-				In:     e.in,
-				Out:    e.out,
-				Cost:   e.cost,
-				Size:   e.size,
-				Fixed:  e.fixed,
+				Kind:        e.kind,
+				Name:        e.name,
+				Offset:      e.at.Sub(ts.start),
+				Dur:         e.dur,
+				Args:        e.args,
+				Text:        e.text,
+				In:          e.in,
+				Out:         e.out,
+				Cost:        e.cost,
+				CostUnknown: e.costUnknown,
+				Size:        e.size,
+				Fixed:       e.fixed,
 			})
 			if e.kind != "model" {
 				label := e.args
