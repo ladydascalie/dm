@@ -49,6 +49,7 @@ var builtinActions = map[string]bool{
 	"new-workspace":       true,
 	"next-workspace":      true,
 	"switcher":            true,
+	"pet":                 true,
 	"picker":              true,
 	"rename-workspace":    true,
 	"set-project":         true,

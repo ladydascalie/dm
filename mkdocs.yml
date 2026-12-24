@@ -97,6 +97,7 @@ nav:
       - Copy: docs/guide/copy.md
       - Layouts: docs/guide/layouts.md
       - Dashboard: docs/guide/dashboard.md
+      - Pet: docs/guide/pet.md
       - Shelf: docs/guide/shelf.md
       - Palette: docs/guide/palette.md
       - Message log: docs/guide/message-log.md
