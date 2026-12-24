@@ -15,8 +15,10 @@ import (
 // floats' buffers and the paint each float keeps, in stack order.
 type frame struct {
 	box, grip, div, railBuf, tabBar, bar, toasts, pal, help, sess, menu, prompt, rename, lsw bytes.Buffer
-	floats                                                                                   []bytes.Buffer
-	floatPaints                                                                              []*paint
+	// pet is the pet screen's band: a full-screen overlay over the panes.
+	pet         bytes.Buffer
+	floats      []bytes.Buffer
+	floatPaints []*paint
 }
 
 // frameBand is one band of the picture and where it writes.
@@ -68,6 +70,9 @@ func (t *tui) renderFrame(win *wire.Snapshot, th theme.Theme, panes []wire.PaneI
 	}
 	if t.cp != nil {
 		t.cpX, t.cpY = drawCommandPalette(&f.pal, th, t.cp, win)
+	}
+	if t.pet != nil {
+		drawPet(&f.pet, th, win, t.panNow().Sub(t.pet.openedAt), t.glyphSet())
 	}
 	if t.armed {
 		drawHelp(&f.help, th, helpModal{
@@ -157,6 +162,7 @@ func (t *tui) frameBands(f *frame, padFreed bool) []frameBand {
 		{p: &t.last.menu, buf: &f.menu, overlay: true},
 		{p: &t.last.prompt, buf: &f.prompt, overlay: true},
 		{p: &t.last.lsw, buf: &f.lsw, overlay: true},
+		{p: &t.last.pet, buf: &f.pet, overlay: true},
 	}
 	for i := range f.floats {
 		bands = append(bands, frameBand{p: f.floatPaints[i], buf: &f.floats[i], overlay: true})

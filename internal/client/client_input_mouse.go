@@ -9,6 +9,9 @@ func (t *tui) handleMouse(ev mouseEvent) {
 	if t.sw != nil {
 		return // the float owns the pointer while it is open
 	}
+	if t.pet != nil {
+		return // the pet screen swallows every pointer event while it is open
+	}
 	if t.snap == nil {
 		return
 	}

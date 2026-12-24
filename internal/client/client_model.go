@@ -313,6 +313,9 @@ type tui struct {
 	cp  *commandPalette
 	cpX int
 	cpY int
+	// pet is the open pet screen, nil when closed. It lives in mode "pet" and
+	// owns the keyboard while it is up.
+	pet *petScreen
 	// sw is the floating native switcher, nil when closed. swX and swY are
 	// the query cursor cell its last paint asked for, swAt and swPane are the
 	// last preview request, and swID numbers the next one.
@@ -479,6 +482,7 @@ type lastFrame struct {
 	rename paint
 	prompt paint
 	lsw    paint
+	pet    paint
 
 	// floats holds each float's last bytes, keyed by float ID. The widget
 	// keeps no frame state of its own.

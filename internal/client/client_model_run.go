@@ -262,6 +262,10 @@ func (t *tui) tick(now time.Time, pace *pacer, sink *frameSink) {
 	t.expireOSCReply(now)
 	t.expireSwitcher(now)
 	t.expireCommandPalette(now)
+	t.expirePet(now)
+	if t.stepPet(now) {
+		t.dirty = true
+	}
 	t.previewTick(now)
 	t.flushBoxWatchers(now)
 	t.expireArmed(now)
@@ -280,10 +284,11 @@ func (t *tui) tick(now time.Time, pace *pacer, sink *frameSink) {
 	} else if len(t.toasts) == 0 {
 		pace.decay(now)
 	}
-	if len(t.toasts) > 0 || t.panEasing() {
+	if len(t.toasts) > 0 || t.panEasing() || t.pet != nil {
 		// A live toast drains on its own clock and a pan ease walks on one, so
 		// the ticker stays at the floor while either is up: a frame that
 		// carried no band or pan change, or one still owed, must not slow it.
+		// The pet screen animates on the same floor for the same reason.
 		pace.floor()
 	}
 }
