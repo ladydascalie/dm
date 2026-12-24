@@ -208,6 +208,9 @@ func Run(ctx context.Context, o Options) int {
 		return 1
 	}
 	m.state = sessions
+	// The notes column keeps its notes under the state root itself, beside the
+	// sessions tree and never inside it, so the pruner's walk cannot reach them.
+	m.stateRoot = cfg.State
 
 	// A run that named no session starts a fresh log, on both the live and the
 	// one-frame path. The id is resolved here, once, so the picker above the

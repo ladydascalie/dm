@@ -1322,3 +1322,40 @@ func TestPruneStateCountsANestedScratchDirLikeAPlainWalk(t *testing.T) {
 		t.Errorf("Kept = %d under KeepWhole on the session dir, want %d as a plain walk reads", whole.Kept, plain.Kept)
 	}
 }
+
+// TestPruneStateLeavesNotesAlone proves a note is not state. The walk is two
+// trees, sessions/ and scratch/, and notes/ is neither, so a full pass that
+// removes an old log and an old scratch directory still leaves a notes
+// directory older than the window with every note in it.
+func TestPruneStateLeavesNotesAlone(t *testing.T) {
+	root, oldLog, _, oldScratch, _ := pruneStateRoot(t)
+	notes := filepath.Join(root, "notes", "--old--")
+	note := filepath.Join(notes, "20260101-000000.md")
+	aged(t, note, 40*24*time.Hour)
+	stamp(t, notes, 40*24*time.Hour)
+	stamp(t, filepath.Join(root, "notes"), 40*24*time.Hour)
+
+	got, err := PruneState(root, pruneNow, PruneOptions{Days: 30})
+	if err != nil {
+		t.Fatalf("PruneState: %v", err)
+	}
+	// The pass really walked: the old trees it owns are gone.
+	if treeExists(oldLog) || treeExists(oldScratch) {
+		t.Fatalf("pass removed nothing: log=%v scratch=%v", treeExists(oldLog), treeExists(oldScratch))
+	}
+	if !treeExists(note) || !treeExists(notes) {
+		t.Fatalf("the notes tree went: note=%v dir=%v, removed=%v", treeExists(note), treeExists(notes), got.Removed)
+	}
+	b, err := os.ReadFile(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "x\n" {
+		t.Fatalf("note body = %q, want it untouched", b)
+	}
+	for _, r := range got.Removed {
+		if strings.HasPrefix(r, "notes") {
+			t.Fatalf("Removed names %q, want no notes path", r)
+		}
+	}
+}

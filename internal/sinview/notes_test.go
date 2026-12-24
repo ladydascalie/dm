@@ -1,0 +1,567 @@
+package sinview
+
+// The notes column's tests: the toggle, the refusal on a narrow frame, the
+// filter, the insert, the editor round trip, and the paint. Every test drives a
+// temp state root with a note file the test wrote, so nothing reads the
+// operator's own notes and no test sleeps.
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"dm/internal/cells"
+	"dm/internal/segment"
+	"dm/internal/sin"
+	"dm/internal/tui"
+)
+
+// notesWrite writes one note into dir at a pinned age, so the list's order is
+// the test's and not the disk's.
+func notesWrite(t *testing.T, dir, name, body string, age time.Duration) string {
+	t.Helper()
+	path := filepath.Join(dir, name+".md")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	when := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC).Add(-age)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// notesModel is a frame over one log at 100 by 24 with a temp state root and a
+// workspace, and the notes directory the column will read.
+func notesModel(t *testing.T, bodies ...string) (*model, string) {
+	t.Helper()
+	state := t.TempDir()
+	log := fakeLog(t, "main", userRecord("hello"), assistantRecord("ok"))
+	m := modelFor(t, log, 100, 24)
+	m.stateRoot = state
+	m.workspace = "/home/b/Code/one"
+	dir, err := sin.NotesRoot(state, m.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, body := range bodies {
+		name := fmt.Sprintf("2026120%d-120000", i+1)
+		notesWrite(t, dir, name, body, time.Duration(len(bodies)-i)*time.Hour)
+	}
+	return m, dir
+}
+
+// openNotesColumn opens the column with alt+n, which is the door that works
+// with a line already in the field: the typed /notes needs an empty line,
+// because a command is a command only while no other text stands in front of it.
+func openNotesColumn(t *testing.T, m *model) {
+	t.Helper()
+	m.key(tui.Key{Name: "alt+n"})
+	if !m.notesOpen {
+		t.Fatalf("alt+n opened no column: %q", m.notice)
+	}
+}
+
+// openNotesByCommand types /notes on an empty line and enters it, which is the
+// command door.
+func openNotesByCommand(t *testing.T, m *model) {
+	t.Helper()
+	m.setInput("", 0)
+	typeLine(m, "/notes")
+	m.key(tui.Key{Name: "enter"})
+	if !m.notesOpen {
+		t.Fatalf("/notes opened no column: %q", m.notice)
+	}
+}
+
+// TestNotesColumnTogglesAndAClosedColumnPaintsTheSameFrame pins the overlay's
+// one promise: a closed column costs the frame nothing, and alt+n opens and
+// closes it.
+func TestNotesColumnTogglesAndAClosedColumnPaintsTheSameFrame(t *testing.T) {
+	m, _ := notesModel(t, "first note\n", "second note\n")
+	before := m.view()
+
+	m.key(tui.Key{Name: "alt+n"})
+	if !m.notesOpen {
+		t.Fatalf("alt+n opened no column: %q", m.notice)
+	}
+	if m.view() == before {
+		t.Fatal("the open column painted the frame it paints closed")
+	}
+	m.key(tui.Key{Name: "alt+n"})
+	if m.notesOpen {
+		t.Fatal("alt+n did not close the column")
+	}
+	if got := m.view(); got != before {
+		t.Fatalf("a closed column changed the frame:\n%s", got)
+	}
+}
+
+// TestNotesCommandTogglesWhileABusyTurnRuns pins the command's Reads flag: the
+// column opens and closes mid-turn, and nothing reaches the queue.
+func TestNotesCommandTogglesWhileABusyTurnRuns(t *testing.T) {
+	q := &queueChat{}
+	m, _ := notesModel(t, "a note\n")
+	m.agent = q
+	m.busy = true
+	m.cancel = func(error) {}
+
+	openNotesByCommand(t, m)
+	if len(q.Queued()) != 0 {
+		t.Fatalf("the command queued %v, want nothing", q.Queued())
+	}
+	// While the column is open the line is the filter, so a typed /notes is
+	// search text and never a command. The command's toggle is reached from the
+	// dispatch, and it closes what it opened.
+	if cmds := m.command("/notes"); len(cmds) != 0 {
+		t.Fatalf("the closing /notes asked for %d commands", len(cmds))
+	}
+	if m.notesOpen {
+		t.Fatal("a second /notes left the column open")
+	}
+	if len(q.Queued()) != 0 {
+		t.Fatalf("the closing command queued %v, want nothing", q.Queued())
+	}
+}
+
+// TestNotesColumnRefusesANarrowFrame pins the floor: below 60 columns the door
+// is one notice and opens nothing.
+func TestNotesColumnRefusesANarrowFrame(t *testing.T) {
+	m, _ := notesModel(t, "a note\n")
+	m.cols = 59
+	if cmds := m.key(tui.Key{Name: "alt+n"}); len(cmds) != 0 || m.notesOpen {
+		t.Fatalf("a 59 column frame opened the column: %q", m.notice)
+	}
+	if !m.noticeErr || !strings.Contains(m.notice, "60") {
+		t.Fatalf("notice = %q err=%v, want the column floor named", m.notice, m.noticeErr)
+	}
+	m.cols = 60
+	m.key(tui.Key{Name: "alt+n"})
+	if !m.notesOpen {
+		t.Fatalf("a 60 column frame refused the column: %q", m.notice)
+	}
+}
+
+// TestNotesFilterNarrowsAndTheSelectionTracksIt pins the filter: the line is
+// the query, the rows narrow to the matching titles, and the selection stays
+// inside them as up and down move.
+func TestNotesFilterNarrowsAndTheSelectionTracksIt(t *testing.T) {
+	m, _ := notesModel(t, "grocery list\n", "the deploy plan\n", "another grocery note\n")
+	openNotesColumn(t, m)
+	if got := len(m.noteRows()); got != 3 {
+		t.Fatalf("the empty filter kept %d rows, want 3", got)
+	}
+	typeLine(m, "grocery")
+	m.key(tui.Key{Name: "down"})
+	rows := m.noteRows()
+	if len(rows) != 2 {
+		t.Fatalf("grocery kept %d rows, want 2", len(rows))
+	}
+	if selIn(rows, m.notesSel) != 1 {
+		t.Fatalf("down landed on %d, want the second row", selIn(rows, m.notesSel))
+	}
+	// A narrower query keeps the selection inside it.
+	typeLine(m, " note")
+	rows = m.noteRows()
+	if len(rows) != 1 {
+		t.Fatalf("the narrower query kept %d rows, want 1", len(rows))
+	}
+	if selIn(rows, m.notesSel) != 0 {
+		t.Fatalf("the narrowed selection is %d, want 0", selIn(rows, m.notesSel))
+	}
+	if got := m.notes[rows[0]].Title; got != "another grocery note" {
+		t.Fatalf("the surviving row is %q", got)
+	}
+}
+
+// TestNotesEnterInsertsTheWholeNoteAtTheHeldLinesCaret pins the insert: the held
+// line comes back at its own caret, the note goes in there, the column closes,
+// and the notice names the note.
+func TestNotesEnterInsertsTheWholeNoteAtTheHeldLinesCaret(t *testing.T) {
+	m, _ := notesModel(t, "line one\nline two\n")
+	typeLine(m, "ask: ")
+	openNotesColumn(t, m)
+	if len(m.prompt) != 0 {
+		t.Fatalf("the open column left the line %q, want a filter", string(m.prompt))
+	}
+	m.key(tui.Key{Name: "enter"})
+	if m.notesOpen {
+		t.Fatal("enter left the column open")
+	}
+	if got, want := m.promptText(), "ask: line one\nline two"; got != want {
+		t.Fatalf("the line is %q, want %q", got, want)
+	}
+	if m.noticeErr || m.notice != "line one" {
+		t.Fatalf("notice = %q err=%v, want the note's title", m.notice, m.noticeErr)
+	}
+}
+
+// TestNotesLongNoteFoldsToOnePlaceholder pins the paste rule at the threshold:
+// a note over 512 runes becomes one placeholder, and the placeholder expands to
+// the note in full.
+func TestNotesLongNoteFoldsToOnePlaceholder(t *testing.T) {
+	body := strings.Repeat("n", pasteRunes+1)
+	m, _ := notesModel(t, body+"\n")
+	openNotesColumn(t, m)
+	m.key(tui.Key{Name: "enter"})
+	if len(m.prompt) != 1 || len(m.pastes) != 1 {
+		t.Fatalf("the insert left line %d store %d, want one placeholder", len(m.prompt), len(m.pastes))
+	}
+	if got := m.promptText(); got != body {
+		t.Fatalf("the placeholder expands to %d runes, want %d", len([]rune(got)), len(body))
+	}
+}
+
+// TestNotesLongNoteSendsAsItsRealText pins the send side: a note inserted from
+// the column over the paste threshold reaches the loop as its whole text.
+func TestNotesLongNoteSendsAsItsRealText(t *testing.T) {
+	body := strings.Repeat("word ", 140) + "end"
+	m, _ := notesModel(t, body+"\n")
+	chat := &fakeChat{}
+	m.agent = chat
+	openNotesColumn(t, m)
+	m.key(tui.Key{Name: "enter"})
+	// The line holds one placeholder. Enter sends it, and the read the send asks
+	// for is what the loop answers: the placeholder is spliced back before the
+	// text leaves the view.
+	cmds := m.key(tui.Key{Name: "enter"})
+	if len(cmds) != 1 || cmds[0].Read == nil {
+		t.Fatalf("enter asked for %+v, want one read", cmds)
+	}
+	m.apply(cmds[0].Read())
+	if chat.input != body {
+		t.Fatalf("the loop read %d runes, want the note's %d", len([]rune(chat.input)), len([]rune(body)))
+	}
+}
+
+// TestNotesEscRestoresTheHeldLine pins the hold: esc closes the column and puts
+// the line back exactly, caret included, so a message typed before the column
+// opened is not lost to the search it was not.
+func TestNotesEscRestoresTheHeldLine(t *testing.T) {
+	m, _ := notesModel(t, "a note\n")
+	typeLine(m, "half written")
+	m.key(tui.Key{Name: "left"})
+	m.key(tui.Key{Name: "left"})
+	caret := m.caret
+	openNotesColumn(t, m)
+	typeLine(m, "note")
+	m.key(tui.Key{Name: "esc"})
+	if m.notesOpen {
+		t.Fatal("esc left the column open")
+	}
+	if got := string(m.prompt); got != "half written" {
+		t.Fatalf("the line came back as %q, want the held line", got)
+	}
+	if m.caret != caret {
+		t.Fatalf("the caret came back at %d, want %d", m.caret, caret)
+	}
+}
+
+// TestNotesCtrlNRefusesWhileABusyTurnRuns pins the refusal: the editor takes the
+// terminal, so a turn in flight says so and runs no program.
+func TestNotesCtrlNRefusesWhileABusyTurnRuns(t *testing.T) {
+	m, _ := notesModel(t, "a note\n")
+	openNotesColumn(t, m)
+	m.busy = true
+	m.cancel = func(error) {}
+	if cmds := m.key(tui.Key{Name: "ctrl+n"}); len(cmds) != 0 {
+		t.Fatalf("ctrl+n mid-turn asked for %d commands, want none", len(cmds))
+	}
+	if !m.noticeErr || !strings.Contains(m.notice, "busy") {
+		t.Fatalf("notice = %q err=%v, want the busy sentence", m.notice, m.noticeErr)
+	}
+	if m.notePath != "" {
+		t.Fatalf("a refused ctrl+n set the note path %q", m.notePath)
+	}
+}
+
+// TestNotesEditorRoundTripCreatesANote pins ctrl+n end to end: the program runs
+// with the fresh path, the file the editor wrote joins the list, the new note is
+// the selection, and the notice says it was saved.
+func TestNotesEditorRoundTripCreatesANote(t *testing.T) {
+	t.Setenv("EDITOR", "true")
+	m, dir := notesModel(t, "an old note\n")
+	openNotesColumn(t, m)
+	cmds := m.key(tui.Key{Name: "ctrl+n"})
+	if len(cmds) != 1 || cmds[0].Exec == nil || m.notePath == "" {
+		t.Fatalf("ctrl+n asked for %+v, want one program", cmds)
+	}
+	args := cmds[0].Exec.Args
+	if args[len(args)-1] != m.notePath {
+		t.Fatalf("the editor was given %q, want the fresh note %q", args[len(args)-1], m.notePath)
+	}
+	if !strings.HasPrefix(m.notePath, dir) {
+		t.Fatalf("the fresh note %q is outside %q", m.notePath, dir)
+	}
+	if _, err := os.Stat(m.notePath); !os.IsNotExist(err) {
+		t.Fatalf("ctrl+n created the file itself: %v", err)
+	}
+	if err := os.WriteFile(m.notePath, []byte("a brand new note\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := m.notePath
+	m.apply(tui.Notice{Text: cmds[0].Exec.Done})
+
+	if len(m.notes) != 2 {
+		t.Fatalf("the list holds %d notes, want 2", len(m.notes))
+	}
+	rows := m.noteRows()
+	n := m.notes[rows[selIn(rows, m.notesSel)]]
+	if n.Path != path {
+		t.Fatalf("the selection is %q, want the new note %q", n.Path, path)
+	}
+	if n.Title != "a brand new note" {
+		t.Fatalf("the new note's title is %q", n.Title)
+	}
+	if m.noticeErr || m.notice != "note saved" {
+		t.Fatalf("notice = %q err=%v, want the saved sentence", m.notice, m.noticeErr)
+	}
+}
+
+// TestNotesEditorEmptyFileIsRemoved pins the other half of the round trip: an
+// empty file is removed and no empty note joins the list.
+func TestNotesEditorEmptyFileIsRemoved(t *testing.T) {
+	t.Setenv("EDITOR", "true")
+	m, _ := notesModel(t, "an old note\n")
+	openNotesColumn(t, m)
+	cmds := m.key(tui.Key{Name: "ctrl+n"})
+	path := m.notePath
+	m.apply(tui.Notice{Text: cmds[0].Exec.Done})
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the empty note survived: %v", err)
+	}
+	if len(m.notes) != 1 {
+		t.Fatalf("the list holds %d notes, want the one it had", len(m.notes))
+	}
+	if m.noticeErr {
+		t.Fatalf("the empty note is an error notice: %q", m.notice)
+	}
+}
+
+// TestNotesListRereadsAfterTheEditor pins the second read: a note another
+// program added while the column was open shows up when the editor returns, and
+// one deleted outside the column leaves.
+func TestNotesListRereadsAfterTheEditor(t *testing.T) {
+	t.Setenv("EDITOR", "true")
+	m, dir := notesModel(t, "first note\n", "second note\n")
+	openNotesColumn(t, m)
+	added := notesWrite(t, dir, "20261209-090000", "written elsewhere\n", 2*time.Hour)
+	old := m.notes[0].Path
+
+	cmds := m.key(tui.Key{Name: "ctrl+n"})
+	if err := os.WriteFile(m.notePath, []byte("kept\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	m.apply(tui.Notice{Text: cmds[0].Exec.Done})
+
+	var seen []string
+	for _, n := range m.notes {
+		seen = append(seen, filepath.Base(n.Path))
+	}
+	if !strings.Contains(strings.Join(seen, ","), filepath.Base(added)) {
+		t.Fatalf("the note written elsewhere is missing: %v", seen)
+	}
+	if strings.Contains(strings.Join(seen, ","), filepath.Base(old)) {
+		t.Fatalf("the deleted note is still listed: %v", seen)
+	}
+}
+
+// TestNotesColumnKeepsEveryRowColsCellsWide pins the geometry: with the column
+// open every row of the frame is exactly cols cells wide, the main content is
+// clipped to what the column leaves, and the column takes
+// min(max(cols/3, 20), 36) cells with one cell of gap.
+func TestNotesColumnKeepsEveryRowColsCellsWide(t *testing.T) {
+	for _, cols := range []int{60, 80, 120} {
+		m, _ := notesModel(t, "a note with a long enough title to run past the column\n")
+		m.cols = cols
+		openNotesColumn(t, m)
+		for y, r := range m.frame() {
+			if got := segment.SegCells(r.segs); got != cols {
+				t.Fatalf("%d cols: row %d is %d cells, want %d", cols, y, got, cols)
+			}
+		}
+		if want := min(max(cols/3, notesColMin), notesColMax); m.notesCols() != want {
+			t.Fatalf("%d cols: column is %d cells, want %d", cols, m.notesCols(), want)
+		}
+		// The column's own rows are the column's width each.
+		for y, r := range m.notesColRows(m.notesCols(), 6) {
+			if got := segment.SegCells(r); got != m.notesCols() {
+				t.Fatalf("%d cols: column row %d is %d cells, want %d", cols, y, got, m.notesCols())
+			}
+		}
+	}
+}
+
+// TestNotesColumnPaintsItsRows pins what the column shows: the header names the
+// count and the keys, a row per note, the selected row on the focus ground, and
+// one dim row when the store is empty.
+func TestNotesColumnPaintsItsRows(t *testing.T) {
+	m, _ := notesModel(t, "alpha note\n", "beta note\n")
+	openNotesColumn(t, m)
+	rows := m.notesColRows(m.notesCols(), 6)
+	head := plainRow(rows[0])
+	if !strings.Contains(head, "notes 2") || !strings.Contains(head, "ctrl+n") {
+		t.Fatalf("header = %q, want the count and the keys", head)
+	}
+	// The list is newest first, so the first row is the note the store ranks
+	// first and the selection starts on it.
+	first := m.notes[0].Title
+	sel := rows[1]
+	if !sameString(plainRow(sel), " "+first) {
+		t.Fatalf("selected row = %q, want %s", plainRow(sel), first)
+	}
+	if sel[0].BG != th.Palette.RailFocusBG {
+		t.Fatalf("the selected row's ground is not the focus ground")
+	}
+
+	empty, _ := notesModel(t)
+	openNotesColumn(t, empty)
+	erows := empty.notesColRows(empty.notesCols(), 6)
+	if got := strings.TrimSpace(plainRow(erows[1])); got != "no notes yet" {
+		t.Fatalf("empty store row = %q, want the one notice row", got)
+	}
+}
+
+// sameString trims the padding off a painted row and compares it whole.
+func sameString(got, want string) bool {
+	return strings.TrimRight(got, " ") == want
+}
+
+// TestNotesHiddenBelowTheFloorKeepsEveryRowColsCellsWide pins the paint rule the
+// door alone could not: a resize under 60 columns leaves the column open in
+// state and paints no column, so every frame row is exactly cols cells wide and
+// the frame still builds. A resize back over the floor paints the column again.
+func TestNotesHiddenBelowTheFloorKeepsEveryRowColsCellsWide(t *testing.T) {
+	m, _ := notesModel(t, "a note\n")
+	m.cols = 100
+	openNotesColumn(t, m)
+	wide := m.view()
+
+	for _, cols := range []int{59, 40, 20, 10} {
+		m.cols = cols
+		if !m.notesOpen {
+			t.Fatalf("%d cols: the column left the state, want it open and hidden", cols)
+		}
+		if !m.notesHidden() {
+			t.Fatalf("%d cols: the column does not report itself hidden", cols)
+		}
+		for y, r := range m.frame() {
+			if got := segment.SegCells(r.segs); got != cols {
+				t.Fatalf("%d cols: row %d is %d cells, want %d", cols, y, got, cols)
+			}
+		}
+		if lines := strings.Split(strings.TrimSuffix(m.view(), "\n"), "\n"); len(lines) != m.rows {
+			t.Fatalf("%d cols: the frame painted %d rows, want %d", cols, len(lines), m.rows)
+		}
+		// The footer says the column is standing down, until the row is too
+		// narrow to carry the words at all.
+		if label := "notes hidden"; cols >= 40 && !strings.Contains(m.view(), label) {
+			t.Errorf("%d cols: the footer does not say the column is hidden", cols)
+		}
+	}
+
+	m.cols = 100
+	if m.notesHidden() {
+		t.Fatal("the column is still hidden at 100 columns")
+	}
+	if got := m.view(); got != wide {
+		t.Fatalf("the column did not come back after the resize:\n%s", got)
+	}
+}
+
+// TestNotesHeldLineKeepsItsPasteBlock pins the hold's other half: a placeholder
+// rune is only a rune while its block lives, so the held line carries its store
+// with it and esc restores the exact pre-open line, caret and pastes.
+func TestNotesHeldLineKeepsItsPasteBlock(t *testing.T) {
+	body := strings.Repeat("word ", 200)
+	m, _ := notesModel(t, "a note\n")
+	m.pasteText(body)
+	typeLine(m, " and tail")
+	m.key(tui.Key{Name: "left"})
+	before, caret := append([]rune(nil), m.prompt...), m.caret
+	if want := 1000 + len(" and tail"); utf8.RuneCountInString(m.promptText()) != want {
+		t.Fatalf("the line reads %d runes before the open, want %d", utf8.RuneCountInString(m.promptText()), want)
+	}
+
+	openNotesColumn(t, m)
+	if len(m.prompt) != 0 || len(m.pastes) != 0 {
+		t.Fatalf("the open column left line %d store %d, want an empty filter", len(m.prompt), len(m.pastes))
+	}
+	m.key(tui.Key{Name: "esc"})
+
+	if string(m.prompt) != string(before) {
+		t.Fatalf("the prompt came back as %q, want %q", string(m.prompt), string(before))
+	}
+	if m.caret != caret {
+		t.Fatalf("the caret came back at %d, want %d", m.caret, caret)
+	}
+	if len(m.pastes) != 1 {
+		t.Fatalf("the store came back with %d blocks, want the one it held", len(m.pastes))
+	}
+	if got := utf8.RuneCountInString(m.promptText()); got != 1000+len(" and tail") {
+		t.Fatalf("the restored line reads %d runes, want the block and the tail", got)
+	}
+	if !strings.HasPrefix(m.promptText(), body) {
+		t.Fatalf("the restored block is not the block that was pasted")
+	}
+}
+
+// TestNotesInsertLandsBesideALivePlaceholder pins the same rule on enter: the
+// note goes in beside the held placeholder and the held block is live, so
+// promptText carries both the block's text and the note.
+func TestNotesInsertLandsBesideALivePlaceholder(t *testing.T) {
+	body := strings.Repeat("word ", 200)
+	m, _ := notesModel(t, "the note text\n")
+	m.pasteText(body)
+	openNotesColumn(t, m)
+	m.key(tui.Key{Name: "enter"})
+
+	got := m.promptText()
+	if !strings.HasPrefix(got, body) {
+		t.Fatalf("the line reads %q, want the block first", got)
+	}
+	if !strings.HasSuffix(got, "the note text") {
+		t.Fatalf("the note did not land beside the block: %q", got)
+	}
+	if want := 1000 + len("the note text"); utf8.RuneCountInString(got) != want {
+		t.Fatalf("the line reads %d runes, want %d", utf8.RuneCountInString(got), want)
+	}
+	if len(m.pastes) != 1 {
+		t.Fatalf("the store holds %d blocks, want the held one", len(m.pastes))
+	}
+}
+
+// TestNotesRowsAreClippedAndTheCaretSurvives pins the clip: the main content is
+// cut to what the column leaves and the caret cell is kept only where it lands
+// in the main content.
+func TestNotesRowsAreClippedAndTheCaretSurvives(t *testing.T) {
+	m, _ := notesModel(t, "a note\n")
+	typeLine(m, "a long line typed into the field")
+	openNotesColumn(t, m)
+	// The filter line is the line now, so its caret is inside the main content.
+	frame := m.frame()
+	found := false
+	for _, r := range frame {
+		if r.caret >= 0 {
+			found = true
+			if r.caret >= m.cols-m.notesCols()-1 {
+				t.Fatalf("the caret landed at %d, inside the column", r.caret)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the open column lost the caret row")
+	}
+	// A line longer than the main content keeps a row of cols cells.
+	if got, want := cells.Cells(m.view()), m.cols; got < want {
+		t.Fatalf("the view is narrower than the frame")
+	}
+}
