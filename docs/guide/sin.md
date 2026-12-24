@@ -87,7 +87,7 @@ The session picker owns the keys at `/session` and at `--resume`. It lists the l
 
 The annotate mode owns the keys while it is open, and swallows every other key. The annotate mode section below carries them.
 
-The notes column owns the keys while it is open, at `alt+n` or `/notes`. Every other key edits the line, which is the column's filter.
+The notes column owns the keys while it is open. `alt+n` or `/notes` opens it from a closed frame, `esc` and `alt+n` close it, and every other key edits the line, which is the column's filter.
 
 | key | what it does |
 | --- | --- |
@@ -212,9 +212,9 @@ A paste longer than 512 characters lands as one placeholder painted `[pasted N c
 
 ## The notes column
 
-The notes column is a side panel of your own note files, for a snippet you want to paste into a line without leaving the frame. `/notes` or `alt+n` opens it, and either closes it again. The notes live in `<state>/notes/<workspace>/`, beside the sessions tree and outside the pruner's walk, so a note is never state to delete.
+The notes column is a side panel of your own note files, for a snippet you want to paste into a line without leaving the frame. `alt+n` or `/notes` opens it from a closed frame, and `alt+n` or `esc` closes it. While the column is open the line is its filter, so a typed `/notes` becomes filter text and closes nothing. The notes live in `<state>/notes/<workspace>/`, beside the sessions tree and outside the pruner's walk, so a note is never state to delete.
 
-While the column is open, the line is its filter. The rows are filtered by note title, and the title is the first non-empty line of the file, cut at 80 runes. `up` and `down` move the selection, and `enter` inserts the whole note into the line and closes the column. The note is read from disk at that moment, so an edit made since the column opened is what lands. A note over 512 characters folds to one `[pasted N characters]` placeholder, the same way a bracketed paste of that size does.
+The rows are filtered by note title, and the title is the first non-empty line of the file, cut at 80 runes. `up` and `down` move the selection, and `enter` inserts the whole note into the line and closes the column. The note is read from disk at that moment, so an edit made since the column opened is what lands. A note over 512 characters folds to one `[pasted N characters]` placeholder, the same way a bracketed paste of that size does.
 
 `ctrl+n` opens a fresh note in `$EDITOR`. The file is named from the clock, `20261224-125301.md`, and the editor creates it. A note left empty is removed and joins no row, and a note with text joins the list with the selection on it. A turn in flight refuses `ctrl+n` with the busy notice.
 
