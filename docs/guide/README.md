@@ -16,6 +16,7 @@ A new reader takes [Sessions](sessions.md), then [Panes](panes.md), then
 | [Copy](copy.md) | How do I copy a pane's output to my clipboard? |
 | [Layouts](layouts.md) | How do I save a session's shape, or pick a preset? |
 | [Dashboard](dashboard.md) | How do I pick a pane by what the table says? |
+| [Pet](pet.md) | How do I see what every pane is doing as one creature each? |
 | [Shelf](shelf.md) | How do I take a pane off the grid and bring it back? |
 | [Palette](palette.md) | How do I run any action from one filter? |
 | [Message log](message-log.md) | How does a pane tell another pane what happened? |

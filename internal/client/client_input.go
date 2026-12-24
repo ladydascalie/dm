@@ -137,6 +137,8 @@ func (t *tui) overlayRoute() (inputRoute, bool) {
 		return inputRoute{key: t.switcherKey}, true
 	case t.cp != nil:
 		return inputRoute{key: t.commandPaletteKey}, true
+	case t.pet != nil:
+		return inputRoute{key: t.petKey}, true
 	case t.mode == "help":
 		return inputRoute{key: t.keymapKey, mouse: t.keymapWheel}, true
 	case t.mode == "box":

@@ -138,6 +138,7 @@ before it cuts a key.
 | `S` | synchronize panes |
 | `ctrl+g` | toggle secret redaction; it is not a security control |
 | `a` | dashboard: every pane in a full-screen table |
+| `T` | pet screen: one creature per pane, drawn from its state |
 | `m` | message log: the session's entries as a floating pane |
 | `N` | message log opened on the `notify/` entries, the notification filter on |
 | `U` | the URL the session daemon serves the page on, with its QR code, in a temporary float |

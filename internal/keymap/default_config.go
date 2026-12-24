@@ -86,6 +86,7 @@ keymap "main" {
     "synchronize-panes" "S" help "Session"
     "toggle-secrets" "ctrl+g" help "Session"
     "switcher" "a"
+    "pet" "T"
     "picker" "s"
     "command-palette" "K"
     "rename-workspace" "r"
