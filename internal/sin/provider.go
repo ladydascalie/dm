@@ -60,10 +60,13 @@ type FunctionCall struct {
 
 // Usage is what the provider measured for one call.
 type Usage struct {
-	PromptTokens        int                `json:"prompt_tokens"`
-	CompletionTokens    int                `json:"completion_tokens"`
-	TotalTokens         int                `json:"total_tokens"`
-	Cost                float64            `json:"cost"`
+	PromptTokens     int     `json:"prompt_tokens"`
+	CompletionTokens int     `json:"completion_tokens"`
+	TotalTokens      int     `json:"total_tokens"`
+	Cost             float64 `json:"cost"`
+	// CostUnknown marks a custom provider that reported no price. Persisting it
+	// keep the meter from billing an unknown amount as $0.
+	CostUnknown         bool               `json:"cost_unknown,omitempty"`
 	CachedTokens        int                `json:"cached_tokens,omitempty"`
 	PromptTokensDetails *PromptTokenDetail `json:"prompt_tokens_details,omitempty"`
 }
@@ -110,7 +113,7 @@ type HostOrder interface {
 	Order(ctx context.Context, model string) (slugs []string, rows []RouteHost, err error)
 }
 
-// Client speaks one provider: OpenRouter chat completions over SSE.
+// Client speaks one provider: chat completions over SSE.
 type Client struct {
 	// Key is the provider key. A session reads it through KeyOf and writes it
 	// through SetKeyId, because a turn goroutine reads it while the key path can
@@ -131,11 +134,35 @@ type Client struct {
 	// OpenRouter, which is also what a failed lookup does: routing costs money,
 	// never a turn.
 	Router HostOrder
+	// custom selects the native-provider path. It never inherits Config.Key.
+	custom bool
 }
 
 // NewClient builds a client from the resolved config.
 func NewClient(cfg Config) *Client {
-	return &Client{Key: cfg.Key, Model: cfg.Model, mu: &sync.RWMutex{}, HTTP: &http.Client{}, URL: defaultEndpoint}
+	c := &Client{Key: cfg.Key, Model: cfg.Model, mu: &sync.RWMutex{}, HTTP: &http.Client{}, URL: defaultEndpoint}
+	if cfg.ProviderURL != "" {
+		c.Key = cfg.ProviderKey
+		c.URL = providerChatEndpoint(cfg.ProviderURL)
+		c.custom = true
+	}
+	return c
+}
+
+// providerChatEndpoint appends the chat route to an API base. Empty is the
+// existing OpenRouter endpoint, byte for byte.
+func providerChatEndpoint(base string) string {
+	if base == "" {
+		return defaultEndpoint
+	}
+	return strings.TrimRight(base, "/") + "/chat/completions"
+}
+
+func (c *Client) providerName() string {
+	if c.custom {
+		return "custom provider"
+	}
+	return "openrouter"
 }
 
 // literalModelMu guards the model and the key of a client built as a literal: a
@@ -252,7 +279,9 @@ func (c *Client) once(ctx context.Context, msgs []Message, tools []ToolDecl, sin
 	if err != nil {
 		return nil, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.KeyOf())
+	if !c.custom || c.KeyOf() != "" {
+		req.Header.Set("Authorization", "Bearer "+c.KeyOf())
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("X-Title", "sin")
@@ -262,32 +291,50 @@ func (c *Client) once(ctx context.Context, msgs []Message, tools []ToolDecl, sin
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		return nil, nil, &netError{err: err}
+		return nil, nil, &netError{provider: c.providerName(), err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, nil, &httpError{status: resp.StatusCode, body: strings.TrimSpace(string(b))}
+		return nil, nil, &httpError{provider: c.providerName(), status: resp.StatusCode, body: strings.TrimSpace(string(b))}
 	}
 
-	return readStream(resp.Body, sink)
+	msg, usage, err := readProviderStream(resp.Body, sink, c.providerName())
+	if err != nil && c.custom && !strings.HasPrefix(err.Error(), "custom provider:") {
+		return nil, nil, fmt.Errorf("custom provider: %w", err)
+	}
+	return msg, usage, err
 }
 
 // httpError is a non-200 answer: the provider heard the request and refused it.
 type httpError struct {
-	status int
-	body   string
+	provider string
+	status   int
+	body     string
 }
 
 func (e *httpError) Error() string {
-	return fmt.Sprintf("openrouter %d: %s", e.status, e.body)
+	provider := e.provider
+	if provider == "" {
+		provider = "openrouter"
+	}
+	return fmt.Sprintf("%s %d: %s", provider, e.status, e.body)
 }
 
 // netError is a request that never got an answer: the transport failed.
-type netError struct{ err error }
+type netError struct {
+	provider string
+	err      error
+}
 
-func (e *netError) Error() string { return "openrouter: " + e.err.Error() }
+func (e *netError) Error() string {
+	provider := e.provider
+	if provider == "" {
+		provider = "openrouter"
+	}
+	return provider + ": " + e.err.Error()
+}
 func (e *netError) Unwrap() error { return e.err }
 
 // retryable says whether the same request may be sent again. 429 and 5xx are
@@ -348,7 +395,7 @@ func (c *Client) request(ctx context.Context, msgs []Message, tools []ToolDecl) 
 // provider with HTTP 400, which is why the guard filters endpoints and pins the
 // order instead.
 func (c *Client) routeOrder(ctx context.Context) map[string]any {
-	if c.Router == nil {
+	if c.custom || c.Router == nil {
 		return nil
 	}
 	if _, shipped := c.Router.(*Router); shipped && c.URL != "" && c.URL != defaultEndpoint {
@@ -449,9 +496,10 @@ func imageDataURL(path string) (string, error) {
 type chunk struct {
 	Choices []struct {
 		Delta struct {
-			Content   string `json:"content"`
-			Reasoning string `json:"reasoning"`
-			ToolCalls []struct {
+			Content          string `json:"content"`
+			Reasoning        string `json:"reasoning"`
+			ReasoningContent string `json:"reasoning_content"`
+			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Function struct {
@@ -470,6 +518,10 @@ type chunk struct {
 }
 
 func readStream(r io.Reader, sink StreamSink) (*Message, *Usage, error) {
+	return readProviderStream(r, sink, "openrouter")
+}
+
+func readProviderStream(r io.Reader, sink StreamSink, provider string) (*Message, *Usage, error) {
 	out := &Message{Role: "assistant"}
 	calls := map[int]*ToolCall{}
 	var usage *Usage
@@ -496,20 +548,27 @@ func readStream(r io.Reader, sink StreamSink) (*Message, *Usage, error) {
 			return nil, nil, fmt.Errorf("bad stream chunk: %w", err)
 		}
 		if ch.Error != nil {
-			return nil, nil, fmt.Errorf("openrouter: %s", ch.Error.Message)
+			return nil, nil, fmt.Errorf("%s: %s", provider, ch.Error.Message)
 		}
 		if ch.Usage != nil {
 			usage = ch.Usage
+			if provider != "openrouter" && usage.Cost == 0 {
+				usage.CostUnknown = true
+			}
 		}
 		if len(ch.Choices) == 0 {
 			continue
 		}
 
 		d := ch.Choices[0].Delta
-		if d.Reasoning != "" {
-			out.Reasoning += d.Reasoning
+		reasoning := d.Reasoning
+		if provider == "custom provider" && reasoning == "" {
+			reasoning = d.ReasoningContent
+		}
+		if reasoning != "" {
+			out.Reasoning += reasoning
 			if sink.Think != nil {
-				sink.Think(d.Reasoning)
+				sink.Think(reasoning)
 			}
 		}
 		if d.Content != "" {

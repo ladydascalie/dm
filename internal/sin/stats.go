@@ -15,30 +15,32 @@ import (
 
 // Stats is one session's timetable.
 type Stats struct {
-	models     []string
-	turns      []*turnStats
-	tools      map[string]*toolStats
-	in         int
-	out        int
-	cost       float64
-	first      time.Time
-	wall       time.Duration
-	modelCalls int
-	locals     int
-	surface    surface
-	folds      int
-	fails      []failure
+	models      []string
+	turns       []*turnStats
+	tools       map[string]*toolStats
+	in          int
+	out         int
+	cost        float64
+	costUnknown bool
+	first       time.Time
+	wall        time.Duration
+	modelCalls  int
+	locals      int
+	surface     surface
+	folds       int
+	fails       []failure
 }
 
 type turnStats struct {
-	n      int
-	start  time.Time
-	end    time.Time
-	prompt string
-	events []*event
-	in     int
-	out    int
-	cost   float64
+	n           int
+	start       time.Time
+	end         time.Time
+	prompt      string
+	events      []*event
+	in          int
+	out         int
+	cost        float64
+	costUnknown bool
 	// trace is the trace id of the turn, read off the records it wrote. Empty
 	// for a turn that ran with no endpoint, which is what an untraced session
 	// writes: no trace field at all.
@@ -70,17 +72,18 @@ type surface struct {
 }
 
 type event struct {
-	kind  string // model, tool, local
-	name  string
-	at    time.Time
-	dur   time.Duration
-	args  string
-	text  string
-	in    int
-	out   int
-	cost  float64
-	size  int
-	fixed int
+	kind        string // model, tool, local
+	name        string
+	at          time.Time
+	dur         time.Duration
+	args        string
+	text        string
+	in          int
+	out         int
+	cost        float64
+	costUnknown bool
+	size        int
+	fixed       int
 }
 
 type toolStats struct {
@@ -200,6 +203,7 @@ func BuildStats(recs []Record) *Stats {
 			st.in += r.Usage.PromptTokens
 			st.out += r.Usage.CompletionTokens
 			st.cost += r.Usage.Cost
+			st.costUnknown = st.costUnknown || r.Usage.CostUnknown
 			fixed := 0
 			if r.Chars != nil {
 				total := r.Chars.Sys + r.Chars.Tools + r.Chars.Msgs
@@ -219,12 +223,14 @@ func BuildStats(recs []Record) *Stats {
 				lastModel.in = r.Usage.PromptTokens
 				lastModel.out = r.Usage.CompletionTokens
 				lastModel.cost = r.Usage.Cost
+				lastModel.costUnknown = r.Usage.CostUnknown
 				lastModel.fixed = fixed
 			}
 			if cur != nil {
 				cur.in += r.Usage.PromptTokens
 				cur.out += r.Usage.CompletionTokens
 				cur.cost += r.Usage.Cost
+				cur.costUnknown = cur.costUnknown || r.Usage.CostUnknown
 			}
 
 		case "fail":
@@ -358,7 +364,7 @@ func (s *Stats) Render(w io.Writer, id string) {
 
 	fmt.Fprintf(w, "wall %s · %s in turns · model %s · tools %s\n",
 		dur(v.Totals.Wall), dur(v.Totals.Active), dur(v.Totals.ModelTime), dur(v.Totals.ToolTime))
-	fmt.Fprintf(w, "%s in / %s out · $%.5f\n", comma(v.Totals.In), comma(v.Totals.Out), v.Totals.Cost)
+	fmt.Fprintf(w, "%s in / %s out · %s\n", comma(v.Totals.In), comma(v.Totals.Out), timelineCost(v.Totals.Cost, v.Totals.CostUnknown))
 
 	// A failure is the one thing a reader needs without the log: the count so
 	// the shape is plain, and the last three so the cause is too.
@@ -407,8 +413,8 @@ func (s *Stats) Render(w io.Writer, id string) {
 		// into a backend's search. An untraced turn prints no column at all,
 		// which is the same rule the model row follows for a log that names no
 		// model.
-		line := fmt.Sprintf("turn %d · %s · %s · $%.5f",
-			t.N, t.Start.Local().Format("15:04:05"), dur(t.Dur), t.Cost)
+		line := fmt.Sprintf("turn %d · %s · %s · %s",
+			t.N, t.Start.Local().Format("15:04:05"), dur(t.Dur), timelineCost(t.Cost, t.CostUnknown))
 		if t.Trace != "" {
 			line += " · trace " + t.Trace
 		}
@@ -450,13 +456,20 @@ func (s *Stats) Render(w io.Writer, id string) {
 	_ = tw.Flush()
 }
 
+func timelineCost(cost float64, unknown bool) string {
+	if unknown {
+		return "cost not reported"
+	}
+	return fmt.Sprintf("$%.5f", cost)
+}
+
 func detail(e TimelineEvent) string {
 	switch e.Kind {
 	case "model":
 		if e.Fixed > 0 {
-			return fmt.Sprintf("%s in (%s fixed) → %s out   $%.5f", comma(e.In), comma(e.Fixed), comma(e.Out), e.Cost)
+			return fmt.Sprintf("%s in (%s fixed) → %s out   %s", comma(e.In), comma(e.Fixed), comma(e.Out), timelineCost(e.Cost, e.CostUnknown))
 		}
-		return fmt.Sprintf("%s in → %s out   $%.5f", comma(e.In), comma(e.Out), e.Cost)
+		return fmt.Sprintf("%s in → %s out   %s", comma(e.In), comma(e.Out), timelineCost(e.Cost, e.CostUnknown))
 	case "local":
 		return fmt.Sprintf("%s out", size(e.Size))
 	case "fold":

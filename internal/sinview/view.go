@@ -33,6 +33,20 @@ type chat interface {
 	TurnTyped(ctx context.Context, input, typed string, images []string) error
 }
 
+// providerAwareness lets the frame refuse OpenRouter-only commands before any
+// catalog, key or host request is built.
+type providerAwareness interface {
+	CustomProvider() bool
+}
+
+func customCommandRefusal(c chat, command string) (string, bool) {
+	p, ok := c.(providerAwareness)
+	if ok && p.CustomProvider() {
+		return command + " is unavailable with a custom provider in this increment", true
+	}
+	return "", false
+}
+
 // promptter is a loop that can read back what every call sends: the preamble,
 // the context files and the skill advertisement as one message.
 type promptter interface {
@@ -1892,6 +1906,10 @@ func (m *model) showRoute() []tui.Cmd {
 		m.notice, m.noticeErr = "no session open", true
 		return nil
 	}
+	if why, custom := customCommandRefusal(m.agent, "/route"); custom {
+		m.notice, m.noticeErr = why, true
+		return nil
+	}
 	r, ok := m.agent.(router)
 	if !ok {
 		m.notice, m.noticeErr = "this session has no router: it runs without a key", true
@@ -1930,6 +1948,10 @@ func (m *model) applyRoute(t routeTable) {
 func (m *model) showReroute() []tui.Cmd {
 	if m.agent == nil {
 		m.notice, m.noticeErr = "no session open", true
+		return nil
+	}
+	if why, custom := customCommandRefusal(m.agent, "/reroute"); custom {
+		m.notice, m.noticeErr = why, true
 		return nil
 	}
 	r, ok := m.agent.(router)
@@ -1980,6 +2002,10 @@ func rerouteNotice(t sin.RouteTable) string {
 func (m *model) setRouteFloor(arg string) {
 	if m.agent == nil {
 		m.notice, m.noticeErr = "no session open", true
+		return
+	}
+	if why, custom := customCommandRefusal(m.agent, "/route-floor"); custom {
+		m.notice, m.noticeErr = why, true
 		return
 	}
 	r, ok := m.agent.(router)

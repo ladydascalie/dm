@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -23,7 +24,14 @@ const DefaultModel = "deepseek/deepseek-v4.1-flash-1017"
 // Config is everything the core needs. Nothing here is a plugin point.
 type Config struct {
 	Model string
-	Key   string
+	// Key is the OpenRouter key. It is never used for a custom provider.
+	Key string
+	// ProviderURL is an OpenAI-compatible API base. Empty selects OpenRouter.
+	ProviderURL string
+	// ProviderKey is the optional custom-provider key. It is resolved only when
+	// ProviderURL is set, and never falls back to Key.
+	ProviderKey     string
+	ProviderKeyFrom string
 	// Keys is the keys block sin.kdl carries, in file order: the named keys a
 	// session may switch between. Each entry holds a secret, so KeyNames is the
 	// same list without the values and a view lists that one.
@@ -208,11 +216,13 @@ type KeyEntry struct {
 // fileSettings is what sin.kdl in dm's config directory may set. Env wins over
 // it, so a one-off run never needs an edit.
 type fileSettings struct {
-	Model      string
-	TurnLimit  *int
-	Rounds     *int
-	RouteFloor *int
-	Runtime    string
+	Model       string
+	ProviderURL string
+	ProviderKey string
+	TurnLimit   *int
+	Rounds      *int
+	RouteFloor  *int
+	Runtime     string
 	// MCPConfig moves the MCP file a run reads.
 	MCPConfig string
 	// StateDaysKept is the pruner's window, in days. Nil is a file that names
@@ -249,6 +259,14 @@ func LoadConfig() (Config, error) {
 	}
 	if fs.Model != "" {
 		c.Model = fs.Model
+	}
+	c.ProviderURL = fs.ProviderURL
+	if raw := os.Getenv("SIN_PROVIDER_URL"); raw != "" {
+		base, err := parseProviderURL(raw)
+		if err != nil {
+			return refuseLoad(c, &ConfigError{Err: fmt.Errorf("SIN_PROVIDER_URL %w", err)})
+		}
+		c.ProviderURL = base
 	}
 	if fs.RouteFloor != nil {
 		c.RouteFloor = *fs.RouteFloor
@@ -310,19 +328,70 @@ func LoadConfig() (Config, error) {
 	// The window resolves last, because it belongs to the final model. Nothing
 	// folds on it: the meter measures a prompt against it and the header warns,
 	// so the conversation is the operator's to spend.
-	c.Window = CatWindow(ModelsCachePath(), c.Model)
+	if c.ProviderURL == "" {
+		c.Window = CatWindow(ModelsCachePath(), c.Model)
+	}
 	if os.Getenv("SIN_BUDGET") != "" {
 		// The setting named a fold threshold the harness no longer has. Saying
 		// so beats ignoring a number someone still believes in.
 		fmt.Fprintf(os.Stderr, "sin: SIN_BUDGET is no longer read; sin warns on the model's window instead of folding\n")
 	}
 
+	if c.ProviderURL != "" {
+		raw := os.Getenv("SIN_PROVIDER_KEY")
+		from := "SIN_PROVIDER_KEY"
+		if raw == "" {
+			raw = fs.ProviderKey
+			from = filepath.Join(dir, configName) + " (provider-key)"
+		}
+		key, err := resolveSecret(raw)
+		if err != nil {
+			return c, err
+		}
+		c.ProviderKey = key
+		if key != "" {
+			c.ProviderKeyFrom = from
+		}
+		return c, nil
+	}
 	key, name, from, err := apiKey(dir, fs)
 	if err != nil {
 		return c, err
 	}
 	c.Key, c.KeyName, c.KeyFrom = key, name, from
 	return c, nil
+}
+
+// CustomProvider reports whether calls go to an OpenAI-compatible base instead
+// of OpenRouter.
+func (c Config) CustomProvider() bool { return c.ProviderURL != "" }
+
+// parseProviderURL validates and normalizes an OpenAI-compatible API base.
+// Empty selects OpenRouter. A base keeps its path, so /v1 becomes
+// /v1/chat/completions when the client builds its endpoint.
+func parseProviderURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("is not a valid URL: %q", raw)
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("wants an http or https URL, got %q", raw)
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return "", fmt.Errorf("wants a host, got %q", raw)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("must not carry user information: %q", raw)
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
+		return "", fmt.Errorf("must not carry a query or fragment: %q", raw)
+	}
+	return strings.TrimRight(u.String(), "/"), nil
 }
 
 // keyNamesOf is the block's names in file order, which is the order the
@@ -486,7 +555,7 @@ func parseSettings(src string) (fileSettings, error) {
 			return fs, refusal(t.Line, "budget is gone: sin warns on the model's window and folds only when you ask")
 		}
 		switch t.Value {
-		case "model", "turn-limit", "rounds", "state-days-kept", "route-context", "runtime", "mcp-config", "skills-hide", "keys", "default-key":
+		case "model", "provider-url", "provider-key", "turn-limit", "rounds", "state-days-kept", "route-context", "runtime", "mcp-config", "skills-hide", "keys", "default-key":
 		default:
 			return fs, refusal(t.Line, "unknown node %q", t.Value)
 		}
@@ -637,6 +706,22 @@ func setSetting(fs *fileSettings, name string, v kdl.Token) error {
 		}
 		fs.DefaultKey = v.Value
 		fs.DefaultKeySet = true
+		return nil
+	case "provider-url":
+		if v.Kind != kdl.String {
+			return refusal(v.Line, "%s wants a string, got %q", name, v.Value)
+		}
+		base, err := parseProviderURL(v.Value)
+		if err != nil {
+			return refusal(v.Line, "%s %v", name, err)
+		}
+		fs.ProviderURL = base
+		return nil
+	case "provider-key":
+		if v.Kind != kdl.String {
+			return refusal(v.Line, "%s wants a string, got %q", name, v.Value)
+		}
+		fs.ProviderKey = v.Value
 		return nil
 	case "mcp-config":
 		if v.Kind != kdl.String {

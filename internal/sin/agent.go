@@ -253,7 +253,7 @@ func NewAgent(cfg Config, log *Session, o Options) *Agent {
 	// switch keeps the session and its router. A keyless run has nothing to
 	// ask with, so it routes nothing rather than fetching into a refusal.
 	a.floor = cfg.RouteFloor
-	if cfg.Key != "" {
+	if cfg.ProviderURL == "" && cfg.Key != "" {
 		a.client.Router = &Router{Key: cfg.Key, Floor: cfg.RouteFloor}
 	}
 	mcp, mcpNote := mcpForBuild(o.MCP)
@@ -338,6 +338,13 @@ func (a *Agent) SetGate(on bool) error {
 // the key path can switch it, so both go through the client's lock.
 func (a *Agent) Model() string { return a.client.ModelOf() }
 
+// CustomProvider reports whether this session uses a native provider.
+func (a *Agent) CustomProvider() bool {
+	return a != nil && a.client != nil && a.client.custom
+}
+
+const customProviderCommandRefusal = " is unavailable with a custom provider in this increment"
+
 // SetModel switches the model for the rest of the session. Nothing is written
 // to a config: the next start reads the model the file names.
 func (a *Agent) SetModel(id string) { a.client.SetModelId(id) }
@@ -371,6 +378,9 @@ func (a *Agent) KeyNames() []string {
 func (a *Agent) SetKey(name string) error {
 	a.keysMu.Lock()
 	defer a.keysMu.Unlock()
+	if a.CustomProvider() {
+		return errors.New("/key" + customProviderCommandRefusal)
+	}
 	if len(a.keys) == 0 {
 		return errors.New("no keys block in sin.kdl")
 	}
@@ -464,6 +474,9 @@ func (a *Agent) RouteFloor() int {
 // no router has nothing to move and refuses: the floor is a routing knob, and
 // a keyless run routes nothing.
 func (a *Agent) SetRouteFloor(floor int) error {
+	if a.CustomProvider() {
+		return errors.New("/route-floor" + customProviderCommandRefusal)
+	}
 	r, ok := a.client.Router.(*Router)
 	if !ok {
 		return errors.New("this session has no router: it runs without a key")
@@ -476,6 +489,9 @@ func (a *Agent) SetRouteFloor(floor int) error {
 // Route asks the router for the current host table, so a view or a pipe can
 // print it without waiting for a turn.
 func (a *Agent) Route(ctx context.Context) RouteTable {
+	if a.CustomProvider() {
+		return RouteTable{Model: a.client.ModelOf(), Floor: a.floor, Err: errors.New("/route" + customProviderCommandRefusal)}
+	}
 	r, ok := a.client.Router.(*Router)
 	if !ok {
 		return RouteTable{Model: a.client.ModelOf(), Floor: a.floor, Err: errors.New("this session has no router: it runs without a key")}
@@ -491,6 +507,9 @@ func (a *Agent) Route(ctx context.Context) RouteTable {
 // the stale one, and every call after it ranks the same rows for the rest of
 // the window.
 func (a *Agent) Reroute(ctx context.Context) RouteTable {
+	if a.CustomProvider() {
+		return RouteTable{Model: a.client.ModelOf(), Floor: a.floor, Err: errors.New("/reroute" + customProviderCommandRefusal)}
+	}
 	r, ok := a.client.Router.(*Router)
 	if !ok {
 		return RouteTable{Model: a.client.ModelOf(), Floor: a.floor, Err: errors.New("this session has no router: it runs without a key")}
@@ -514,6 +533,9 @@ type routePick struct {
 // on unpinned. It returns the failure for a caller that wants to say so; the
 // loop itself only records.
 func (a *Agent) noteRoute(ctx context.Context) RouteTable {
+	if a.CustomProvider() {
+		return RouteTable{}
+	}
 	r, ok := a.client.Router.(*Router)
 	if !ok {
 		return RouteTable{}

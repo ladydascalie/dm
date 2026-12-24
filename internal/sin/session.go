@@ -361,6 +361,9 @@ func (s *Session) Note(kind, detail string) error {
 // hit rate without every line carrying a zero.
 func (s *Session) noteUsage(u *Usage, model string, chars ReqChars) error {
 	note := fmt.Sprintf("%d in / %d out / %d total, $%.5f", u.PromptTokens, u.CompletionTokens, u.TotalTokens, u.Cost)
+	if u.CostUnknown {
+		note = fmt.Sprintf("%d in / %d out / %d total, cost not reported", u.PromptTokens, u.CompletionTokens, u.TotalTokens)
+	}
 	if cached := u.CachedOf(); cached > 0 {
 		note = fmt.Sprintf("%s (%d cached)", note, cached)
 	}

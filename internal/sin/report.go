@@ -17,10 +17,10 @@ import (
 // "present" never hides where the value came from.
 func ReportConfig(w io.Writer, cfg Config) {
 	fmt.Fprintf(w, "model    %s\n", cfg.Model)
-	// The routing floor sits beside the model because it is the other half of
-	// the same choice: which hosts may carry a call. The label is the guard's,
-	// so the file, the environment and this row read one way.
-	if cfg.RouteFloor > 0 {
+	if cfg.CustomProvider() {
+		fmt.Fprintf(w, "provider %s\n", cfg.ProviderURL)
+		fmt.Fprintf(w, "%-8s unavailable with a custom provider\n", "route")
+	} else if cfg.RouteFloor > 0 {
 		fmt.Fprintf(w, "%-8s %s ctx\n", "route", RouteFloorLabel(cfg.RouteFloor))
 	} else {
 		fmt.Fprintf(w, "%-8s off\n", "route")
@@ -64,6 +64,9 @@ func ReportConfig(w io.Writer, cfg Config) {
 	if cfg.KeyFrom != "" {
 		fmt.Fprintf(w, "%-8s %s\n", "key from", cfg.KeyFrom)
 	}
+	if cfg.ProviderKeyFrom != "" {
+		fmt.Fprintf(w, "%-8s %s\n", "provider key from", cfg.ProviderKeyFrom)
+	}
 	presence(w, "agents", filepath.Join(homeDir(), ".agents", "AGENTS.md"))
 	// Two tool homes, named apart: the operator's own directory, which sin
 	// only ever reads, and the shipped set dm materializes into state. The
@@ -98,6 +101,10 @@ func gateRow(w io.Writer, cfg Config) {
 // on it: it is the size the header warns about, so a session that reads unknown
 // has no warning to give.
 func windowRow(w io.Writer, cfg Config) {
+	if cfg.CustomProvider() {
+		fmt.Fprintf(w, "window   unknown: the custom-provider catalog is a follow-up\n")
+		return
+	}
 	if cfg.Window <= 0 {
 		fmt.Fprintf(w, "window   unknown: the catalog names no size\n")
 		return

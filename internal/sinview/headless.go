@@ -133,6 +133,10 @@ var routeReader = func(cfg sin.Config) *sin.Router {
 // carries throughput, so it needs the key: a keyless run fails with one line
 // instead of an empty table that reads as a model with no hosts.
 func runRoutes(ctx context.Context, o Options, cfg sin.Config, sessions, id string) int {
+	if cfg.CustomProvider() {
+		fmt.Fprintln(o.ErrOut, "sin: --routes is unavailable with a custom provider in this increment")
+		return 1
+	}
 	if cfg.Key == "" {
 		fmt.Fprintln(o.ErrOut, "sin: --routes needs the key: the host table carries throughput and only the key reads it")
 		return 1
