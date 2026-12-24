@@ -313,9 +313,10 @@ func (m *model) clampNotesSel() {
 // it leaves.
 //
 // A file the editor left empty is removed before the list is read, so no empty
-// note joins the column. The same notice serves a fresh note and an edited one:
-// both doors remove the emptied file. A note with text is the new selection,
-// with the filter cleared so it is the row the operator sees.
+// note joins the column. The same notice serves a fresh note and an edited one.
+// A fresh path the editor never created gets that notice too, with nothing to
+// remove. A note with text is the new selection, with the filter cleared so it
+// is the row the operator sees.
 func (m *model) applyNoteEdited(path string, n tui.Notice) {
 	if n.Err != nil {
 		// A fresh note is the editor's to clean up. An existing note is the
@@ -329,6 +330,16 @@ func (m *model) applyNoteEdited(path string, n tui.Notice) {
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
+		if m.noteFresh && os.IsNotExist(err) {
+			// noteFresh records which door opened the editor, so this return
+			// need not infer it from the path. A fresh path may still be absent
+			// after an editor exits without writing; an existing note's absence
+			// is a read failure instead.
+			m.reloadNotes()
+			m.clampNotesSel()
+			m.notice, m.noticeErr = "note empty: removed", false
+			return
+		}
 		// An unreadable file is not an emptied one. Leave it for the operator
 		// and report the read failure instead of removing it.
 		m.reloadNotes()

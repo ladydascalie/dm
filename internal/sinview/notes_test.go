@@ -79,25 +79,32 @@ func openNotesByCommand(t *testing.T, m *model) {
 	}
 }
 
-// notesRunEditor runs the editor ctrl+e asks for and applies its answer. The
-// script either leaves the note alone or empties it, so the return path reads
-// the real file rather than a test's guess about what the editor did.
-func notesRunEditor(t *testing.T, m *model, mode string) {
+// notesRunEditor runs the editor a note key asks for and applies its answer.
+// The script leaves the file alone, empties it, or removes it, so the return
+// path reads the real file rather than a test's guess about the editor.
+func notesRunEditor(t *testing.T, m *model, key, mode string) string {
 	t.Helper()
 	dir := t.TempDir()
 	script := filepath.Join(dir, "editor.sh")
 	body := "#!/bin/sh\n"
+	if mode == "empty" || mode == "remove" {
+		body += "for last do :; done\n"
+	}
 	if mode == "empty" {
-		body += "for last do :; done\n: > \"$last\"\n"
+		body += ": > \"$last\"\n"
+	}
+	if mode == "remove" {
+		body += "rm -f \"$last\"\n"
 	}
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("EDITOR", script)
-	cmds := m.key(tui.Key{Name: "ctrl+e"})
+	cmds := m.key(tui.Key{Name: key})
 	if len(cmds) != 1 || cmds[0].Exec == nil {
-		t.Fatalf("ctrl+e asked for %+v, want one program", cmds)
+		t.Fatalf("%s asked for %+v, want one program", key, cmds)
 	}
+	path := m.notePath
 	args := cmds[0].Exec.Args
 	err := exec.Command(args[0], args[1:]...).Run()
 	notice := tui.Notice{Text: cmds[0].Exec.Done}
@@ -105,6 +112,7 @@ func notesRunEditor(t *testing.T, m *model, mode string) {
 		notice.Text, notice.Err = cmds[0].Exec.Fail, err
 	}
 	m.apply(notice)
+	return path
 }
 
 // TestNotesColumnTogglesAndAClosedColumnPaintsTheSameFrame pins the overlay's
@@ -823,6 +831,52 @@ func TestNotesColumnPaintsNoticesOnItsBottomRow(t *testing.T) {
 	}
 }
 
+// TestNotesFreshEditorCreatesNoFile pins the abandoned fresh-note case. The
+// path never existed, so the return is the non-error empty-note result.
+func TestNotesFreshEditorCreatesNoFile(t *testing.T) {
+	m, _ := notesModel(t, "an old note\n")
+	openNotesColumn(t, m)
+
+	path := notesRunEditor(t, m, "ctrl+n", "noop")
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the abandoned fresh path exists or stat failed unexpectedly: %v", err)
+	}
+	if m.noticeErr || m.notice != "note empty: removed" {
+		t.Fatalf("notice = %q err=%v, want the non-error empty-note result", m.notice, m.noticeErr)
+	}
+	if len(m.notes) != 1 || m.notes[0].Title != "an old note" {
+		t.Fatalf("the re-read list is %+v, want only the old note", m.notes)
+	}
+}
+
+// TestNotesExistingNoteVanishesMidEditIsAnError pins the other missing-file
+// case. An existing note is the operator's file, so its disappearance is a read
+// error and no other note is removed.
+func TestNotesExistingNoteVanishesMidEditIsAnError(t *testing.T) {
+	m, _ := notesModel(t, "keep this note\n", "vanish mid-edit\n")
+	openNotesColumn(t, m)
+	rows := m.noteRows()
+	m.notesSel = len(rows) - 1
+	vanished := m.notes[rows[selIn(rows, m.notesSel)]].Path
+	kept := m.notes[rows[0]].Path
+
+	notesRunEditor(t, m, "ctrl+e", "remove")
+
+	if _, err := os.Stat(vanished); !os.IsNotExist(err) {
+		t.Fatalf("the fake editor did not remove its note: %v", err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("another note was removed: %v", err)
+	}
+	if !m.noticeErr || !strings.HasPrefix(m.notice, "note: ") || !strings.Contains(m.notice, "no such file") {
+		t.Fatalf("notice = %q err=%v, want the existing note's read error", m.notice, m.noticeErr)
+	}
+	if len(m.notes) != 1 || m.notes[0].Path != kept {
+		t.Fatalf("the re-read list is %+v, want only the surviving note", m.notes)
+	}
+}
+
 // TestNotesEditorReadFailureLeavesNoteAlone pins the difference between an
 // unreadable file and an emptied one. A successful editor exit must not turn a
 // read failure into a removal.
@@ -839,7 +893,7 @@ func TestNotesEditorReadFailureLeavesNoteAlone(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 
-	notesRunEditor(t, m, "noop")
+	notesRunEditor(t, m, "ctrl+e", "noop")
 
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("the unreadable note was removed: %v", err)
@@ -870,7 +924,7 @@ func TestNotesEditorEmptyRemoveFailureIsAnError(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(m.notesDir, 0o700) })
 
-	notesRunEditor(t, m, "empty")
+	notesRunEditor(t, m, "ctrl+e", "empty")
 
 	b, err := os.ReadFile(path)
 	if err != nil {
