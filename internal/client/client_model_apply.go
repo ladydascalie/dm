@@ -79,6 +79,7 @@ func (t *tui) applySnapshotMsg(m wire.Msg) {
 	t.railOff = rail.ClampOffset(t.snap, t.railOff)
 	t.reportState()
 	t.snap.WindowLabel = t.km().WindowLabel()
+	t.snap.ShelfBottom = t.km().ShelfBottom()
 	t.updatePadHover(t.mouseX, t.mouseY)
 	t.updateRailHover()
 	// The list, the rail and the folds under the open facts box moved.

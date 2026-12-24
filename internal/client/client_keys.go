@@ -290,6 +290,7 @@ func (t *tui) reload() error {
 	}
 	if t.snap != nil {
 		t.snap.WindowLabel = cfg.WindowLabel()
+		t.snap.ShelfBottom = cfg.ShelfBottom()
 	}
 	th := cfg.Theme()
 	t.th = &th

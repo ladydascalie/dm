@@ -160,7 +160,8 @@ func (f *railFrame) drawRow(buf *bytes.Buffer, y int) {
 	// The drop boundary replaces its row with an insertion line in the
 	// dragged project's accent, so the landing spot sits between the rows
 	// it splits. A boundary past the list paints on the first empty row.
-	if drop := f.paint.Drop; drop != nil && drop.Row >= 0 && y == drop.Row-f.off && y < f.controlAt {
+	if drop := f.paint.Drop; drop != nil && drop.Row >= 0 && y == drop.Row-f.off && y < f.controlAt &&
+		!f.padRow(y+f.off) {
 		runs = railRowRuns{left: railDropLine(f.th, drop, rowW, f.set)}
 		r = railRowPaint{bg: f.th.Palette.RailBG, markAt: -1}
 	}
@@ -169,6 +170,13 @@ func (f *railFrame) drawRow(buf *bytes.Buffer, y int) {
 		f.writeGrip(buf, y, r.bg)
 	}
 	buf.WriteString("\x1b[0m")
+}
+
+// padRow reports whether item row i is a padding gap: a row that only pushes
+// the shelf section down. A padding row answers no drop, so the insertion line
+// never paints on it.
+func (f *railFrame) padRow(i int) bool {
+	return i >= 0 && i < len(f.items) && f.items[i].Pad
 }
 
 // itemRuns composes one item row and the paint state that goes with it: the

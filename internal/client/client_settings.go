@@ -47,6 +47,7 @@ const (
 	settingsHistory
 	settingsPaletteRows
 	settingsShelfLayout
+	settingsShelfRail
 	settingsShelfSize
 	settingsAskRows
 	settingsAskCols

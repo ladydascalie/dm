@@ -73,6 +73,7 @@ dashboard-preview 70
 history-lines 2000
 palette-rows 12
 shelf-layout "pane"
+shelf-rail "bottom"
 shelf-size 55
 ask-rows 40
 ask-cols 120
@@ -106,7 +107,7 @@ ask-split 50
 		"theme", "glyphs", "float-shadow", "padding", "tab-min-width",
 		"tab-max-width", "dashboard-layout", "dashboard-peek", "dashboard-preview",
 		"window-label", "default-fold", "history-lines", "palette-rows",
-		"shelf-layout", "shelf-size", "ask-rows", "ask-cols", "ask-split",
+		"shelf-layout", "shelf-rail", "shelf-size", "ask-rows", "ask-cols", "ask-split",
 	}
 	if got := settingsFieldLabels(v); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("fields = %v, want %v", got, want)
@@ -132,6 +133,13 @@ ask-split 50
 	}
 	if got := settingsChoice(v, settingsShelfLayout, ""); got != "pane" {
 		t.Errorf("shelf-layout opens on %q, want pane", got)
+	}
+	if got := settingsChoice(v, settingsShelfRail, ""); got != "bottom" {
+		t.Errorf("shelf-rail opens on %q, want bottom", got)
+	}
+	if got := v.form.Fields[settingsShelfRail].Options; len(got) != 2 ||
+		string(got[0]) != "follow" || string(got[1]) != "bottom" {
+		t.Errorf("shelf-rail options = %v, want follow and bottom", got)
 	}
 	// The file says fold; the server published unfold for new windows.
 	if got := settingsChoice(v, settingsFold, ""); got != "unfold" {
@@ -169,8 +177,8 @@ ask-split 50
 	if got := v.texts[settingsWindowLabel].String(); got != "{{.ID}}" {
 		t.Errorf("window-label opens on %q, want the config's template", got)
 	}
-	if len(v.form.Fields) != 18 {
-		t.Errorf("the form carries %d fields, want 18 and no save note", len(v.form.Fields))
+	if len(v.form.Fields) != 19 {
+		t.Errorf("the form carries %d fields, want 19 and no save note", len(v.form.Fields))
 	}
 	// The surface splits into three tabs, opens on Display, and every field
 	// names one.
@@ -708,6 +716,7 @@ func TestSettingsEveryFieldWritesItsOwnNode(t *testing.T) {
 		{"history-lines", func(v *formView) { v.nums[settingsHistory] = 2000 }, "history-lines 2000\n"},
 		{"palette-rows", func(v *formView) { v.nums[settingsPaletteRows] = 20 }, "palette-rows 20\n"},
 		{"shelf-layout", func(v *formView) { v.pick[settingsShelfLayout] = 1 }, "shelf-layout \"pane\"\n"},
+		{"shelf-rail", func(v *formView) { v.pick[settingsShelfRail] = 1 }, "shelf-rail \"bottom\"\n"},
 		{"shelf-size", func(v *formView) { v.nums[settingsShelfSize] = 60 }, "shelf-size 60\n"},
 		{"ask-rows", func(v *formView) { v.nums[settingsAskRows] = 40 }, "ask-rows 40\n"},
 		{"ask-cols", func(v *formView) { v.nums[settingsAskCols] = 120 }, "ask-cols 120\n"},

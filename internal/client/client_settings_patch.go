@@ -41,6 +41,7 @@ func settingsChanges(v *formView) []configwrite.Change {
 	out = settingsNumberChange(out, draft, v.opened, "history-lines")
 	out = settingsNumberChange(out, draft, v.opened, "palette-rows")
 	out = settingsLabelChange(out, draft, v.opened, "shelf-layout")
+	out = settingsLabelChange(out, draft, v.opened, "shelf-rail")
 	out = settingsNumberChange(out, draft, v.opened, "shelf-size")
 	out = settingsNumberChange(out, draft, v.opened, "ask-rows")
 	out = settingsNumberChange(out, draft, v.opened, "ask-cols")
