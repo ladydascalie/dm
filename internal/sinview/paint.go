@@ -1412,7 +1412,7 @@ func (m *model) liveRows(width int) [][]segment.Seg {
 	var out [][]segment.Seg
 	if m.showThink && strings.TrimSpace(m.think) != "" {
 		out = append(out, m.textRows("⋯ thinking", width, th.Palette.RailDim)...)
-		out = append(out, m.textRows(tailLines(m.think, 6), width, th.Palette.RailDim)...)
+		out = append(out, m.textRows(m.think, width, th.Palette.RailDim)...)
 	}
 	if strings.TrimSpace(m.live) == "" {
 		return out
@@ -1587,15 +1587,6 @@ func fenceMarks(line string) (byte, int, string) {
 		return 0, 0, ""
 	}
 	return s[0], n, s[n:]
-}
-
-// tailLines is the last few lines of a stream, so the live area stays short.
-func tailLines(s string, show int) string {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	if len(lines) > show {
-		lines = lines[len(lines)-show:]
-	}
-	return strings.Join(lines, "\n")
 }
 
 // turnGap is the blank ground rows between a human turn and the turn on either
