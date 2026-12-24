@@ -223,6 +223,27 @@ type petGrid struct {
 	cols, rows int
 }
 
+// slots is how many entries the grid holds, so the panes past the last slot
+// are neither drawn nor hit.
+func (g petGrid) slots() int {
+	if g.cols < 1 || g.rows < 1 {
+		return 0
+	}
+	return g.cols * g.rows
+}
+
+// slot is the rect one entry is drawn in: the interior packed left to right at
+// petEntryW and wrapped down at petEntryH. Drawing and hit testing both ask
+// this, so a click lands on the entry the reader sees.
+func (g petGrid) slot(i int) layout.Rect {
+	return layout.Rect{
+		X: g.rect.X + (i%g.cols)*petEntryW,
+		Y: g.rect.Y + (i/g.cols)*petEntryH,
+		W: petEntryW,
+		H: petEntryH,
+	}
+}
+
 // petLayout sizes the pet screen: the panel's interior over the whole
 // terminal, packed with as many entries as fit left to right and wrapped down.
 func petLayout(win *wire.Snapshot) petGrid {
@@ -234,6 +255,45 @@ func petLayout(win *wire.Snapshot) petGrid {
 		return petGrid{rect: inner}
 	}
 	return petGrid{rect: inner, cols: inner.W / petEntryW, rows: inner.H / petEntryH}
+}
+
+// petAt returns the pane whose entry holds the cell, and reports whether one
+// does. Only the entries the grid draws count, so a pane packed past the last
+// slot is never hit.
+func (t *tui) petAt(x, y int) (wire.AllPane, bool) {
+	g := petLayout(t.snap)
+	slots := g.slots()
+	for i, p := range petPanes(t.snap) {
+		if i >= slots {
+			break
+		}
+		s := g.slot(i)
+		if x >= s.X && x < s.X+s.W && y >= s.Y && y < s.Y+s.H {
+			return p, true
+		}
+	}
+	return wire.AllPane{}, false
+}
+
+// petMouse runs one pointer event while the pet screen is open. A left press on
+// an entry closes the screen and focuses that pane, the way picking a dashboard
+// row does. The wheel, motion, a right or middle press, any modifier and every
+// release are swallowed and do nothing, and a press outside every entry leaves
+// the screen open.
+func (t *tui) petMouse(ev mouseEvent) {
+	if ev.btn&64 != 0 || ev.btn&32 != 0 || ev.btn&3 != 0 || ev.release {
+		return
+	}
+	// A left press with a modifier held is not a pick.
+	if ev.btn&^3 != 0 {
+		return
+	}
+	p, ok := t.petAt(ev.x-1, ev.y-1)
+	if !ok {
+		return
+	}
+	closePet(t)
+	t.dispatchPick(p.ID)
 }
 
 // drawPet paints the pet screen: a full-screen panel titled " pet " holding one
@@ -252,19 +312,13 @@ func drawPet(buf *bytes.Buffer, th theme.Theme, win *wire.Snapshot, elapsed time
 			Style: "\x1b[0m\x1b[90m" + groundSGR(th.Palette.RailBG),
 			Fill:  th.Glyphs.BorderHorizontal,
 		},
-	}, func(b *bytes.Buffer, r layout.Rect) {
-		slots := g.cols * g.rows
+	}, func(b *bytes.Buffer, _ layout.Rect) {
+		slots := g.slots()
 		for i, p := range petPanes(win) {
 			if i >= slots {
 				break
 			}
-			slot := layout.Rect{
-				X: r.X + (i%g.cols)*petEntryW,
-				Y: r.Y + (i/g.cols)*petEntryH,
-				W: petEntryW,
-				H: petEntryH,
-			}
-			paintPetEntry(b, th, p, slot, elapsed, set)
+			paintPetEntry(b, th, p, g.slot(i), elapsed, set)
 		}
 	})
 	buf.WriteString("\x1b[0m")

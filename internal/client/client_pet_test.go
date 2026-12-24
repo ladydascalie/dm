@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -391,24 +392,80 @@ func TestPetTooSmallScreen(t *testing.T) {
 	}
 }
 
-// TestPetMouseSwallowed: a mouse press while the screen is open sends nothing
-// and changes nothing.
+// petSpan is the cell a pet entry's slot is clicked on, one cell off the slot's
+// corner and inside it, in the 1-based coordinates SGR reports. It is computed
+// from petSlot and the entry size, so the click follows the drawn slot.
+func petSpan(i, cols int) (int, int) {
+	x, y := petSlot(i, cols)
+	return x + petEntryW - 2, y + petEntryH - 2
+}
+
+// petMouseFeed feeds one SGR mouse event. The button is the SGR button number,
+// the release flag picks the trailing 'm'.
+func petMouseFeed(tu *tui, btn, col, row int, release bool) {
+	end := "M"
+	if release {
+		end = "m"
+	}
+	feed(tu, fmt.Sprintf("\x1b[<%d;%d;%d%s", btn, col, row, end))
+}
+
+// TestPetMouseSwallowed: a left press on an entry closes the pet screen and
+// focuses that pane, the way picking a dashboard row does. On a fresh screen, a
+// press outside every slot, a release, a wheel and a right press leave the
+// screen open and send nothing.
 func TestPetMouseSwallowed(t *testing.T) {
 	t.Parallel()
 	tu, got, _ := petTUI(t)
 	openPet(tu)
-	before := tu.snap.Focus
-	feed(tu, "\x1b[<0;10;5M")
-	if tu.pet == nil || tu.mode != "pet" {
-		t.Fatal("a mouse press closed the pet screen")
+
+	// The third entry, so the click lands on a slot the grid packs rather than
+	// the first one at the origin.
+	const pick = 2
+	x, y := petSpan(pick, tu.snap.Cols)
+	petMouseFeed(tu, 0, x+1, y+1, false)
+	if tu.pet != nil || tu.mode != "" {
+		t.Fatalf("a left press on an entry left pet %v and mode %q, want the screen closed", tu.pet, tu.mode)
 	}
-	if tu.snap.Focus != before {
-		t.Fatalf("a mouse press moved the focus to %q", tu.snap.Focus)
+	m := testutil.NextMsg(t, got)
+	if m.Type != "req" || m.Action != "focus" || m.Target != tu.snap.All[pick].ID {
+		t.Fatalf("the click sent %+v, want a focus request for %q", m, tu.snap.All[pick].ID)
 	}
 	testutil.NoMsg(t, got)
-	feed(tu, "\x1b[<0;10;5m")
-	if tu.pet == nil {
-		t.Fatal("a mouse release closed the pet screen")
+
+	// A fresh screen: every other pointer event is swallowed and the screen
+	// stays open.
+	tu, got, _ = petTUI(t)
+	openPet(tu)
+	g := petLayout(tu.snap)
+	// One column in from the interior's left edge, on the first row the grid
+	// leaves unclaimed: inside the panel, outside every slot.
+	outsideX, outsideY := g.rect.X+1, g.rect.Y+g.rows*petEntryH+1
+	if _, ok := tu.petAt(outsideX, outsideY); ok {
+		t.Fatalf("the cell (%d,%d) hit an entry, want a cell outside every slot", outsideX, outsideY)
 	}
-	testutil.NoMsg(t, got)
+	centre := func() (int, int) {
+		sx, sy := petSlot(0, tu.snap.Cols)
+		return sx + petEntryW/2 + 1, sy + petEntryH/2 + 1
+	}
+	cx, cy := centre()
+	for _, tc := range []struct {
+		name    string
+		btn     int
+		col     int
+		row     int
+		release bool
+	}{
+		{"a press outside every slot", 0, outsideX + 1, outsideY + 1, false},
+		{"a release on an entry", 0, cx, cy, true},
+		{"the wheel over an entry", 64, cx, cy, false},
+		{"a right press on an entry", 2, cx, cy, false},
+		{"a middle press on an entry", 1, cx, cy, false},
+	} {
+		petMouseFeed(tu, tc.btn, tc.col, tc.row, tc.release)
+		if tu.pet == nil || tu.mode != "pet" {
+			t.Fatalf("%s closed the pet screen", tc.name)
+		}
+		testutil.NoMsg(t, got)
+	}
 }
