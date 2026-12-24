@@ -341,6 +341,9 @@ func TestNotesEditorEmptyFileIsRemoved(t *testing.T) {
 	if m.noticeErr {
 		t.Fatalf("the empty note is an error notice: %q", m.notice)
 	}
+	if m.notice != "note empty: removed" {
+		t.Fatalf("notice = %q, want the emptied-file sentence", m.notice)
+	}
 }
 
 // TestNotesListRereadsAfterTheEditor pins the second read: a note another
@@ -372,6 +375,338 @@ func TestNotesListRereadsAfterTheEditor(t *testing.T) {
 	if strings.Contains(strings.Join(seen, ","), filepath.Base(old)) {
 		t.Fatalf("the deleted note is still listed: %v", seen)
 	}
+}
+
+// TestNotesCtrlDDeletesSelectedNoteAndClampsSelection pins the delete round
+// trip: the file goes, the list is read again, and the last row clamps to the
+// new last row.
+func TestNotesCtrlDDeletesSelectedNoteAndClampsSelection(t *testing.T) {
+	m, _ := notesModel(t, "first note\n", "second note\n", "third note\n")
+	openNotesColumn(t, m)
+	rows := m.noteRows()
+	m.notesSel = len(rows) - 1
+	doomed := m.notes[rows[m.notesSel]]
+
+	m.key(tui.Key{Name: "ctrl+d"})
+
+	if _, err := os.Stat(doomed.Path); !os.IsNotExist(err) {
+		t.Fatalf("the selected note survived: %v", err)
+	}
+	if len(m.notes) != 2 {
+		t.Fatalf("the list holds %d notes, want 2", len(m.notes))
+	}
+	if m.noticeErr || m.notice != "deleted "+doomed.Title {
+		t.Fatalf("notice = %q err=%v, want the deleted title", m.notice, m.noticeErr)
+	}
+	rows = m.noteRows()
+	if got := selIn(rows, m.notesSel); got != len(rows)-1 {
+		t.Fatalf("the selection is %d, want the new last row %d", got, len(rows)-1)
+	}
+	for _, n := range m.notes {
+		if n.Path == doomed.Path {
+			t.Fatalf("the deleted note is still listed: %q", n.Path)
+		}
+	}
+}
+
+// TestNotesCtrlDFirstAndLastRows pins both ends of the list. Deleting the
+// first row keeps the selection on the row that moves into its place.
+func TestNotesCtrlDFirstAndLastRows(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		last bool
+	}{
+		{name: "first"},
+		{name: "last", last: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := notesModel(t, "first note\n", "second note\n", "third note\n")
+			openNotesColumn(t, m)
+			rows := m.noteRows()
+			if tc.last {
+				m.notesSel = len(rows) - 1
+			}
+			doomed := m.notes[rows[selIn(rows, m.notesSel)]]
+			m.key(tui.Key{Name: "ctrl+d"})
+			if _, err := os.Stat(doomed.Path); !os.IsNotExist(err) {
+				t.Fatalf("the selected note survived: %v", err)
+			}
+			rows = m.noteRows()
+			if len(rows) != 2 {
+				t.Fatalf("the filtered list holds %d rows, want 2", len(rows))
+			}
+			want := 0
+			if tc.last {
+				want = 1
+			}
+			if got := selIn(rows, m.notesSel); got != want {
+				t.Fatalf("the selection is %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+// TestNotesCtrlDRefusesWithoutARow pins the empty-store refusal. It removes
+// nothing and leaves the column open.
+func TestNotesCtrlDRefusesWithoutARow(t *testing.T) {
+	m, dir := notesModel(t)
+	openNotesColumn(t, m)
+	m.key(tui.Key{Name: "ctrl+d"})
+	if !m.noticeErr || m.notice != "no note to delete" {
+		t.Fatalf("notice = %q err=%v, want the empty-store refusal", m.notice, m.noticeErr)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("the empty store gained %d entries", len(entries))
+	}
+	if !m.notesOpen {
+		t.Fatal("the refusal closed the column")
+	}
+}
+
+// TestNotesCtrlDExternalDeleteLeavesListAlone pins the stale-row case: a file
+// removed outside the column produces the remove error and no list movement.
+func TestNotesCtrlDExternalDeleteLeavesListAlone(t *testing.T) {
+	m, _ := notesModel(t, "first note\n", "second note\n")
+	openNotesColumn(t, m)
+	doomed := m.notes[0]
+	if err := os.Remove(doomed.Path); err != nil {
+		t.Fatal(err)
+	}
+	before := append([]sin.Note(nil), m.notes...)
+	beforeSel := m.notesSel
+
+	m.key(tui.Key{Name: "ctrl+d"})
+
+	if !m.noticeErr || !strings.HasPrefix(m.notice, "delete: ") {
+		t.Fatalf("notice = %q err=%v, want the remove error", m.notice, m.noticeErr)
+	}
+	if len(m.notes) != len(before) {
+		t.Fatalf("the list changed from %d to %d notes", len(before), len(m.notes))
+	}
+	for i := range before {
+		if m.notes[i].Path != before[i].Path || m.notes[i].Title != before[i].Title {
+			t.Fatalf("row %d changed from %+v to %+v", i, before[i], m.notes[i])
+		}
+	}
+	if m.notesSel != beforeSel {
+		t.Fatalf("the selection moved from %d to %d", beforeSel, m.notesSel)
+	}
+}
+
+// TestNotesCtrlERunsEditorOnSelectedPath pins the editor command: one Exec,
+// with the selected note's own path last in argv.
+func TestNotesCtrlERunsEditorOnSelectedPath(t *testing.T) {
+	t.Setenv("EDITOR", "fake-editor --flag")
+	m, _ := notesModel(t, "first note\n", "second note\n")
+	openNotesColumn(t, m)
+	rows := m.noteRows()
+	m.notesSel = 1
+	want := m.notes[rows[selIn(rows, m.notesSel)]].Path
+
+	cmds := m.key(tui.Key{Name: "ctrl+e"})
+
+	if len(cmds) != 1 || cmds[0].Exec == nil {
+		t.Fatalf("ctrl+e asked for %+v, want one program", cmds)
+	}
+	args := cmds[0].Exec.Args
+	if len(args) == 0 || args[len(args)-1] != want {
+		t.Fatalf("the editor argv is %q, want the selected path %q last", args, want)
+	}
+	if got := strings.Join(args, " "); !strings.HasPrefix(got, "fake-editor --flag ") {
+		t.Fatalf("the editor argv is %q, want the fake editor and its flag", got)
+	}
+	if m.notePath != want {
+		t.Fatalf("the editor path is %q, want %q", m.notePath, want)
+	}
+}
+
+// TestNotesCtrlERefusesWhileBusy pins the terminal guard: a turn in flight
+// gets the frame's busy sentence and no editor command.
+func TestNotesCtrlERefusesWhileBusy(t *testing.T) {
+	m, _ := notesModel(t, "a note\n")
+	openNotesColumn(t, m)
+	m.busy = true
+	m.cancel = func(error) {}
+	if cmds := m.key(tui.Key{Name: "ctrl+e"}); len(cmds) != 0 {
+		t.Fatalf("ctrl+e mid-turn asked for %d commands, want none", len(cmds))
+	}
+	if !m.noticeErr || m.notice != "busy: finish or esc first" {
+		t.Fatalf("notice = %q err=%v, want the busy sentence", m.notice, m.noticeErr)
+	}
+	if m.notePath != "" {
+		t.Fatalf("a refused ctrl+e set the note path %q", m.notePath)
+	}
+}
+
+// TestNotesCtrlERefusesWithoutARow pins the empty-store refusal.
+func TestNotesCtrlERefusesWithoutARow(t *testing.T) {
+	m, _ := notesModel(t)
+	openNotesColumn(t, m)
+	if cmds := m.key(tui.Key{Name: "ctrl+e"}); len(cmds) != 0 {
+		t.Fatalf("ctrl+e with no row asked for %d commands, want none", len(cmds))
+	}
+	if !m.noticeErr || m.notice != "no note to edit" {
+		t.Fatalf("notice = %q err=%v, want the empty-store refusal", m.notice, m.noticeErr)
+	}
+	if m.notePath != "" {
+		t.Fatalf("a refused ctrl+e set the note path %q", m.notePath)
+	}
+}
+
+// TestNotesCtrlEEditedTitleReordersAndSelectionFollows pins the editor return:
+// a changed title and Mod order are read back, and the edited note stays selected.
+func TestNotesCtrlEEditedTitleReordersAndSelectionFollows(t *testing.T) {
+	t.Setenv("EDITOR", "true")
+	m, _ := notesModel(t, "alpha note\n", "beta note\n", "gamma note\n")
+	openNotesColumn(t, m)
+	rows := m.noteRows()
+	m.notesSel = len(rows) - 1
+	beforePos := selIn(rows, m.notesSel)
+	path := m.notes[rows[beforePos]].Path
+	cmds := m.key(tui.Key{Name: "ctrl+e"})
+	if len(cmds) != 1 || cmds[0].Exec == nil {
+		t.Fatalf("ctrl+e asked for %+v, want one program", cmds)
+	}
+	if err := os.WriteFile(path, []byte("renamed alpha\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newest := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(path, newest, newest); err != nil {
+		t.Fatal(err)
+	}
+	m.apply(tui.Notice{Text: cmds[0].Exec.Done})
+
+	if len(m.notes) != 3 {
+		t.Fatalf("the list holds %d notes, want 3", len(m.notes))
+	}
+	if m.notes[0].Path != path || m.notes[0].Title != "renamed alpha" {
+		t.Fatalf("the first row is %+v, want the renamed note", m.notes[0])
+	}
+	rows = m.noteRows()
+	afterPos := selIn(rows, m.notesSel)
+	if afterPos == beforePos {
+		t.Fatalf("the edited note stayed at row %d, want its new order", afterPos)
+	}
+	selected := m.notes[rows[afterPos]]
+	if selected.Path != path {
+		t.Fatalf("the selection is %q, want the edited note %q", selected.Path, path)
+	}
+	if m.noticeErr || m.notice != "note saved" {
+		t.Fatalf("notice = %q err=%v, want the saved sentence", m.notice, m.noticeErr)
+	}
+}
+
+// TestNotesCtrlEEmptyFileRemovesNote pins the shared emptied-file rule for an
+// existing note: the file is removed and no empty row joins the list.
+func TestNotesCtrlEEmptyFileRemovesNote(t *testing.T) {
+	t.Setenv("EDITOR", "true")
+	m, _ := notesModel(t, "keep this note\n", "erase this note\n")
+	openNotesColumn(t, m)
+	rows := m.noteRows()
+	m.notesSel = len(rows) - 1
+	path := m.notes[rows[selIn(rows, m.notesSel)]].Path
+	cmds := m.key(tui.Key{Name: "ctrl+e"})
+	if err := os.WriteFile(path, []byte(" \n\t\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.apply(tui.Notice{Text: cmds[0].Exec.Done})
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("the emptied note survived: %v", err)
+	}
+	if len(m.notes) != 1 {
+		t.Fatalf("the list holds %d notes, want 1", len(m.notes))
+	}
+	if m.noticeErr || m.notice != "note empty: removed" {
+		t.Fatalf("notice = %q err=%v, want the emptied-file sentence", m.notice, m.noticeErr)
+	}
+	for _, n := range m.notes {
+		if n.Path == path {
+			t.Fatalf("the emptied note is still listed: %q", n.Path)
+		}
+	}
+	if rows := m.noteRows(); selIn(rows, m.notesSel) >= len(rows) {
+		t.Fatalf("the selection is outside the remaining rows")
+	}
+}
+
+// TestNotesCtrlEFailedEditorKeepsExistingNote pins the difference between a
+// fresh path and an existing note when the editor returns an error.
+func TestNotesCtrlEFailedEditorKeepsExistingNote(t *testing.T) {
+	t.Setenv("EDITOR", "true")
+	m, _ := notesModel(t, "keep this note\n")
+	openNotesColumn(t, m)
+	path := m.notes[0].Path
+	cmds := m.key(tui.Key{Name: "ctrl+e"})
+	m.apply(tui.Notice{Text: cmds[0].Exec.Fail, Err: fmt.Errorf("editor broke")})
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the failed edit removed the existing note: %v", err)
+	}
+	if !m.noticeErr || !strings.HasPrefix(m.notice, "editor: ") {
+		t.Fatalf("notice = %q err=%v, want the editor error", m.notice, m.noticeErr)
+	}
+}
+
+// TestNotesCtrlDAndCtrlEUseFilteredSelection pins the row lookup for both keys:
+// a filter and a moved selection choose the filtered row, not whole-list row zero,
+// and neither key edits the filter text.
+func TestNotesCtrlDAndCtrlEUseFilteredSelection(t *testing.T) {
+	t.Run("delete", func(t *testing.T) {
+		m, _ := notesModel(t, "zero row\n", "needle one\n", "needle two\n")
+		openNotesColumn(t, m)
+		typeLine(m, "needle")
+		m.key(tui.Key{Name: "down"})
+		rows := m.noteRows()
+		if len(rows) != 2 {
+			t.Fatalf("the filter kept %d rows, want 2", len(rows))
+		}
+		target := m.notes[rows[selIn(rows, m.notesSel)]]
+		unfilteredFirst := m.notes[0].Path
+		if target.Path == unfilteredFirst {
+			t.Fatal("the fixture selected whole-list row zero")
+		}
+		filter := m.promptText()
+		m.key(tui.Key{Name: "ctrl+d"})
+		if _, err := os.Stat(target.Path); !os.IsNotExist(err) {
+			t.Fatalf("the filtered selection survived: %v", err)
+		}
+		if _, err := os.Stat(unfilteredFirst); err != nil {
+			t.Fatalf("whole-list row zero was removed: %v", err)
+		}
+		if m.promptText() != filter {
+			t.Fatalf("ctrl+d changed the filter from %q to %q", filter, m.promptText())
+		}
+	})
+
+	t.Run("edit", func(t *testing.T) {
+		t.Setenv("EDITOR", "true")
+		m, _ := notesModel(t, "zero row\n", "needle one\n", "needle two\n")
+		openNotesColumn(t, m)
+		typeLine(m, "needle")
+		m.key(tui.Key{Name: "down"})
+		rows := m.noteRows()
+		target := m.notes[rows[selIn(rows, m.notesSel)]]
+		unfilteredFirst := m.notes[0].Path
+		if target.Path == unfilteredFirst {
+			t.Fatal("the fixture selected whole-list row zero")
+		}
+		filter := m.promptText()
+		cmds := m.key(tui.Key{Name: "ctrl+e"})
+		if len(cmds) != 1 || cmds[0].Exec == nil {
+			t.Fatalf("ctrl+e asked for %+v, want one program", cmds)
+		}
+		args := cmds[0].Exec.Args
+		if args[len(args)-1] != target.Path {
+			t.Fatalf("the editor got %q, want the filtered selection %q", args[len(args)-1], target.Path)
+		}
+		if m.promptText() != filter {
+			t.Fatalf("ctrl+e changed the filter from %q to %q", filter, m.promptText())
+		}
+	})
 }
 
 // TestNotesColumnKeepsEveryRowColsCellsWide pins the geometry: with the column
