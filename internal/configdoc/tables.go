@@ -380,6 +380,7 @@ var ActionDesc = map[string]string{
 	"new-workspace":       "Create a workspace.",
 	"next-workspace":      "Select the next workspace.",
 	"switcher":            "Open the dashboard: a full-screen table of every pane.",
+	"pet":                 "Open the pet screen: one creature per pane, drawn from its state.",
 	"picker":              "Open the session picker.",
 	"rename-workspace":    "Rename the active workspace.",
 	"set-project":         "Set or clear the active workspace project.",

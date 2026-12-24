@@ -347,6 +347,7 @@ Each mode is a table of actions. The table lists the built-in binding; `dm exec`
 | `main` | `synchronize-panes` | `S` |
 | `main` | `toggle-secrets` | `ctrl+g` |
 | `main` | `switcher` | `a` |
+| `main` | `pet` | `T` |
 | `main` | `picker` | `s` |
 | `main` | `command-palette` | `K` |
 | `main` | `rename-workspace` | `r` |
