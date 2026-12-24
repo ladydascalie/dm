@@ -57,6 +57,7 @@ A timebox under a minute is allowed and reads in seconds, so `--timebox 30s` is 
 | `home` / `end` | jump to the top or the tail |
 | `ctrl+end` | jump to the tail without losing your place first |
 | `ctrl+g` | edit the line in `$EDITOR` |
+| `alt+n` | open or close the notes column |
 | `ctrl+v` | attach a clipboard image |
 | `ctrl+x` | drop the attachments |
 | `ctrl+t` | show or hide thinking |
@@ -86,6 +87,15 @@ The session picker owns the keys at `/session` and at `--resume`. It lists the l
 
 The annotate mode owns the keys while it is open, and swallows every other key. The annotate mode section below carries them.
 
+The notes column owns the keys while it is open. `alt+n` or `/notes` opens it from a closed frame, `esc` and `alt+n` close it, and every other key edits the line, which is the column's filter.
+
+| key | what it does |
+| --- | --- |
+| `up` / `down` | move the selection |
+| `enter` | insert the selected note into the line |
+| `ctrl+n` | open a fresh note in `$EDITOR` |
+| `esc` | close the column and restore the line |
+
 ## The commands
 
 | command | what it does |
@@ -105,6 +115,7 @@ The annotate mode owns the keys while it is open, and swallows every other key. 
 | `/key [name]` | switch the session's key; with no name it opens a picker over the names the block holds, and `/key work` switches straight |
 | `/gate [on\|off]` | show or set the tool gate for this repository |
 | `/annotate` | annotate the last answer; `/comment` is the alias |
+| `/notes` | open or close the notes column |
 
 `/sessions` is the plural that dispatches `/session`. `/comment` dispatches `/annotate`.
 
@@ -198,6 +209,16 @@ The log keeps paths and not bytes, so each request re-reads the files. An edit a
 `ctrl+v` attaches a clipboard image that the same turn carries. `SIN_IMAGE_DIR` moves where the image lands on disk.
 
 A paste longer than 512 characters lands as one placeholder painted `[pasted N characters]`, so the frame stays cheap. The line carries the whole block when you send it, `ctrl+g` opens the editor on the real text, and backspace removes a placeholder in one press.
+
+## The notes column
+
+The notes column is a side panel of your own note files, for a snippet you want to paste into a line without leaving the frame. `alt+n` or `/notes` opens it from a closed frame, and `alt+n` or `esc` closes it. While the column is open the line is its filter, so a typed `/notes` becomes filter text and closes nothing. The notes live in `<state>/notes/<workspace>/`, beside the sessions tree and outside the pruner's walk, so a note is never state to delete.
+
+The rows are filtered by note title, and the title is the first non-empty line of the file, cut at 80 runes. `up` and `down` move the selection, and `enter` inserts the whole note into the line and closes the column. The note is read from disk at that moment, so an edit made since the column opened is what lands. A note over 512 characters folds to one `[pasted N characters]` placeholder, the same way a bracketed paste of that size does.
+
+`ctrl+n` opens a fresh note in `$EDITOR`. The file is named from the clock, `20261224-125301.md`, and the editor creates it. A note left empty is removed and joins no row, and a note with text joins the list with the selection on it. A turn in flight refuses `ctrl+n` with the busy notice.
+
+`esc` closes the column and puts the line back the way it was before the column opened, caret and all. The column is a third of the frame, from 20 cells to 36, and the conversation is clipped to what is left rather than re-wrapped. A frame under 60 columns refuses with one notice, `notes: the frame is under 60 columns`, and opens nothing. A turn in flight answers `/notes` at once, because the column is a read and queues nothing.
 
 ## The annotate mode
 
@@ -344,6 +365,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm` when `XDG_C
 | `sin-allow/<name>.jsonl` | one repository's tool gate: the toggle, then one line per allowed call, named by the sha256 head of the normalized origin upstream |
 | `<state>/tools` | the wrappers dm ships, written by a registry build |
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and the timeline page beside it |
+| `<state>/notes/<workspace>/` | one `.md` file per note the notes column lists, kept outside the pruner's walk |
 | `<state>/scratch/<workspace>/<session>/` | the probe files the tools write, keyed by workspace and then by session |
 | `<state>/mcp-auth.json` | the MCP OAuth credential and pending sign-ins, one entry per server, at mode 0600 |
 | `<cache>/sin/models.json` | the model catalog, which the model picker reads |

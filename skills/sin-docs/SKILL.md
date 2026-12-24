@@ -144,6 +144,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm`. The state 
 | `<config>/themes/` | dm's themes, beside `config.kdl` | no |
 | `<state>/tools/` | the `sin-tool-*` wrappers dm ships | yes, on a registry build |
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and its `*.timeline.html` page | yes |
+| `<state>/notes/<workspace>/` | one `.md` file per note the notes column lists, outside the pruner's walk | yes: the directory on every open of the column, and a `.md` file on `ctrl+n` through the editor |
 | `<state>/scratch/<workspace>/<session>/` | the probe files the tools write | yes |
 | `<state>/mcp.log` | one line per MCP handshake and failure | yes |
 | `<state>/mcp-auth.json` | the MCP OAuth credential and pending sign-ins, one entry per server, at mode 0600 | yes, on a login |
@@ -175,6 +176,7 @@ sin reads the wrappers in this order, and the first `sin-tool-*` that names a to
 | `home` / `end` | jump to the top or the tail |
 | `ctrl+end` | jump to the tail without losing your place first |
 | `ctrl+g` | edit the line in `$EDITOR` |
+| `alt+n` | open or close the notes column |
 | `ctrl+v` | attach a clipboard image |
 | `ctrl+x` | drop the attachments |
 | `ctrl+t` | show or hide thinking |
@@ -201,6 +203,15 @@ The annotate mode owns the keys while it is open, at `/annotate`. It swallows ev
 | `ctrl+s` | send the comments as one turn, and leave the mode |
 | `esc` | drop a half-written comment, else leave the mode |
 
+The notes column owns the keys while it is open. `alt+n` or `/notes` opens it from a closed frame, `esc` or `alt+n` closes it, and the rest of the keys edit the line, which is the filter: a typed `/notes` while the column is open is filter text and closes nothing. `up` / `down` move the selection, `enter` inserts the whole note and closes the column, `ctrl+n` opens a fresh note in `$EDITOR`, and `esc` also restores the held line and caret. Opening the column creates `<state>/notes/<workspace>/`; `ctrl+n` adds a `.md` file through the editor.
+
+| key | what it does |
+| --- | --- |
+| `up` / `down` | move the selection |
+| `enter` | insert the selected note into the line |
+| `ctrl+n` | open a fresh note in `$EDITOR` |
+| `esc` | close the column and restore the line |
+
 ## The slash commands
 
 | command | what it does |
@@ -220,6 +231,7 @@ The annotate mode owns the keys while it is open, at `/annotate`. It swallows ev
 | `/key` | switch the session's key |
 | `/gate` | show or set the tool gate for this repository: `/gate` reports, `/gate on` and `/gate off` write the toggle |
 | `/annotate` | annotate the last answer: open the mode over it |
+| `/notes` | open or close the notes column |
 | `/comment` | the alias that dispatches `/annotate` |
 | `/sessions` | the plural alias that dispatches `/session` |
 
