@@ -110,11 +110,12 @@ and its program reflows to its new rectangle.
 
 ## Placement and size
 
-Two nodes place the shelf.
+Three nodes place the shelf.
 
 | node | value | default | what it does |
 | --- | --- | --- | --- |
 | `shelf-layout` | `"centered"` or `"pane"` | `"centered"` | a tray in the middle of the pane area, or over the focused pane |
+| `shelf-rail` | `"follow"` or `"bottom"` | `"follow"` | the sidebar's shelf section follows the tree, or sits at the bottom while the tree fits |
 | `shelf-size` | an integer from 20 to 100 | `80` | the share of the pane area a centred shelf takes, in percent |
 
 `shelf-size` takes 20 to 100. A smaller value fails the load and names its line.
