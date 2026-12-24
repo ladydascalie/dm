@@ -3,7 +3,8 @@ package sinview
 // The notes column: a side panel on the right of the frame over the workspace's
 // own note files. It is a glance and a pickup, not a place: the line is its
 // filter, enter pastes one whole note back into the line, ctrl+n posts a fresh
-// note to $EDITOR, and esc puts the line back the way it was.
+// note to $EDITOR, ctrl+d removes the selected note, ctrl+e edits it, and esc
+// puts the line back the way it was.
 //
 // The store is internal/sin's, the notes live outside the state tree the pruner
 // walks, and the view holds no path it could compute: the directory is read from
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"dm/internal/markdown"
 	"dm/internal/palette"
 	"dm/internal/segment"
 	"dm/internal/sin"
@@ -133,9 +135,9 @@ func (m *model) closeNotes() {
 }
 
 // notesKey is the column's own key rule while it is open: up and down move, enter
-// inserts the selected note, ctrl+n opens a fresh one, esc closes, and every
-// other key edits the line, which is the filter. Nothing here can start a turn,
-// queue a line or run a command.
+// inserts the selected note, ctrl+n opens a fresh one, ctrl+d deletes the selected
+// note, ctrl+e edits it, esc closes, and every other key edits the line, which is
+// the filter. Nothing here can start a turn, queue a line or run a command.
 func (m *model) notesKey(k tui.Key) []tui.Cmd {
 	rows := m.notesSettle()
 	sel := selIn(rows, m.notesSel)
@@ -155,6 +157,11 @@ func (m *model) notesKey(k tui.Key) []tui.Cmd {
 		return nil
 	case "ctrl+n":
 		return m.freshNote()
+	case "ctrl+d":
+		m.deleteNote()
+		return nil
+	case "ctrl+e":
+		return m.editNote()
 	case "esc", "alt+n":
 		m.closeNotes()
 		return nil
@@ -245,8 +252,60 @@ func (m *model) freshNote() []tui.Cmd {
 	}
 	path := sin.FreshNotePath(m.notesDir, time.Now())
 	m.notePath = path
+	m.noteFresh = true
 	m.notice, m.noticeErr = "", false
 	return []tui.Cmd{{Exec: &tui.Exec{Args: editorArgs(path), Done: "note saved", Fail: "editor failed"}}}
+}
+
+// deleteNote is ctrl+d: remove the selected note's file, then read the list
+// again. The selection is an index into the filtered rows, so the clamp uses
+// those rows and not the whole store. A failed remove leaves the list alone.
+func (m *model) deleteNote() {
+	rows := m.noteRows()
+	if len(rows) == 0 {
+		m.notice, m.noticeErr = "no note to delete", true
+		return
+	}
+	n := m.notes[rows[selIn(rows, m.notesSel)]]
+	if err := os.Remove(n.Path); err != nil {
+		m.notice, m.noticeErr = "delete: "+err.Error(), true
+		return
+	}
+	m.reloadNotes()
+	m.clampNotesSel()
+	m.notice, m.noticeErr = "deleted "+n.Title, false
+}
+
+// editNote is ctrl+e: open the selected note's own file in $EDITOR. The return
+// goes through applyNoteEdited, which reads the file and the list again. The
+// fresh-note marker stays false so a failed editor cannot remove this file.
+func (m *model) editNote() []tui.Cmd {
+	rows := m.noteRows()
+	if m.busy {
+		m.notice, m.noticeErr = "busy: finish or esc first", true
+		return nil
+	}
+	if len(rows) == 0 {
+		m.notice, m.noticeErr = "no note to edit", true
+		return nil
+	}
+	if m.notePath != "" {
+		return nil
+	}
+	n := m.notes[rows[selIn(rows, m.notesSel)]]
+	m.notePath = n.Path
+	m.noteFresh = false
+	m.notice, m.noticeErr = "", false
+	return []tui.Cmd{{Exec: &tui.Exec{Args: editorArgs(n.Path), Done: "note saved", Fail: "editor failed"}}}
+}
+
+// clampNotesSel keeps the selection inside the rows the current filter keeps
+// after the store changes.
+func (m *model) clampNotesSel() {
+	rows := m.noteRows()
+	if m.notesSel >= len(rows) {
+		m.notesSel = max(len(rows)-1, 0)
+	}
 }
 
 // applyNoteEdited is the note editor's return. The list is read again either
@@ -254,20 +313,49 @@ func (m *model) freshNote() []tui.Cmd {
 // it leaves.
 //
 // A file the editor left empty is removed before the list is read, so no empty
-// note joins the column; the column changes nothing else. A note with text is
-// the new selection, with the filter cleared so it is the row the operator sees.
+// note joins the column. The same notice serves a fresh note and an edited one.
+// A fresh path the editor never created gets that notice too, with nothing to
+// remove. A note with text is the new selection, with the filter cleared so it
+// is the row the operator sees.
 func (m *model) applyNoteEdited(path string, n tui.Notice) {
-	b, _ := os.ReadFile(path)
 	if n.Err != nil {
-		_ = os.Remove(path)
+		// A fresh note is the editor's to clean up. An existing note is the
+		// operator's file, so a failed editor must not remove it.
+		if m.noteFresh {
+			_ = os.Remove(path)
+		}
 		m.reloadNotes()
 		m.notice, m.noticeErr = "editor: "+n.Err.Error(), true
 		return
 	}
-	if strings.TrimSpace(string(b)) == "" || len(b) == 0 {
-		_ = os.Remove(path)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if m.noteFresh && os.IsNotExist(err) {
+			// noteFresh records which door opened the editor, so this return
+			// need not infer it from the path. A fresh path may still be absent
+			// after an editor exits without writing; an existing note's absence
+			// is a read failure instead.
+			m.reloadNotes()
+			m.clampNotesSel()
+			m.notice, m.noticeErr = "note empty: removed", false
+			return
+		}
+		// An unreadable file is not an emptied one. Leave it for the operator
+		// and report the read failure instead of removing it.
 		m.reloadNotes()
-		m.notice, m.noticeErr = "note empty: nothing added", false
+		m.notice, m.noticeErr = "note: "+err.Error(), true
+		return
+	}
+	if strings.TrimSpace(string(b)) == "" {
+		if err := os.Remove(path); err != nil {
+			m.reloadNotes()
+			m.clampNotesSel()
+			m.notice, m.noticeErr = "note empty: "+err.Error(), true
+			return
+		}
+		m.reloadNotes()
+		m.clampNotesSel()
+		m.notice, m.noticeErr = "note empty: removed", false
 		return
 	}
 	m.reloadNotes()
@@ -332,31 +420,60 @@ func (m *model) overlayNotes(rows []rowRun) {
 }
 
 // notesColRows is the column's own rows: the header, the list, and ground under
-// both to the frame's height. The list is windowed to the rows left, sliding
-// only as far as the selection needs, so the selected row is never dropped.
+// both to the frame's height. A notice takes the bottom row, because the
+// footer's right-aligned notice would otherwise be clipped away by the overlay.
+// The list is windowed to the rows left, sliding only as far as the selection
+// needs, so the selected row is never dropped.
 func (m *model) notesColRows(width, height int) [][]segment.Seg {
 	out := make([][]segment.Seg, 0, height)
 	if height <= 0 {
 		return out
 	}
+	if height == 1 && m.notice != "" {
+		return append(out, m.notesNoticeRow(width))
+	}
 	out = append(out, notesHeadRow(width, m.notesHeadText()))
+	listRows := height - 1
+	if m.notice != "" {
+		listRows--
+	}
 	rows := m.noteRows()
 	sel := selIn(rows, m.notesSel)
 	switch {
+	case listRows <= 0:
 	case len(m.notes) == 0:
 		out = append(out, notesNoteRow(width, "no notes yet"))
 	case len(rows) == 0:
 		out = append(out, notesNoteRow(width, "no note matches"))
 	default:
-		start, visible := listWindow(len(rows), height-1, sel)
+		start, visible := listWindow(len(rows), listRows, sel)
 		for i := start; i < start+visible; i++ {
 			out = append(out, notesRow(width, m.notes[rows[i]].Title, i == sel))
 		}
 	}
-	for len(out) < height {
+	bottom := height
+	if m.notice != "" {
+		bottom--
+	}
+	for len(out) < bottom {
 		out = append(out, []segment.Seg{ground(width)})
 	}
+	if m.notice != "" {
+		out = append(out, m.notesNoticeRow(width))
+	}
 	return out[:height]
+}
+
+// notesNoticeRow paints the current notice on the column's bottom row. The ink
+// matches the footer's: dim for a result, error red for a refusal or failure.
+func (m *model) notesNoticeRow(width int) []segment.Seg {
+	bg := th.Palette.RailBG
+	fg := th.Palette.RailDim
+	if m.noticeErr {
+		fg = th.States["error"].Colour
+	}
+	text := segment.Elide(markdown.Sanitize(m.notice, 0), max(width-1, 1), th.Glyphs.Ellipsis)
+	return padSegs([]segment.Seg{{Text: " " + text, FG: fg, BG: bg}}, width, bg)
 }
 
 // notesHeadRow paints the column's header: the count and the keys, in the

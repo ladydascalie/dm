@@ -2977,7 +2977,10 @@ func (m *model) statusSegs(l layout) []segment.Seg {
 		room -= spacerCells
 	}
 	var notice []segment.Seg
-	if m.notice != "" && room > 0 {
+	// A visible notes column paints the notice on its own bottom row. Keeping
+	// it out of the footer here avoids painting the same message twice.
+	noticeInColumn := m.notesOpen && !m.notesHidden()
+	if m.notice != "" && !noticeInColumn && room > 0 {
 		fg := th.Palette.RailDim
 		if m.noticeErr {
 			fg = th.States["error"].Colour

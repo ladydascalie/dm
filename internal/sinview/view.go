@@ -292,8 +292,10 @@ type model struct {
 	// placeholder rune is only a rune while the store behind it lives, so holding
 	// the text alone would hand back an orphan rune on esc.
 	//
-	// notePath is the fresh note file an editor owns, beside editPath: the two
+	// notePath is the note file an editor owns, beside editPath: the two
 	// editors answer the same notice and only one file is theirs at a time.
+	// noteFresh says the editor owns a path that did not exist when it opened,
+	// so a failed fresh note can be removed without deleting an existing note.
 	notesOpen       bool
 	notes           []sin.Note
 	notesDir        string
@@ -303,6 +305,7 @@ type model struct {
 	notesHeldPastes []pasteBlock
 	notesHeldCaret  int
 	notePath        string
+	noteFresh       bool
 
 	// pick is the command picker's selected row, an index into the rows the
 	// filter keeps. pickQuery is the query it was chosen for, so a changed
@@ -1622,8 +1625,10 @@ func (m *model) applyNotice(n tui.Notice) {
 	if path := m.notePath; path != "" {
 		m.notePath = ""
 		m.applyNoteEdited(path, n)
+		m.noteFresh = false
 		return
 	}
+	m.noteFresh = false
 	path := m.editPath
 	m.editPath = ""
 	if path == "" {
@@ -2304,6 +2309,8 @@ var keySections = []struct {
 		{"up / down", "move the selection"},
 		{"enter", "insert the selected note into the line"},
 		{"ctrl+n", "open a fresh note in $EDITOR"},
+		{"ctrl+d", "delete the selected note's file"},
+		{"ctrl+e", "open the selected note in $EDITOR"},
 		{"esc", "close the column and restore the line"},
 	}},
 	{"the annotate mode, at /annotate", []keyEntry{
