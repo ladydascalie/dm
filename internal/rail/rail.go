@@ -95,6 +95,10 @@ type RailItem struct {
 	// Text is what the row paints, so the default group's label and its name
 	// are told apart here.
 	Group string
+	// Pad is true on a gap row that exists only to push the shelf section to
+	// the bottom of the sidebar. A padding row carries no project and answers
+	// no click, no hover and no drop, so a live drag never paints on it.
+	Pad bool
 }
 
 // askPanes is the set of panes the session lists a question on. The snapshot
@@ -194,6 +198,13 @@ type Drop struct {
 // so the server lists them in All with an empty workspace and window and the
 // shelf section names them below. They are skipped here, or their empty
 // workspace would paint a nameless group row that folds nothing.
+//
+// A shelf adds one blank gap row between the tree and its header, so the
+// shelf never touches the last workspace row. In bottom mode (snap.ShelfBottom)
+// the list is padded with more gap rows past the tree while it still fits the
+// sidebar, so the shelf section rests in the last rows above the control row.
+// Padding gaps carry no project, so the project bar stops where the tree stops.
+// A tree too tall to pad leaves the shelf following the list.
 func RailItems(snap *wire.Snapshot) []RailItem {
 	if snap == nil {
 		return nil
@@ -210,7 +221,41 @@ func RailItems(snap *wire.Snapshot) []RailItem {
 		}
 		out = append(out, railBlockRows(snap, g, &c, p)...)
 	}
-	return append(out, railShelfRows(g, snap)...)
+	shelf := railShelfRows(g, snap)
+	if len(shelf) == 0 {
+		return out
+	}
+	if snap.ShelfBottom {
+		// The shelf gap counts toward the list, so the section still ends on
+		// the last paintable row with one blank row right above its header.
+		out = append(out, railShelfPadding(len(out)+1, len(shelf), snap.Rows)...)
+	}
+	out = append(out, railShelfGap())
+	return append(out, shelf...)
+}
+
+// railShelfGap is the blank row between the tree and the shelf header. It
+// carries no project, so the project bar ends at the tree.
+func railShelfGap() RailItem {
+	return RailItem{Kind: Gap}
+}
+
+// railShelfPadding is the gap rows that push the shelf section to the last
+// rows above the control row. rows is the item count already in the list,
+// shelfLen the section's height and screenRows the snapshot's rows, the same
+// value DrawRail and the hit tests count with: item rows run 0..screenRows-3,
+// so the section's last row lands on screenRows-3 and its header above it. A
+// tree that leaves no room pads nothing and the shelf follows the list.
+func railShelfPadding(rows, shelfLen, screenRows int) []RailItem {
+	pad := screenRows - 2 - shelfLen - rows
+	if pad <= 0 {
+		return nil
+	}
+	out := make([]RailItem, pad)
+	for i := range out {
+		out[i] = RailItem{Kind: Gap, Pad: true}
+	}
+	return out
 }
 
 // railItemsThin is the thin rail's rows: one pane row per pane, in snapshot
