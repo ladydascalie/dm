@@ -1,6 +1,6 @@
 # sin
 
-`dm sin` is dm's own chat loop over OpenRouter. The pane holds the conversation, and the tools read, edit and run commands in the workspace. Read this page to start a session, to type at one, and to find the file behind each setting.
+`dm sin` is dm's own chat loop over OpenRouter or a custom OpenAI-compatible provider. The pane holds the conversation, and the tools read, edit and run commands in the workspace. Read this page to start a session, to type at one, and to find the file behind each setting.
 
 sin is dm's harness, so dm compiles it into the binary. It needs no install and no `dm provision` run. A dm update moves sin and its skills with the binary.
 
@@ -30,6 +30,8 @@ dm sin -p 'what changed?'    # one turn, the answer on stdout
 `dm sin -h` prints the same switches with the argument each takes. A session belongs to the directory it was opened in. The same name in two checkouts is two conversations.
 
 A turn needs an OpenRouter key, and so does `--routes`, because the host table carries throughput. A frame on a terminal needs the same key. A piped `--once` frame and the other reports need none. sin reads the key from `OPENROUTER_API_KEY`, then from the `keys` block in `sin.kdl`, then from `sin-key`, then from pi's `~/.pi/agent/auth.json`. A value that starts with `!` runs as a shell command, and sin uses its output as the key.
+
+A custom provider is selected by `provider-url` or `SIN_PROVIDER_URL`. Such a run needs no OpenRouter key and never resolves, falls back to or sends one. Its optional `provider-key` or `SIN_PROVIDER_KEY` uses the same literal or `!command` grammar. With no provider key, sin sends no `Authorization` header. A custom provider opens a keyless frame, `-p`, `--once` and the reports, and `--routes` refuses because routing is OpenRouter-only.
 
 `--rounds` sets the round cap for this run. At the cap sin asks Continue or Hand off. Every other setting that decides a turn lives in the config, below.
 
@@ -107,8 +109,8 @@ The notes column owns the keys while it is open. `alt+n` or `/notes` opens it fr
 | `/keybindings` | show the keys the frame answers |
 | `/fold` | fold the conversation into a summary |
 | `/reload` | reload skills and clear the model catalog cache: the next `/model` fetches it again |
-| `/model` | switch the session's model |
-| `/route` | show the hosts this model could route to |
+| `/model` | switch the session's model; unavailable with a custom provider in this increment |
+| `/route` | show the hosts this model could route to; unavailable with a custom provider |
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
 | `/timebox [D\|off]` | set the timebox the model reads: `20m`, `1h30m`, `30s` or `off`; with no argument it reports the current one, and `/timebox 0` clears it |
@@ -118,6 +120,8 @@ The notes column owns the keys while it is open. `alt+n` or `/notes` opens it fr
 | `/notes` | open or close the notes column |
 
 `/sessions` is the plural that dispatches `/session`. `/comment` dispatches `/annotate`.
+
+With a custom provider, `/model`, `/route`, `/reroute`, `/route-floor` and `/key` each refuse with `is unavailable with a custom provider in this increment` rather than contacting OpenRouter or using OpenRouter-only semantics. `/model` names the local `/v1/models` catalog and picker as a follow-up. The configured model is what the custom provider receives.
 
 `/reload` walks the skill directories again and clears the catalog rows this session holds. It removes `<cache>/sin/models.json` without calling the network, so the next `/model` fetches the provider catalog and writes the cache again. An absent cache counts as cleared. If a catalog read is still in flight, `/reload` keeps the rows and cache and asks you to retry `/reload`, so an old answer cannot restore stale state. The notice reports the skill reload and either the catalog clear or the removal error.
 
@@ -276,7 +280,7 @@ An abort is not a failure. The turn writes one `abort` record instead of a `fail
 
 ## Headless reports
 
-Each switch answers one report and exits. None of them calls the model. Only `--routes` and `-p` need the key.
+Each switch answers one report and exits. None of them calls the model. Only `--routes` and `-p` need an OpenRouter key. `--routes` refuses for a custom provider; `-p` runs keyless when the custom provider has no provider key.
 
 | switch | what it prints | one command |
 | --- | --- | --- |
@@ -302,6 +306,8 @@ The `sin-docs` skill carries the same settings in the form an agent reads. dm co
 | node | values | what it changes |
 | --- | --- | --- |
 | `model` | a model id | the model every call sends; the default is `deepseek/deepseek-v4.1-flash-1017` |
+| `provider-url` | a quoted `http` or `https` API base with a host and no query or fragment | use a custom OpenAI-compatible provider; unset keeps OpenRouter |
+| `provider-key` | a quoted secret or `!command` | optional bearer credential for the custom provider; never falls back to the OpenRouter key |
 | `turn-limit` | an integer of at least 0 | the tokens one turn may spend; unset is no cap |
 | `rounds` | an integer of at least 1 | the rounds before sin asks whether to carry on; unset is no cap |
 | `state-days-kept` | an integer of 1 to 36500 | how many days a session log or a scratch directory may sit before sin removes it; unset is 30 |
@@ -314,6 +320,15 @@ The `sin-docs` skill carries the same settings in the form an agent reads. dm co
 
 `budget` is refused with a line of its own. sin warns on the model's window instead of summarising on a budget.
 
+A llama-server on this machine uses an OpenAI-compatible base ending in `/v1`. sin appends `/chat/completions` for chat:
+
+```kdl
+model "hackoffice/Qwen4-Uncensored:IQ2_XXS"
+provider-url "http://127.0.0.1:9931/v1"
+```
+
+That run needs no `provider-key` and sends no `Authorization` header. Add `provider-key "!op read op://local/llama/key"` only when the server requires bearer authentication. A bad `provider-url` is refused at its own line: the scheme must be `http` or `https`, the host must exist, and a query, fragment or user information is refused.
+
 `state-days-kept` is the one setting that deletes anything. A prune starts in the background at every sin start, at most once a day, and removes by modification time alone: a session log nobody opened inside the window goes whole, because opening a log touches it, so the window counts from the last time a run opened it, the timeline page beside it goes with it, the workspace directory goes once it holds no log and everything left inside it is older than the window, so a page younger than the window holds its directory, and a timeline page with no log beside it goes on its own age, and a scratch directory old enough goes with everything under it. The log this run opened is never touched, and neither is its scratch directory or, on `--resume`, any log in the workspace the picker is offering. A symlink is never followed, never written through and never removed, and the target it names is never touched; a directory holding one is left alone. The touch is at open and not a heartbeat: a pane left idle longer than the window after it opened still ages out. There is no trash. Zero is refused at its line, and so is a window past 36500 days: sin keeps state for at least one day, and a window that wide would wrap the arithmetic and delete everything.
 
 Every setting that can move for one run has an environment override. The environment wins over the file.
@@ -321,6 +336,8 @@ Every setting that can move for one run has an environment override. The environ
 | variable | what it sets |
 | --- | --- |
 | `SIN_MODEL` | the model |
+| `SIN_PROVIDER_URL` | a custom OpenAI-compatible API base for one run; empty keeps the file's setting |
+| `SIN_PROVIDER_KEY` | the optional custom-provider key for one run, using the same secret grammar |
 | `SIN_TURN_LIMIT` | the turn's token cap |
 | `SIN_ROUNDS` | the round cap; below 1 is refused |
 | `SIN_ROUTE_CONTEXT` | the context floor, in the same grammar as `route-context` |
@@ -349,7 +366,7 @@ default-key "work"
 
 `default-key` names the entry a session starts on. With no `default-key` the first entry in file order is the one, so a block is a list you read top down. A `default-key` that names no entry of the block is refused at its own line, whichever side of the block it sits on.
 
-The order is unchanged: `OPENROUTER_API_KEY` first, then the `keys` block, then `sin-key`, then pi's `~/.pi/agent/auth.json`. The environment still wins at startup. A block that parses is not read at all when the environment answers, and a broken `!command` in one entry refuses only that entry, so a session on another entry runs and can switch to the broken one later. A block that does not parse refuses the file whichever door holds a key. `sin-key` stays the single unnamed file, and the named keys live in `sin.kdl`.
+For a custom provider the separate order is `SIN_PROVIDER_KEY`, then `provider-key` in `sin.kdl`. A set `SIN_PROVIDER_KEY` wins over the file even when its value is empty, and an empty value means no `Authorization` header. The OpenRouter key is never consulted, resolved or sent to a custom provider. For OpenRouter the order is unchanged: `OPENROUTER_API_KEY` first, then the `keys` block, then `sin-key`, then pi's `~/.pi/agent/auth.json`. The environment still wins at startup. A block that parses is not read at all when the environment answers, and a broken `!command` in one entry refuses only that entry, so a session on another entry runs and can switch to the broken one later. A block that does not parse refuses the file whichever door holds a key. `sin-key` stays the single unnamed file, and the named keys live in `sin.kdl`.
 
 `/key` opens a picker over the names the block holds and switches the session to the row you pick. `/key work` switches straight. The switch lasts the session: nothing writes `sin.kdl`, so the file stays yours. An unknown name is one notice naming the keys the block does hold: `no key named "home"; keys: work, personal`.
 
@@ -372,7 +389,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm` when `XDG_C
 | `<state>/mcp-auth.json` | the MCP OAuth credential and pending sign-ins, one entry per server, at mode 0600 |
 | `<cache>/sin/models.json` | the model catalog, which the model picker reads |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`. A run that took its key from the `keys` block adds a `key from` row reading `<config>/sin.kdl (keys:work)`. That row already answered for `sin-key` and for pi's store, so no row changed; only this value can. The `gate` row names the tool gate: `gate off`, `gate on <repo>, <n> allowed`, or `gate refused: <why>`. It is not one of the six, because it reports a state and not whether a path exists.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`. A run that took its key from the `keys` block adds a `key from` row reading `<config>/sin.kdl (keys:work)`. That row already answered for `sin-key` and for pi's store, so no row changed; only this value can. A custom-provider run adds a `provider <url>` row, a `route` row reading `unavailable with a custom provider`, a `window` row naming the local catalog follow-up, and a `provider key from` row when a provider key is resolved. It does not print the key. Custom-provider errors read `custom provider <status>: ...` or `custom provider: ...`. The `gate` row names the tool gate: `gate off`, `gate on <repo>, <n> allowed`, or `gate refused: <why>`. It is not one of the six, because it reports a state and not whether a path exists.
 
 A scratch directory written under the old flat name, `<state>/scratch/<session>/`, is orphaned: the pruner walks the workspace-keyed shape and never sees it. Delete `<state>/scratch/*` by hand once.
 
@@ -434,7 +451,7 @@ A server that names no exposure gives its tools `codemode`. `toolExposure` sets 
 
 `SIN_OTEL_ENDPOINT` names the collector sin sends spans to. Unset is off, which is the default. A value that looks wrong leaves tracing off rather than failing the session. Until you set the variable, the timetable panel says `no trace endpoint: set SIN_OTEL_ENDPOINT to a collector to record spans`.
 
-A turn emits one root span. Each model call, tool call, round-cap ask and summary is a child of it. The attributes carry lengths, names and counts: the characters sent, the tokens used, the cost, the argument bytes and the result bytes. They also carry the answer you gave at an ask. They never carry message content, reasoning, tool arguments, tool results or command lines.
+A turn emits one root span. Each model call, tool call, round-cap ask and summary is a child of it. The attributes carry lengths, names and counts: the characters sent, the tokens used, the cost, the argument bytes and the result bytes. OpenRouter keeps `gen_ai.system=openrouter`. A custom provider sets `gen_ai.system=custom-provider` and omits `sin.cost` when the provider reports no price; the meter and timetable read `cost not reported` instead of billing `$0.00000`. They also carry the answer you gave at an ask. They never carry message content, reasoning, tool arguments, tool results or command lines.
 
 ## Where the rest is
 

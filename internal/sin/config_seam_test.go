@@ -25,6 +25,10 @@ func seamHome(t *testing.T, file string) {
 	t.Setenv("SIN_TURN_LIMIT", "")
 	t.Setenv("SIN_BUDGET", "")
 	t.Setenv("SIN_MODEL", "")
+	t.Setenv("SIN_PROVIDER_URL", "")
+	_ = os.Unsetenv("SIN_PROVIDER_URL")
+	t.Setenv("SIN_PROVIDER_KEY", "")
+	_ = os.Unsetenv("SIN_PROVIDER_KEY")
 	t.Setenv("SIN_ROUNDS", "")
 
 	dir := filepath.Join(cfgHome, "dm")

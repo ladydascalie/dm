@@ -269,7 +269,38 @@ func meterParts(recs []Record, window int) (head, share string, ok bool) {
 	if pct, known := cacheRate(recs); known {
 		ctx += fmt.Sprintf(" (%d%% cached)", pct)
 	}
-	return fmt.Sprintf("%s · $%.5f", ctx, cost), share, true
+	return fmt.Sprintf("%s · %s", ctx, costLabel(recs, cost)), share, true
+}
+
+// hasUsage reports whether the slice holds any usage record.
+func hasUsage(recs []Record) bool {
+	for _, r := range recs {
+		if r.Kind == "usage" && r.Usage != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// costUnknown reports whether any usage record lacks a provider price, or a
+// custom call reported no cost at all.
+func costUnknown(recs []Record) bool {
+	for _, r := range recs {
+		if r.Kind == "usage-unknown" {
+			return true
+		}
+		if r.Kind == "usage" && r.Usage != nil && r.Usage.CostUnknown {
+			return true
+		}
+	}
+	return false
+}
+
+func costLabel(recs []Record, cost float64) string {
+	if costUnknown(recs) {
+		return "cost not reported"
+	}
+	return fmt.Sprintf("$%.5f", cost)
 }
 
 // TurnMeter is the bill with the open turn folded in: the turn's own cost, the
@@ -300,7 +331,7 @@ func TurnMeter(recs []Record, window, width int) string {
 		return bill
 	}
 
-	row := head + fmt.Sprintf(" · turn $%.5f", cost)
+	row := head + " · turn " + costLabel(recs[start:], cost)
 	if rounds > 0 {
 		row += fmt.Sprintf(" · r%d", rounds)
 	}
@@ -310,7 +341,7 @@ func TurnMeter(recs []Record, window, width int) string {
 	}
 	// Drop the round count first: it is the turn's shape, not its bill.
 	if rounds > 0 {
-		if row = head + fmt.Sprintf(" · turn $%.5f · %s", cost, share); len(row) <= width {
+		if row = head + " · turn " + costLabel(recs[start:], cost) + " · " + share; len(row) <= width {
 			return row
 		}
 	}
@@ -347,6 +378,8 @@ func turnSpend(recs []Record) (cost float64, rounds int, spent bool) {
 				continue
 			}
 			cost += r.Usage.Cost
+			spent = true
+		case "usage-unknown":
 			spent = true
 		case "msg":
 			if r.Msg != nil && r.Msg.Role == "assistant" && len(r.Msg.ToolCalls) > 0 {

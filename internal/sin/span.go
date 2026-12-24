@@ -63,6 +63,7 @@ const (
 
 // genAISystem names the provider behind the model calls.
 const genAISystem = "openrouter"
+const customGenAISystem = "custom-provider"
 
 // noopSpan is what a call site gets when there is no tracer. It is a span with
 // no parent and nothing recording it: End, SetAttributes and SetStatus on it do
@@ -321,7 +322,12 @@ func (t *turnSpan) close(err error) {
 	if t.span.IsRecording() && t.agent != nil && t.agent.log != nil && t.start != startUnknown {
 		recs := t.agent.log.Transcript()
 		if t.start < len(recs) {
-			t.span.SetAttributes(attribute.Float64(attrCost, turnCost(recs[t.start:])))
+			turnRecs := recs[t.start:]
+			// A custom provider that reported no price, or no usage at all,
+			// leaves sin.cost off the span rather than claiming $0.
+			if !costUnknown(turnRecs) && (hasUsage(turnRecs) || !t.agent.CustomProvider()) {
+				t.span.SetAttributes(attribute.Float64(attrCost, turnCost(turnRecs)))
+			}
 		}
 	}
 	t.span.End()
@@ -341,8 +347,12 @@ const (
 // known before it goes out; the tokens arrive with the last stream chunk, so
 // endModelCall sets them.
 func (a *Agent) startModelCall(ctx context.Context, round int, chars ReqChars) (context.Context, trace.Span) {
+	system := genAISystem
+	if a.CustomProvider() {
+		system = customGenAISystem
+	}
 	attrs := []attribute.KeyValue{
-		attribute.String(attrGenAISystem, genAISystem),
+		attribute.String(attrGenAISystem, system),
 		attribute.String(attrGenAIRequestModel, a.modelName()),
 		attribute.Int(attrCharsSys, chars.Sys),
 		attribute.Int(attrCharsTools, chars.Tools),
@@ -367,8 +377,10 @@ func endModelCall(span trace.Span, usage *Usage) {
 		span.SetAttributes(
 			attribute.Int(attrGenAIInputTokens, usage.PromptTokens),
 			attribute.Int(attrGenAIOutputTokens, usage.CompletionTokens),
-			attribute.Float64(attrCost, usage.Cost),
 		)
+		if !usage.CostUnknown {
+			span.SetAttributes(attribute.Float64(attrCost, usage.Cost))
+		}
 	}
 	span.End()
 }
