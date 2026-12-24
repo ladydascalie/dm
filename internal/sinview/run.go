@@ -579,6 +579,13 @@ func (l *live) Mouse(ev tui.Mouse) []tui.Cmd {
 	return nil
 }
 
+// PasteMode is the runtime's PasteView marker. The loop, not this view, is what
+// asks the terminal for bracketed paste: with the method present the loop writes
+// the ?2004 on bytes before the first frame and off again before the screen goes
+// back. Without it the terminal never frames a paste, and every block arrives as
+// plain typing.
+func (l *live) PasteMode() {}
+
 // Start asks for nothing: the log is already open.
 func (l *live) Start() []tui.Cmd { return nil }
 

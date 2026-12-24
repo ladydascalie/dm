@@ -131,7 +131,7 @@ func TestPromptRowsNeverRunPastTheContent(t *testing.T) {
 			m.setInput(line, len([]rune(line)))
 			l := m.layoutOf()
 			room := m.promptRoom(l.width)
-			fit := promptFitOf(m.prompt, m.caret, room)
+			fit := promptFitOf(m.prompt, m.caret, room, m.pastes)
 			for i := range fit.rows {
 				row := m.promptBlockRow(l, fit, i, room)
 				if got := segment.SegCells(row.segs); got != m.cols {

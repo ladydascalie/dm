@@ -100,6 +100,14 @@ func Run(ctx context.Context, in *os.File, out, errOut io.Writer, interval time.
 		_ = EnterMouse(out)
 		defer func() { _ = LeaveMouse(out) }()
 	}
+	// Bracketed paste is the view's too: only a view that implements PasteView
+	// gets the framing on bytes, and they are stopped before the screen goes
+	// back. A view that does not ask sees the same bytes it always saw.
+	if _, ok := view.(PasteView); ok {
+		r.paste = true
+		_ = EnterPaste(out)
+		defer func() { _ = LeavePaste(out) }()
+	}
 
 	reader := newKeyReader(in)
 	if err := reader.start(); err != nil {
@@ -158,7 +166,11 @@ type liveRun struct {
 	// mouse says the view asked for the terminal's button reports, so the loop
 	// must stop them before a program takes the screen and start them again
 	// after it gives the screen back.
-	mouse    bool
+	mouse bool
+	// paste says the view asked for bracketed paste, so the loop must stop the
+	// framing before a program takes the screen and start it again after it
+	// gives the screen back.
+	paste    bool
 	quit     bool
 	failed   error
 	reported bool
@@ -273,6 +285,11 @@ func (r *liveRun) exec(cmds []Cmd) {
 			if r.mouse {
 				_ = LeaveMouse(r.out)
 			}
+			// The program gets the terminal without paste framing too: it owns
+			// the terminal and asks for the mode it wants itself.
+			if r.paste {
+				_ = LeavePaste(r.out)
+			}
 			_ = Leave(r.out)
 			// Stop the reader before the program runs: a read parked on the tty
 			// would take the keys the program is waiting for. The inherited fd
@@ -288,6 +305,9 @@ func (r *liveRun) exec(cmds []Cmd) {
 				r.term = term
 				if err = Enter(r.out); err == nil && r.mouse {
 					_ = EnterMouse(r.out)
+				}
+				if err == nil && r.paste {
+					_ = EnterPaste(r.out)
 				}
 			}
 			if err != nil {

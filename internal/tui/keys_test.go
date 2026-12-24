@@ -226,3 +226,31 @@ func TestTwoEscapesThenAKeyComplete(t *testing.T) {
 		t.Fatalf("DecodeAll(ESC ESC x) = %s, want alt+alt+x", got)
 	}
 }
+
+// TestPasteDoesNotDisturbTheKeysAroundIt proves the paste case in the decoder
+// is added beside the rest and not in front of them: a buffer that is not a
+// paste start, and a buffer that is only part of one, take the ordinary path,
+// and a key beside a framed block keeps its name and its place.
+func TestPasteDoesNotDisturbTheKeysAroundIt(t *testing.T) {
+	// A plain key and an escape sequence decode as they always did.
+	if k, n, ok := Decode([]byte("\x1b[A")); !ok || n != 3 || k.Name != "up" {
+		t.Fatalf("Decode(up) = %q, %d, %v", k.Name, n, ok)
+	}
+	// A paste decodes as one key whose body is Text and never the markers.
+	k, n, ok := Decode([]byte(pasteStart + "body" + pasteEnd))
+	if !ok || n != len(pasteStart)+len("body")+len(pasteEnd) {
+		t.Fatalf("Decode(paste) = %d, %v; want the whole frame", n, ok)
+	}
+	if k.Name != "paste" || k.Text != "body" {
+		t.Fatalf("Decode(paste) = %q %q, want paste body", k.Name, k.Text)
+	}
+	// A read that stops before the end marker waits and keeps every byte.
+	head := []byte(pasteStart + "half")
+	keys, pending := DecodeAll(head)
+	if len(keys) != 0 {
+		t.Fatalf("an unfinished paste decoded %s", names(keys))
+	}
+	if string(pending) != string(head) {
+		t.Fatalf("an unfinished paste kept %q, want every byte", pending)
+	}
+}

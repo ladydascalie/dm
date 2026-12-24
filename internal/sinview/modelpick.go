@@ -187,6 +187,9 @@ func (m *model) showModels() {
 		return
 	}
 	if len(m.prompt) > 0 {
+		// Held as raw runes, not painted: close restores it through setInput,
+		// and a placeholder rune still names its entry in the store, which the
+		// empty search never clears.
 		m.modelHeld = string(m.prompt)
 	}
 	m.modelOpen = true
@@ -241,7 +244,7 @@ func (m *model) modelOptions() []palette.Command {
 // modelMatches is the rows the filter keeps, as indexes into m.models, best
 // match first and the catalog order for an empty query.
 func (m *model) modelMatches() []int {
-	return palette.Filter(m.modelOptions(), string(m.prompt))
+	return palette.Filter(m.modelOptions(), m.paintedText())
 }
 
 // windowFor resolves a model's context window without a request: the rows this

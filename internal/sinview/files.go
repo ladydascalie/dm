@@ -77,7 +77,7 @@ func (m *model) mentionOpen() bool {
 	if m.panel != nil || m.resumeOpen || m.modelOpen || m.keyOpen || m.annotate {
 		return false
 	}
-	if m.mentionShut == string(m.prompt) && m.mentionShutAt == m.caret {
+	if m.mentionShut == m.paintedText() && m.mentionShutAt == m.caret {
 		return false
 	}
 	_, ok := mentionToken(m.prompt, m.caret)
@@ -88,7 +88,7 @@ func (m *model) mentionOpen() bool {
 // dismissal is written down instead, and the next edit or caret move opens the
 // list again.
 func (m *model) closeMention() {
-	m.mentionShut, m.mentionShutAt = string(m.prompt), m.caret
+	m.mentionShut, m.mentionShutAt = m.paintedText(), m.caret
 }
 
 // mentionSpan is the caret's mention token as a span of the line, zero when

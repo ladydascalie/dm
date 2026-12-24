@@ -2472,10 +2472,14 @@ type promptRow struct {
 
 // promptRuneCells is the cells one rune of the line paints. ASCII is one cell
 // and is asked for every rune of every frame, so it is answered without a
-// lookup.
-func promptRuneCells(r rune) int {
+// lookup. A placeholder rune measures its label, so it wraps as one unit and
+// never re-wraps the block behind it.
+func promptRuneCells(store []pasteBlock, r rune) int {
 	if r < utf8.RuneSelf {
 		return 1
+	}
+	if b, ok := placeholderBlock(store, r); ok {
+		return cells.Cells(b.label)
 	}
 	return cells.Cells(string(r))
 }
@@ -2497,7 +2501,7 @@ type promptFit struct {
 // cluster wider than the whole room takes a row of its own. A caret at the end
 // of a row that is already full needs a cell of its own, so the block grows one
 // empty row and the caret sits on it. An empty line is one row.
-func promptFitOf(prompt []rune, caret, room int) promptFit {
+func promptFitOf(prompt []rune, caret, room int, store []pasteBlock) promptFit {
 	if room < 1 {
 		return promptFit{rows: []promptRow{{0, 0}}}
 	}
@@ -2509,7 +2513,7 @@ func promptFitOf(prompt []rune, caret, room int) promptFit {
 			start, used = i+1, 0
 			continue
 		}
-		w := promptRuneCells(r)
+		w := promptRuneCells(store, r)
 		if used+w > room && i > start {
 			rows = append(rows, promptRow{start, i})
 			start, used = i, 0
@@ -2530,7 +2534,9 @@ func promptFitOf(prompt []rune, caret, room int) promptFit {
 		}
 		row = i
 	}
-	col := cells.Cells(string(prompt[rows[row].start:caret]))
+	// The column is counted in painted cells, so a caret behind a placeholder
+	// sits where the label ends and not where one rune ends.
+	col := cells.Cells(paintRunes(store, prompt[rows[row].start:caret]))
 	if col == room && caret == len(prompt) {
 		rows = append(rows, promptRow{caret, caret})
 		return promptFit{rows: rows, caretRow: len(rows) - 1, caretCol: 0}
@@ -2582,7 +2588,7 @@ func isLocalLine(prompt []rune) bool {
 // promptHeight is the block's height at width: the line's rows, capped at
 // promptMaxRows.
 func (m *model) promptHeight(width int) int {
-	return min(len(promptFitOf(m.prompt, m.caret, m.promptRoom(width)).rows), promptMaxRows)
+	return min(len(promptFitOf(m.prompt, m.caret, m.promptRoom(width), m.pastes).rows), promptMaxRows)
 }
 
 // promptRowsOf lays the prompt block: one row per wrapped or newline-broken row
@@ -2601,7 +2607,7 @@ func (m *model) promptRowsOf(l layout) []rowRun {
 		}
 		return out
 	}
-	fit := promptFitOf(m.prompt, m.caret, room)
+	fit := promptFitOf(m.prompt, m.caret, room, m.pastes)
 	start := min(max(fit.caretRow-height+1, 0), max(len(fit.rows)-height, 0))
 	for i := 0; i < height; i++ {
 		out = append(out, m.promptBlockRow(l, fit, start+i, room))
@@ -2638,10 +2644,12 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 	row := fit.rows[at]
 	caretCol := -1
 	text := ""
-	// from is the line's index of text's first rune. A clipped row keeps its
-	// head, so this is the row's start; the caret row drops its head to keep the
-	// caret on the pane, so the head's loss is counted here.
-	from := row.start
+	// from is the painted index of text's first rune: the accent's span is
+	// carried into painted runes the same way, so the two agree even with a
+	// placeholder label in the row. A clipped row keeps its head, so this is the
+	// row's start; the caret row drops its head to keep the caret on the pane,
+	// so the head's loss is counted here.
+	from := paintedLen(m.pastes, m.prompt, row.start)
 	// opensOnSlash says this row's first cell is the picker's own mark. The
 	// slash names the mode for as long as the picker stands, so it is painted
 	// in the accent and the rest of the row in the line's ink, the way the shell
@@ -2649,13 +2657,13 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 	opensOnSlash := false
 	if at == fit.caretRow {
 		caretAt := min(max(m.caret, row.start), row.end)
-		whole := string(m.prompt[row.start:caretAt])
+		whole := paintRunes(m.pastes, m.prompt[row.start:caretAt])
 		before := whole
 		caretCh := " "
 		after := ""
 		if caretAt < row.end {
-			caretCh = string(m.prompt[caretAt])
-			after = string(m.prompt[caretAt+1 : row.end])
+			caretCh = paintRune(m.pastes, m.prompt[caretAt])
+			after = paintRunes(m.pastes, m.prompt[caretAt+1:row.end])
 		}
 		if cells.Cells(caretCh) > room {
 			caretCh = " "
@@ -2664,11 +2672,11 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 		after = cells.Clip(after, max(room-cells.Cells(before)-cells.Cells(caretCh), 0))
 		caretCol = l.margin + m.promptLead() + cells.Cells(before)
 		text = before + caretCh + after
-		from = caretAt - len([]rune(before))
+		from = paintedLen(m.pastes, m.prompt, caretAt) - len([]rune(before))
 		// The head survived the clip, so the row still opens where the line does.
 		opensOnSlash = row.start == 0 && before == whole
 	} else {
-		text = cells.Clip(string(m.prompt[row.start:row.end]), room)
+		text = cells.Clip(paintRunes(m.pastes, m.prompt[row.start:row.end]), room)
 		opensOnSlash = row.start == 0
 	}
 	switch {
@@ -2680,7 +2688,9 @@ func (m *model) promptBlockRow(l layout, fit promptFit, at, room int) rowRun {
 		// token's head, still paints the run that is really there, and an
 		// accent on a half-clipped word would name a token the line does not
 		// hold.
-		runs = append(runs, accentedRuns(text, from, m.mentionSpan(), fg, bg)...)
+		// The accent's span is in the line's runes, and text's first rune is a
+		// painted one, so the span is carried across before it is laid down.
+		runs = append(runs, accentedRuns(text, from, paintedMention(m.pastes, m.prompt, m.mentionSpan()), fg, bg)...)
 	default:
 		runs = append(runs, run(text))
 	}
