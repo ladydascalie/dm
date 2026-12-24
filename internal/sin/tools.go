@@ -30,8 +30,15 @@ type toolSpec struct {
 	// description. A search matches on it and shows it, so a server's own
 	// sentence does not answer for every one of its tools.
 	about string
-	decl  ToolDecl
-	run   toolFn
+	// poll marks a tool whose call is a question asked again: a box watch, a
+	// plan status. Such a call is never a repeat, whatever its arguments say,
+	// because asking again is what the tool is for and the prompt tells the
+	// model to ask again. Nil is not a poll. A predicate narrows the mark to
+	// the calls it names: the dm door polls when its action reads and never
+	// when it writes.
+	poll func(args json.RawMessage) bool
+	decl ToolDecl
+	run  toolFn
 }
 
 type registry struct {
@@ -263,12 +270,38 @@ func newRegistry(c toolsConfig) *registry {
 }
 
 func (r *registry) add(name, desc string, params map[string]any, fn toolFn) {
+	r.addPoll(name, desc, params, fn, nil)
+}
+
+// addPoll registers a builtin and marks it a poll, so the repeat note never
+// names its calls. A nil poll is an ordinary tool.
+func (r *registry) addPoll(name, desc string, params map[string]any, fn toolFn, poll func(json.RawMessage) bool) {
 	r.registerTool(name, toolSpec{
 		origin:   "builtin",
 		exposure: ExposureDirect,
+		poll:     poll,
 		decl:     ToolDecl{Type: "function", Function: FuncDecl{Name: name, Description: desc, Parameters: params}},
 		run:      fn,
 	})
+}
+
+// pollAny marks every call of a poll tool.
+func pollAny(json.RawMessage) bool { return true }
+
+// isPoll reports whether this call is a question asked again, and so never a
+// repeat. An unknown tool and a nil registry are both not a poll: a name the
+// registry has never heard of cannot earn the exemption.
+func (r *registry) isPoll(name, rawArgs string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	spec, ok := r.fns[name]
+	r.mu.RUnlock()
+	if !ok || spec.poll == nil {
+		return false
+	}
+	return spec.poll(json.RawMessage(rawArgs))
 }
 
 // registerTool records one tool on the surface. The build writes it and so does

@@ -10,6 +10,7 @@ package sin
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -287,6 +288,96 @@ func TestRepeatWithInvalidJSONArgumentsDoesNotPanic(t *testing.T) {
 	}
 	for i := range srv.count() {
 		harnessLineNoRepeat(t, i, srv.body(t, i))
+	}
+}
+
+// TestRepeatSkipsAPollCall proves the exemption on the wire: a dm pane read
+// asked twice with the same arguments is not named on the harness line, while
+// a repeated pane close still is. One tool, two actions: only the reading one
+// is a poll.
+func TestRepeatSkipsAPollCall(t *testing.T) {
+	srv := newAnswerServer(t,
+		streamToolCalls(10, 5, toolAsk{name: "dm", args: `{"action":"pane-read","target":"w1p1","lines":20}`}),
+		streamToolCalls(10, 5, toolAsk{name: "dm", args: `{"action":"pane-read","target":"w1p1","lines":20}`}),
+		streamText("done: nothing left", 10, 5),
+	)
+	a := clockAgent(t, srv.URL, Options{DM: &fakeDoor{reply: "ok"}},
+		harnessAt(10, 5), harnessAt(10, 6), harnessAt(10, 20), harnessAt(10, 34))
+
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if srv.count() != 3 {
+		t.Fatalf("requests = %d, want 3", srv.count())
+	}
+	for i := range srv.count() {
+		harnessLineNoRepeat(t, i, srv.body(t, i))
+	}
+}
+
+// TestRepeatStillNamesAWriteAction proves the other half of the dm rule: an
+// action that changes something is not a poll, so asking for it twice is
+// named.
+func TestRepeatStillNamesAWriteAction(t *testing.T) {
+	srv := newAnswerServer(t,
+		streamToolCalls(10, 5, toolAsk{name: "dm", args: `{"action":"pane-close","target":"w9p9"}`}),
+		streamToolCalls(10, 5, toolAsk{name: "dm", args: `{"action":"pane-close","target":"w9p9"}`}),
+		streamText("done: nothing left", 10, 5),
+	)
+	a := clockAgent(t, srv.URL, Options{DM: &fakeDoor{reply: "ok"}},
+		harnessAt(10, 5), harnessAt(10, 6), harnessAt(10, 20), harnessAt(10, 34))
+
+	if err := a.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	line := harnessLineOf(t, 2, srv.body(t, 2))
+	if !strings.Contains(line, "repeated call: dm") {
+		t.Fatalf("request 2 line = %q, want the repeat clause for a write action", line)
+	}
+}
+
+// TestDMPollActions pins which dm verbs are polls: the ones that ask a
+// question. A verb missing from the list, and an argument object that does not
+// parse, are both not polls.
+func TestDMPollActions(t *testing.T) {
+	polls := map[string]bool{
+		"pane-read": true, "pane-status": true, "pane-list": true,
+		"pane-wait": true, "box-list": true, "box-wait": true,
+		"pane-close": false, "pane-write": false, "split": false, "box-post": false,
+	}
+	for action, want := range polls {
+		got := dmPolls(json.RawMessage(`{"action":"` + action + `"}`))
+		if got != want {
+			t.Errorf("dmPolls(%s) = %v, want %v", action, got, want)
+		}
+	}
+	if dmPolls(json.RawMessage("not json")) {
+		t.Error("an unreadable argument object earned the poll exemption")
+	}
+	if dmPolls(json.RawMessage(`{}`)) {
+		t.Error("a call with no action earned the poll exemption")
+	}
+}
+
+// TestPollFirstArgReadsTheWrapperVerb proves the wrapper-side mark: the plan
+// wrapper declares status, next and check as polls, so a repeated plan status
+// is exempt and a repeated plan set is not.
+func TestPollFirstArgReadsTheWrapperVerb(t *testing.T) {
+	poll := pollFirstArg([]string{"status", "next", "check"})
+	cases := map[string]bool{
+		`{"args":["status"]}`:                true,
+		`{"args":["next","--plan","p.kdl"]}`: true,
+		`{"args":["check"]}`:                 true,
+		`{"args":["set","unit-1","done"]}`:   false,
+		`{"args":["land"]}`:                  false,
+		`{"args":[]}`:                        false,
+		`{"other":"status"}`:                 false,
+		"not json":                           false,
+	}
+	for args, want := range cases {
+		if got := poll(json.RawMessage(args)); got != want {
+			t.Errorf("poll(%s) = %v, want %v", args, got, want)
+		}
 	}
 }
 

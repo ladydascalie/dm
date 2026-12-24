@@ -21,6 +21,12 @@ const toolPrefix = "sin-tool-"
 type toolDescription struct {
 	Description string         `json:"description"`
 	Parameters  map[string]any `json:"parameters"`
+	// Poll names the leading arguments whose call asks a question instead of
+	// changing anything: a planner status, next or check. A call whose first
+	// argument is one of these is never reported as a repeat, because the
+	// orchestrating loop calls it every round by design. Absent means the tool
+	// has no such argument and every repeat of it is reported.
+	Poll []string `json:"poll"`
 }
 
 // discover walks SIN_TOOLS, then the operator's own sin-tools directory in dm's
@@ -115,8 +121,34 @@ func (r *registry) registerExternal(name, path string) (toolSpec, error) {
 			return r.runExternal(ctx, path, args)
 		},
 	}
+	if len(desc.Poll) > 0 {
+		spec.poll = pollFirstArg(desc.Poll)
+	}
 	r.fns[name] = spec
 	return spec, nil
+}
+
+// pollFirstArg builds the poll predicate for a wrapper that declares which
+// leading arguments ask a question: a call is a poll when its args array's
+// first element is one of them. A wrapper takes its own arguments in an args
+// array, as the shipped plan wrapper does, so that element is the verb. An
+// argument object that does not parse, or carries no args array, is not a
+// poll: an exemption is never granted to a call sin could not read.
+func pollFirstArg(verbs []string) func(json.RawMessage) bool {
+	return func(raw json.RawMessage) bool {
+		var a struct {
+			Args []string `json:"args"`
+		}
+		if err := json.Unmarshal(raw, &a); err != nil || len(a.Args) == 0 {
+			return false
+		}
+		for _, v := range verbs {
+			if a.Args[0] == v {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // runExternal sends the argument object to the tool's stdin in the runner, so

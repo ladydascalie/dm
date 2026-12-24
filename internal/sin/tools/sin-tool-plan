@@ -16,7 +16,8 @@ if [ "${1:-}" = "--describe" ]; then
       }
     },
     "required": ["args"]
-  }
+  },
+  "poll": ["status", "next", "check"]
 }
 JSON
 	exit 0

@@ -817,7 +817,10 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 			// the turn already made is a repeat, and the most recent one is what
 			// the harness line names on the next model call.
 			key := callKey(call.Function.Name, call.Function.Arguments)
-			if seen, ok := turn.seenCall(key); ok {
+			// A poll is a question asked again, so its repeat is the tool doing
+			// its job and the line never names it. It is still noted in the
+			// turn's memory: the exemption is about the note, not the count.
+			if seen, ok := turn.seenCall(key); ok && !a.tools.isPoll(call.Function.Name, call.Function.Arguments) {
 				turn.repeat = repeatCall{tool: a.toolName(call.Function.Name), first: seen.first, count: seen.count + 1}
 			}
 			turn.noteCall(key, round+1)
