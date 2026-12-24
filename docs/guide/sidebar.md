@@ -67,7 +67,14 @@ A press on the row focuses that pane. `A` shows or hides the question panel, and
 ## The shelf section
 
 The shelf is the session's set of shelved panes, and its section follows the last
-workspace. Its header is an arrow, the word `shelf` and the shelf mark.
+workspace. Its header is an arrow, the word `shelf` and the shelf mark. One blank
+row always sits above the header, so the shelf never touches the last workspace
+row.
+
+`shelf-rail "bottom"` pins the shelf section to the last rows above the control
+row while the tree plus the shelf fits the sidebar. A taller tree pads nothing,
+and the shelf scrolls with the list. The default, `"follow"`, keeps the shelf
+right after the tree.
 
 A collapsed header carries the number of shelved panes. An open section lists one
 row per shelved pane: its name, else its id, with the state at the margin.

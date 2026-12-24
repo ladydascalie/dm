@@ -310,6 +310,19 @@ func parseShelfLayout(toks []kdl.Token, i int, cfg *Config) (int, error) {
 	})
 }
 
+// parseShelfRail reads where the rail's shelf section sits: following the
+// tree, or pinned to the bottom of the sidebar while the tree fits.
+func parseShelfRail(toks []kdl.Token, i int, cfg *Config) (int, error) {
+	return parseBoolWordNode(toks, i, boolWordNode{
+		name:     "shelf-rail",
+		noun:     "placement",
+		words:    [2]string{"follow", "bottom"},
+		trueWord: "bottom",
+		field:    &cfg.shelfBottom,
+		set:      &cfg.shelfBottomSet,
+	})
+}
+
 // parseShelfSize reads the centred shelf's share of the pane area.
 func parseShelfSize(toks []kdl.Token, i int, cfg *Config) (int, error) {
 	return parseIntNode(toks, i, intNode{

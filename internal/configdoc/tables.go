@@ -131,6 +131,12 @@ var ConfigNodes = []ConfigNode{
 		Desc:    "Place the summoned shelf as a centred tray over the pane area, or over the focused pane. The rail, the tab bar and the status bar stay visible in both.",
 	},
 	{
+		Name:    "shelf-rail",
+		Value:   `"follow" or "bottom"`,
+		Default: `"follow"`,
+		Desc:    "Place the rail's shelf section: right after the last workspace row, or pinned to the last rows above the control row while the tree plus the shelf fits the sidebar. A taller tree pads nothing and the shelf scrolls with the list.",
+	},
+	{
 		Name:    "shelf-size",
 		Value:   "an integer from 20 to 100",
 		Default: "80",
@@ -257,7 +263,7 @@ var Files = []File{
 	},
 	{
 		Path:  "$XDG_CONFIG_HOME/dm/config.kdl",
-		Desc:  "Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-width, padding, history-lines, glyphs, window-label, dashboard-preview, palette-rows, ask-rows, ask-cols, ask-split, diff-command, web-addr, web-token, web-auto, plan-harness, dashboard-layout, dashboard-peek, shelf-layout, shelf-size, scroll-size, float-shadow and theme name; written on first run.",
+		Desc:  "Holds prefix, keymaps, commands, plugins, default-fold, tab-min-width, tab-max-width, padding, history-lines, glyphs, window-label, dashboard-preview, palette-rows, ask-rows, ask-cols, ask-split, diff-command, web-addr, web-token, web-auto, plan-harness, dashboard-layout, dashboard-peek, shelf-layout, shelf-size, shelf-rail, scroll-size, float-shadow and theme name; written on first run.",
 		Write: true,
 	},
 	{

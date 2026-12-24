@@ -829,3 +829,23 @@ func TestKindRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// TestShelfBottomIsClientOnly proves the shelf placement is a client switch:
+// it never rides the wire in either direction, so the server cannot pin the
+// shelf on a client that never asked for it.
+func TestShelfBottomIsClientOnly(t *testing.T) {
+	b, err := json.Marshal(wire.Snapshot{Session: "s", ShelfBottom: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte("shelfBottom")) {
+		t.Fatalf("the client switch reached the wire: %s", b)
+	}
+	var back wire.Snapshot
+	if err := json.Unmarshal([]byte(`{"session":"s","shelfBottom":true}`), &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.ShelfBottom {
+		t.Fatal("a shelfBottom key on the wire set the client switch")
+	}
+}

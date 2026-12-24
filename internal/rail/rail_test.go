@@ -1283,14 +1283,14 @@ func TestRailShelfSection(t *testing.T) {
 		{
 			name: "unfolded lists every member",
 			want: []RailKind{Workspace, Window, WindowNote, Pane, Window, Gap, Workspace, Window,
-				ShelfHeader, Shelf, Shelf},
+				Gap, ShelfHeader, Shelf, Shelf},
 			panes: []string{"w2p7", "w2p8"},
 		},
 		{
 			name:   "folded keeps the header alone",
 			folded: true,
 			want: []RailKind{Workspace, Window, WindowNote, Pane, Window, Gap, Workspace, Window,
-				ShelfHeader},
+				Gap, ShelfHeader},
 		},
 	}
 	for _, tc := range tests {

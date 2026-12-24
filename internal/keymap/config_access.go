@@ -191,6 +191,16 @@ func (c *Config) ShelfCentered() bool {
 	return c.shelfCentered
 }
 
+// ShelfBottom reports whether the rail pins its shelf section to the bottom of
+// the sidebar while the tree fits. A config without the node reports false:
+// the shelf follows the tree.
+func (c *Config) ShelfBottom() bool {
+	if c == nil || !c.shelfBottomSet {
+		return defaultShelfBottom
+	}
+	return c.shelfBottom
+}
+
 // ShelfSize returns the centred shelf's share of the pane area, in percent,
 // clamped to the range the parser accepts. A config without the node reports
 // the built-in default.

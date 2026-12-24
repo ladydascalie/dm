@@ -489,7 +489,12 @@ type Snapshot struct {
 	Windows   []WindowInfo `json:"windows"`
 	// WindowLabel is the client's window label template. The server leaves it
 	// empty; the client sets it from config before drawing.
-	WindowLabel  string     `json:"-"`
+	WindowLabel string `json:"-"`
+	// ShelfBottom is the client's shelf placement: true pins the shelf section
+	// to the bottom of the sidebar while the tree fits, false lets the shelf
+	// follow the tree. The server leaves it false; the client sets it from
+	// config before drawing, the way WindowLabel is set.
+	ShelfBottom  bool       `json:"-"`
 	ActiveWindow int        `json:"activeWindow"`
 	Panes        []PaneInfo `json:"panes"`
 	// All lists every pane in the session; Panes is the active window only.

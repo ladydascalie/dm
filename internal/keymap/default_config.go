@@ -36,6 +36,9 @@ dashboard-peek "down"
 // "pane" lays it over the focused pane instead.
 shelf-layout "centered"
 shelf-size 80
+// The rail's shelf section follows the tree.
+// "bottom" pins it to the last rows above the control row while the tree fits.
+shelf-rail "follow"
 // A scroll mode column takes this share of the view width, in percent.
 // 100 fills the pane area with one pane; 50 shows two columns side by side.
 scroll-size 100

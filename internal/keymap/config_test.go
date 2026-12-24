@@ -1330,6 +1330,54 @@ func TestConfigShelfPlacement(t *testing.T) {
 	}
 }
 
+// TestConfigShelfRail reads the rail's shelf placement: the default that
+// follows the tree, both words, and the bad word and duplicate the parser
+// refuses.
+func TestConfigShelfRail(t *testing.T) {
+	placements := []struct {
+		name string
+		src  string
+		want bool
+	}{
+		{"absent", `prefix "ctrl+b"`, defaultShelfBottom},
+		{"follow", `shelf-rail "follow"`, false},
+		{"bottom", `shelf-rail "bottom"`, true},
+	}
+	for _, c := range placements {
+		t.Run(c.name, func(t *testing.T) {
+			cfg, err := parseConfig(c.src)
+			if err != nil {
+				t.Fatalf("parseConfig: %v", err)
+			}
+			if got := cfg.ShelfBottom(); got != c.want {
+				t.Fatalf("ShelfBottom() = %v, want %v", got, c.want)
+			}
+		})
+	}
+	if got := LoadDefault().ShelfBottom(); got != defaultShelfBottom {
+		t.Fatalf("LoadDefault().ShelfBottom() = %v, want %v", got, defaultShelfBottom)
+	}
+	if defaultShelfBottom {
+		t.Fatal("the built-in default moved the shelf off the tree")
+	}
+
+	for _, bad := range []string{`shelf-rail "top"`, `shelf-rail 1`, `shelf-rail`} {
+		if _, err := parseConfig(bad); err == nil {
+			t.Fatalf("parseConfig accepted %q", bad)
+		}
+	}
+	if _, err := parseConfig(`shelf-rail "sideways"`); err == nil {
+		t.Fatal("parseConfig accepted a word the node does not take")
+	} else if want := `shelf-rail must be "follow" or "bottom", got "sideways"`; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to carry %q", err.Error(), want)
+	}
+	if _, err := parseConfig("shelf-rail \"follow\"\nshelf-rail \"bottom\""); err == nil {
+		t.Fatal("parseConfig accepted two shelf-rail nodes")
+	} else if want := "duplicate shelf-rail node"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q, want it to carry %q", err.Error(), want)
+	}
+}
+
 // TestConfigScrollSize reads a scroll mode column's share of the view width:
 // the node, the default that fills the view, and the bounds it rejects.
 func TestConfigScrollSize(t *testing.T) {

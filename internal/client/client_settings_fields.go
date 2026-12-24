@@ -120,6 +120,12 @@ func (t *tui) settingsBehaviourFields(cfg *keymap.Config) []wire.FormField {
 			Value:   settingsShelfLabel(cfg),
 		},
 		{
+			Name: "shelf-rail", Kind: form.KindChoice, Label: "shelf-rail",
+			Section: settingsBehaviourSection,
+			Options: []wire.FormOption{"follow", "bottom"},
+			Value:   settingsShelfRailLabel(cfg),
+		},
+		{
 			Name: "shelf-size", Kind: form.KindNumber, Label: "shelf-size",
 			Section: settingsBehaviourSection,
 			Value:   cfg.ShelfSize(), Min: &shelfLo, Max: &shelfHi,
@@ -222,6 +228,14 @@ func settingsPeekLabel(cfg *keymap.Config) string {
 		return "down"
 	}
 	return "right"
+}
+
+// settingsShelfRailLabel is where the rail's shelf section sits.
+func settingsShelfRailLabel(cfg *keymap.Config) string {
+	if cfg.ShelfBottom() {
+		return "bottom"
+	}
+	return "follow"
 }
 
 // settingsShelfLabel is where the shelved pane tray lands.

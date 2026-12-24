@@ -37,6 +37,7 @@ Every node is optional, and each one overrides its built-in value.
 | `dashboard-peek` | `"right"` or `"down"` | `"down"` | where the dashboard preview strip sits |
 | `dashboard-preview` | an integer from 0 to 100 | `40` | the share of the dashboard body the preview opens at |
 | `shelf-layout` | `"centered"` or `"pane"` | `"centered"` | where the shelved pane tray lands |
+| `shelf-rail` | `"follow"` or `"bottom"` | `"follow"` | where the shelf section sits in the sidebar |
 | `shelf-size` | an integer from 20 to 100 | `80` | the share of the pane area a centred shelf takes |
 | `scroll-size` | an integer from 10 to 100 | `100` | the share of the view width a scroll mode column takes |
 | `float-shadow` | `"off"` or `"on"` | `"off"` | the drop shadow a floating pane paints |
