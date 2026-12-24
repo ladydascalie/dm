@@ -321,8 +321,13 @@ func (t *turnSpan) close(err error) {
 	// is what keeps that session free of a per-turn allocation.
 	if t.span.IsRecording() && t.agent != nil && t.agent.log != nil && t.start != startUnknown {
 		recs := t.agent.log.Transcript()
-		if t.start < len(recs) && !costUnknown(recs[t.start:]) {
-			t.span.SetAttributes(attribute.Float64(attrCost, turnCost(recs[t.start:])))
+		if t.start < len(recs) {
+			turnRecs := recs[t.start:]
+			// A custom provider that reported no price, or no usage at all,
+			// leaves sin.cost off the span rather than claiming $0.
+			if !costUnknown(turnRecs) && (hasUsage(turnRecs) || !t.agent.CustomProvider()) {
+				t.span.SetAttributes(attribute.Float64(attrCost, turnCost(turnRecs)))
+			}
 		}
 	}
 	t.span.End()

@@ -338,9 +338,11 @@ func LoadConfig() (Config, error) {
 	}
 
 	if c.ProviderURL != "" {
-		raw := os.Getenv("SIN_PROVIDER_KEY")
+		// A present-but-empty SIN_PROVIDER_KEY still counts as the environment
+		// speaking: it overrides provider-key in sin.kdl and means no header.
+		raw, present := os.LookupEnv("SIN_PROVIDER_KEY")
 		from := "SIN_PROVIDER_KEY"
-		if raw == "" {
+		if !present {
 			raw = fs.ProviderKey
 			from = filepath.Join(dir, configName) + " (provider-key)"
 		}

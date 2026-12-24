@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -69,6 +70,26 @@ type Usage struct {
 	CostUnknown         bool               `json:"cost_unknown,omitempty"`
 	CachedTokens        int                `json:"cached_tokens,omitempty"`
 	PromptTokensDetails *PromptTokenDetail `json:"prompt_tokens_details,omitempty"`
+	// costPresent records whether the wire object carried a cost key at all, so
+	// an explicit zero stays a known zero while an absent cost is unknown.
+	costPresent bool
+}
+
+// UnmarshalJSON reads the usage object and remembers whether the wire carried a
+// cost key. A provider that reports "cost": 0 said zero; one that omits cost
+// said nothing.
+func (u *Usage) UnmarshalJSON(b []byte) error {
+	type plain Usage
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*u = Usage(p)
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(b, &keys); err == nil {
+		_, u.costPresent = keys["cost"]
+	}
+	return nil
 }
 
 // PromptTokenDetail is the part of a prompt the provider served from its cache.
@@ -163,6 +184,45 @@ func (c *Client) providerName() string {
 		return "custom provider"
 	}
 	return "openrouter"
+}
+
+// httpClient is the transport one call uses. A custom provider follows a
+// redirect without carrying its bearer credential to another origin: the
+// standard library keeps Authorization across a same-host redirect even when
+// the port or scheme changes, so this strips it whenever the origin moves.
+// OpenRouter keeps the default policy unchanged.
+func (c *Client) httpClient() *http.Client {
+	hc := c.HTTP
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	if !c.custom {
+		return hc
+	}
+	cc := *hc
+	prev := hc.CheckRedirect
+	cc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) > 0 && !sameOrigin(via[0].URL, req.URL) {
+			req.Header.Del("Authorization")
+		}
+		if prev != nil {
+			return prev(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &cc
+}
+
+// sameOrigin reports whether two URLs share a scheme, host and port. A
+// credential belongs to the origin it was configured for and no other.
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
 // literalModelMu guards the model and the key of a client built as a literal: a
@@ -271,10 +331,7 @@ func (c *Client) once(ctx context.Context, msgs []Message, tools []ToolDecl, sin
 	if url == "" {
 		url = defaultEndpoint
 	}
-	hc := c.HTTP
-	if hc == nil {
-		hc = http.DefaultClient
-	}
+	hc := c.httpClient()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err
@@ -552,7 +609,7 @@ func readProviderStream(r io.Reader, sink StreamSink, provider string) (*Message
 		}
 		if ch.Usage != nil {
 			usage = ch.Usage
-			if provider != "openrouter" && usage.Cost == 0 {
+			if provider != "openrouter" && !usage.costPresent {
 				usage.CostUnknown = true
 			}
 		}

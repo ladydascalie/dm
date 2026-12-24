@@ -272,6 +272,16 @@ func meterParts(recs []Record, window int) (head, share string, ok bool) {
 	return fmt.Sprintf("%s · %s", ctx, costLabel(recs, cost)), share, true
 }
 
+// hasUsage reports whether the slice holds any usage record.
+func hasUsage(recs []Record) bool {
+	for _, r := range recs {
+		if r.Kind == "usage" && r.Usage != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // costUnknown reports whether any usage record lacks a provider price.
 func costUnknown(recs []Record) bool {
 	for _, r := range recs {
