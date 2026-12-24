@@ -334,3 +334,85 @@ func TestRailShelfBottomDrawnRows(t *testing.T) {
 		_ = fmt.Sprintf("%d|%s", y, row)
 	}
 }
+
+// TestRailShelfBottomClicks proves the hit tests in bottom mode: a shelf member
+// row answers RailShelfAt with its pane, a workspace row answers
+// RailWorkspaceAt with its workspace, and a padding gap refuses every row test.
+func TestRailShelfBottomClicks(t *testing.T) {
+	t.Setenv("DM_NERD", "0")
+	snap := shelfSnap(layout.DefaultRail)
+	snap.ShelfBottom = true
+	items := RailItems(snap)
+
+	// The shelf member row answers its own pane, and no live pane row takes it.
+	shelfAt := -1
+	for i, it := range items {
+		if it.Kind == Shelf {
+			shelfAt = i
+			break
+		}
+	}
+	if shelfAt < 0 {
+		t.Fatalf("the padded rail has no shelf member row: %+v", items)
+	}
+	wantPane := items[shelfAt].Pane
+	if got := RailShelfAt(snap, 10, shelfAt, 0); got != wantPane {
+		t.Fatalf("RailShelfAt on the member row = %q, want %q", got, wantPane)
+	}
+	if got := RailPaneAt(snap, 10, shelfAt, 0); got != "" {
+		t.Fatalf("RailPaneAt answered a shelf member row with %q", got)
+	}
+
+	// The workspace row answers its own workspace.
+	wsAt := -1
+	for i, it := range items {
+		if it.Kind == Workspace {
+			wsAt = i
+			break
+		}
+	}
+	if wsAt < 0 {
+		t.Fatalf("the padded rail has no workspace row: %+v", items)
+	}
+	wantWS := items[wsAt].Workspace
+	if got := RailWorkspaceAt(snap, 4, wsAt, 0); got != wantWS {
+		t.Fatalf("RailWorkspaceAt on the workspace row = %q, want %q", got, wantWS)
+	}
+	if got := RailWindowAt(snap, 4, wsAt, 0); got != "" {
+		t.Fatalf("RailWindowAt answered a workspace row with %q", got)
+	}
+
+	// A padding gap answers nothing at any column, and its item is the gap.
+	padAt := -1
+	for i, it := range items {
+		if it.Pad {
+			padAt = i
+			break
+		}
+	}
+	if padAt < 0 {
+		t.Fatalf("the padded rail has no padding gap: %+v", items)
+	}
+	for _, x := range []int{0, 1, 4, 10, snap.Rail - 1} {
+		if got := RailPaneAt(snap, x, padAt, 0); got != "" {
+			t.Fatalf("RailPaneAt(%d,%d) = %q on a padding row", x, padAt, got)
+		}
+		if got := RailShelfAt(snap, x, padAt, 0); got != "" {
+			t.Fatalf("RailShelfAt(%d,%d) = %q on a padding row", x, padAt, got)
+		}
+		if got := RailWorkspaceAt(snap, x, padAt, 0); got != "" {
+			t.Fatalf("RailWorkspaceAt(%d,%d) = %q on a padding row", x, padAt, got)
+		}
+		if got := RailWindowAt(snap, x, padAt, 0); got != "" {
+			t.Fatalf("RailWindowAt(%d,%d) = %q on a padding row", x, padAt, got)
+		}
+		if got := RailFoldAt(snap, x, padAt, 0); got != "" {
+			t.Fatalf("RailFoldAt(%d,%d) = %q on a padding row", x, padAt, got)
+		}
+	}
+	// The row itself still resolves as a gap item, and the hover rule in the
+	// client skips it because the kind is Gap.
+	if it, ok := RailItemAt(snap, 10, padAt, 0); !ok || it.Kind != Gap || !it.Pad {
+		t.Fatalf("RailItemAt on the padding row = %+v, %v, want the padding gap", it, ok)
+	}
+}
