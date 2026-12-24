@@ -1375,15 +1375,25 @@ func (m *model) dequeue() {
 		m.notice, m.noticeErr = "no queued messages to restore", false
 		return
 	}
-	parts := make([]string, 0, len(held)+1)
+	parts := make([]string, 0, len(held))
 	for _, line := range held {
 		parts = append(parts, line.Input)
 	}
-	if own := m.sendText(); own != "" {
-		parts = append(parts, own)
+	// The field's own text keeps its fold: the placeholders in it are spliced
+	// as runes and the store behind them stays, so a restored line that carries
+	// a block is one rune and not a wall of text. A queued line is plain text,
+	// because it was expanded before it left the view.
+	own := m.prompt
+	if strings.TrimSpace(m.sendText()) == "" {
+		own = nil
 	}
-	text := strings.Join(parts, "\n")
-	m.setInput(text, len([]rune(text)))
+	head := []rune(strings.Join(parts, "\n"))
+	if len(parts) > 0 && len(own) > 0 {
+		head = append(head, '\n')
+	}
+	m.prompt = append(head, own...)
+	m.caret = len(m.prompt)
+	m.compactPastes()
 	m.notice, m.noticeErr = fmt.Sprintf("restored %d queued message", len(held)), false
 	if len(held) > 1 {
 		m.notice += "s"
@@ -2452,8 +2462,12 @@ func (m *model) deleteWord() {
 	m.compactPastes()
 }
 
-// setInput replaces the line and puts the caret where the caller says.
+// setInput replaces the line and puts the caret where the caller says. A
+// placeholder rune the text already holds still names its store entry, so it
+// survives; an entry the new line does not name is freed here, because a block
+// nothing points at must not stay reachable.
 func (m *model) setInput(text string, caret int) {
 	m.prompt = []rune(text)
 	m.caret = min(max(caret, 0), len(m.prompt))
+	m.compactPastes()
 }

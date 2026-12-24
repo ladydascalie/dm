@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"dm/internal/sin"
 	"dm/internal/tui"
 )
 
@@ -354,5 +355,58 @@ func TestPasteDraftRecallHasNoDeadRune(t *testing.T) {
 		if r >= placeholderBase {
 			t.Fatalf("the restored draft holds a dead placeholder rune %#x", r)
 		}
+	}
+}
+
+// TestPasteDequeueKeepsTheFold pins alt+up: a restored line that carried a
+// placeholder keeps one rune and one row, so the O(N^2) paste shape cannot come
+// back through the queue key.
+func TestPasteDequeueKeepsTheFold(t *testing.T) {
+	fake := &queueChat{}
+	m := busyModel(t, fake)
+	m.cols, m.rows = 100, 24
+	body := strings.Repeat("d", 1<<20)
+	pasteOf(m, body)
+	fake.held = []sin.QueuedLine{{Kind: "steer", Input: "queued text"}}
+	m.key(tui.Key{Name: "alt+up"})
+
+	if len(m.prompt) > 20 {
+		t.Fatalf("dequeue left %d runes in the line, want the queued text and one placeholder", len(m.prompt))
+	}
+	if len(m.pastes) != 1 {
+		t.Fatalf("the store holds %d entries after dequeue, want the one", len(m.pastes))
+	}
+	if h := m.promptHeight(m.cols); h > 3 {
+		t.Fatalf("the restored line is %d rows, want it bounded", h)
+	}
+	if got := m.promptText(); got != "queued text\n"+body {
+		t.Fatalf("the restored line expands to %d runes, want the queued line and the block", len(got))
+	}
+}
+
+// TestPasteRecallFreesTheOrphanBlock pins the store against a plain setInput: a
+// line replaced by literal text frees the block no rune names any more.
+func TestPasteRecallFreesTheOrphanBlock(t *testing.T) {
+	m := newModel("main")
+	m.cols, m.rows = 100, 24
+	m.hist = []string{"SENT LINE"}
+	body := strings.Repeat("y", 600)
+	pasteOf(m, body)
+	if len(m.pastes) != 1 {
+		t.Fatalf("the paste left %d store entries, want one", len(m.pastes))
+	}
+	m.key(tui.Key{Name: "up"})
+	if got := string(m.prompt); got != "SENT LINE" {
+		t.Fatalf("up did not recall the sent line: %q", got)
+	}
+	if len(m.pastes) != 0 {
+		t.Fatalf("recalling a line left %d orphan store entries, want none", len(m.pastes))
+	}
+	m.key(tui.Key{Name: "down"})
+	if len(m.pastes) != 0 {
+		t.Fatalf("the draft came back with %d store entries, want none", len(m.pastes))
+	}
+	if got := string(m.prompt); got != body {
+		t.Fatalf("the draft came back as %d runes, want the literal block", len([]rune(got)))
 	}
 }
