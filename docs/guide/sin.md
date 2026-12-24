@@ -216,7 +216,9 @@ The notes column is a side panel of your own note files, for a snippet you want 
 
 The rows are filtered by note title, and the title is the first non-empty line of the file, cut at 80 runes. `up` and `down` move the selection, and `enter` inserts the whole note into the line and closes the column. The note is read from disk at that moment, so an edit made since the column opened is what lands. A note over 512 characters folds to one `[pasted N characters]` placeholder, the same way a bracketed paste of that size does.
 
-`ctrl+n` opens a fresh note in `$EDITOR`. The file is named from the clock, `20261224-125301.md`, and the editor creates it. A note left empty is removed and joins no row, and a note with text joins the list with the selection on it. A turn in flight refuses `ctrl+n` with the busy notice.
+`ctrl+n` opens a fresh note in `$EDITOR`. The file is named from the clock, `20261224-125301.md`, and the editor creates it. A note left empty is removed with the notice `note empty: removed` and joins no row, and a note with text joins the list with the selection on it. A turn in flight refuses `ctrl+n` with the busy notice.
+
+`ctrl+d` removes the selected note's file with no confirmation, and the notice names it: `deleted <title>`. `ctrl+e` opens the selected note in `$EDITOR`; a note emptied there is removed with the same `note empty: removed` notice. Both keys act on the row the filter selects, and a turn in flight refuses `ctrl+e` with the busy notice.
 
 `esc` closes the column and puts the line back the way it was before the column opened, caret and all. The column is a third of the frame, from 20 cells to 36, and the conversation is clipped to what is left rather than re-wrapped. A frame under 60 columns refuses with one notice, `notes: the frame is under 60 columns`, and opens nothing. A turn in flight answers `/notes` at once, because the column is a read and queues nothing.
 
