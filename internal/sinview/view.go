@@ -210,8 +210,12 @@ type model struct {
 	// because a view started in the wrong directory is otherwise
 	// indistinguishable from one started in the right one.
 	workspace string
-	// state is where the session logs live, so /session can list them.
-	state string
+	// state is where the session logs live, so /session can list them. It is
+	// the sessions tree and not the state root beside it, and stateRoot is the
+	// root itself: the notes column keeps its notes under that root, beside the
+	// sessions tree, which is the one thing a session directory cannot tell.
+	state     string
+	stateRoot string
 	// traced says this run has a collector configured. The /timeline header
 	// names the way to turn traces on when it is false, and says nothing when it
 	// is true: a run that already traces needs no hint.
@@ -277,6 +281,24 @@ type model struct {
 	// keyHeld is the line the field carried when the key list opened, put back
 	// when it closes, for the reason modelHeld holds one.
 	keyHeld string
+
+	// notesOpen is the notes column while it is open: the right-hand side panel
+	// over this workspace's note files. notes is the list read when the column
+	// opened, notesDir the directory it was read from, and notesSel the row the
+	// filter keeps that is selected, with notesQuery the query it was chosen for.
+	// notesHeld and notesHeldCaret are the line the field carried when the
+	// column opened, put back when it closes, for the reason modelHeld holds one.
+	//
+	// notePath is the fresh note file an editor owns, beside editPath: the two
+	// editors answer the same notice and only one file is theirs at a time.
+	notesOpen      bool
+	notes          []sin.Note
+	notesDir       string
+	notesSel       int
+	notesQuery     string
+	notesHeld      string
+	notesHeldCaret int
+	notePath       string
 
 	// pick is the command picker's selected row, an index into the rows the
 	// filter keeps. pickQuery is the query it was chosen for, so a changed
@@ -635,6 +657,14 @@ func (m *model) key(k tui.Key) []tui.Cmd {
 		return nil
 	}
 
+	// The notes column owns the keys a list needs while it is open, and it sits
+	// first of the lists: it is a side panel beside the conversation, so nothing
+	// it holds may start a turn, queue a line or open a second list. The line is
+	// its filter.
+	if m.notesOpen {
+		return m.notesKey(k)
+	}
+
 	// The resume picker owns the keys a list needs; everything else edits the
 	// line, which is its filter.
 	if m.resumeOpen {
@@ -897,6 +927,10 @@ func (m *model) editFrame(k tui.Key) []tui.Cmd {
 		m.scrollBy(m.maxOffset())
 	case "end", "ctrl+end":
 		m.scrollBy(-m.maxOffset())
+	// alt+n toggles the notes column. While the column is open notesKey owns
+	// the key, so this case only ever runs with the column closed.
+	case "alt+n":
+		return m.toggleNotes()
 	case "ctrl+g":
 		return m.edit()
 	case "ctrl+v":
@@ -1578,6 +1612,14 @@ func (m *model) edit() []tui.Cmd {
 // all, the caret at the end. A failure is a notice, and the line stays as it
 // was.
 func (m *model) applyNotice(n tui.Notice) {
+	// A note edit is the column's own round trip: the file is the note and not
+	// a temp copy of the line, so it is read, kept when it holds text and
+	// removed when it does not, and the line is left alone.
+	if path := m.notePath; path != "" {
+		m.notePath = ""
+		m.applyNoteEdited(path, n)
+		return
+	}
 	path := m.editPath
 	m.editPath = ""
 	if path == "" {
@@ -1723,6 +1765,7 @@ var commandTable = []commandEntry{
 	{Name: "/key", Hint: "switch the session's key", Arg: true},
 	{Name: "/gate", Hint: "show or set the tool gate for this repository", Arg: true},
 	{Name: "/annotate", Hint: "annotate the last answer", Reads: true},
+	{Name: "/notes", Hint: "open or close the notes column", Reads: true},
 }
 
 // commandAliases are the names that dispatch a table entry without listing it.
@@ -1823,6 +1866,8 @@ func (m *model) command(text string) []tui.Cmd {
 		m.setTimebox(arg)
 	case "/annotate":
 		m.openAnnotate()
+	case "/notes":
+		return m.toggleNotes()
 	}
 	return nil
 }
@@ -2225,6 +2270,7 @@ var keySections = []struct {
 		{"home / end", "jump to the top / tail"},
 		{"ctrl+end", "jump to the tail without losing your place first"},
 		{"ctrl+g", "edit the line in $EDITOR"},
+		{"alt+n", "open or close the notes column"},
 		{"ctrl+v", "attach a clipboard image"},
 		{"ctrl+x", "drop the attachments"},
 		{"ctrl+t", "show or hide thinking"},
@@ -2249,6 +2295,12 @@ var keySections = []struct {
 		{"enter", "open the session"},
 		{"ctrl+d", "delete its log"},
 		{"esc", "close the list, or quit the start-up picker"},
+	}},
+	{"the notes column, at alt+n or /notes", []keyEntry{
+		{"up / down", "move the selection"},
+		{"enter", "insert the selected note into the line"},
+		{"ctrl+n", "open a fresh note in $EDITOR"},
+		{"esc", "close the column and restore the line"},
 	}},
 	{"the annotate mode, at /annotate", []keyEntry{
 		{"w / b", "next word, or the whole selection to the previous word"},

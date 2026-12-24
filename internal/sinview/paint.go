@@ -212,6 +212,12 @@ func (m *model) frame() []rowRun {
 	if y := m.newerTop(l); y >= 0 {
 		rows[y] = rowRun{segs: m.newerSegs(l), caret: -1}
 	}
+	// The notes column is painted last of all, over every row, so it reads as a
+	// side panel beside the frame and not as a block inside the conversation. A
+	// closed column paints nothing and the frame is the frame it always was.
+	if m.notesOpen {
+		m.overlayNotes(rows)
+	}
 	return rows
 }
 
