@@ -19,6 +19,10 @@ const (
 	minShelfSize         = 20
 )
 
+// defaultShelfBottom is the rail's shelf placement when the config names no
+// shelf-rail node: follow, so the shelf section sits right after the tree.
+const defaultShelfBottom = false
+
 // The scroll mode column's share of the view width, in percent. The whole view
 // is the default, so one pane is on screen at a time with its border filling
 // the pane area. minScrollSize is the floor the parser accepts, so the operator

@@ -119,6 +119,12 @@ type Config struct {
 	// shelfSizeSet separates the default from a config that never named it.
 	shelfSize    int
 	shelfSizeSet bool
+	// shelfBottom pins the rail's shelf section to the bottom of the sidebar
+	// while the tree fits, instead of letting it follow the tree.
+	// shelfBottomSet separates the default from a config that never named the
+	// node.
+	shelfBottom    bool
+	shelfBottomSet bool
 	// scrollSize is a scroll mode column's share of the view width, in percent.
 	// scrollSizeSet separates the default from a config that never named it.
 	scrollSize    int
