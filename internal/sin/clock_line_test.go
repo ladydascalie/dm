@@ -205,8 +205,14 @@ func TestHarnessLineWithTimebox(t *testing.T) {
 		t.Fatalf("request 0 line = %q, want %q", got, want)
 	}
 	if got, want := harnessLineOf(t, 1, srv.body(t, 1)),
-		"harness: time 10:34 UTC, turn 29m, timebox 20m, 9m past the timebox, round 2"; got != want {
+		"harness: time 10:34 UTC, turn 29m, timebox 20m, 9m past the timebox, round 2. Stop reading and report: what is done, what is left, and the next step."; got != want {
 		t.Fatalf("request 1 line = %q, want %q", got, want)
+	}
+
+	// The call inside the box carries no stop instruction: the line only asks the
+	// model to stop when the turn is over the box.
+	if line := harnessLineOf(t, 0, srv.body(t, 0)); strings.Contains(line, "Stop reading") {
+		t.Fatalf("a turn inside its timebox was told to stop: %s", line)
 	}
 }
 
@@ -390,7 +396,7 @@ func TestHarnessLineShapesNearTheDeadline(t *testing.T) {
 		{
 			"a sub-minute box past its deadline reads in seconds",
 			30 * time.Second, at.Add(40 * time.Second), 1,
-			"harness: time 13:00 UTC, turn 0m, timebox 30s, 10s past the timebox, round 1",
+			"harness: time 13:00 UTC, turn 0m, timebox 30s, 10s past the timebox, round 1. Stop reading and report: what is done, what is left, and the next step.",
 		},
 		{
 			"a second before the deadline names a second",
@@ -405,7 +411,7 @@ func TestHarnessLineShapesNearTheDeadline(t *testing.T) {
 		{
 			"a second past the deadline names a second",
 			20 * time.Minute, at.Add(20*time.Minute + time.Second), 4,
-			"harness: time 13:20 UTC, turn 20m, timebox 20m, 1s past the timebox, round 4",
+			"harness: time 13:20 UTC, turn 20m, timebox 20m, 1s past the timebox, round 4. Stop reading and report: what is done, what is left, and the next step.",
 		},
 		{
 			"whole minutes still read as minutes",
@@ -420,7 +426,7 @@ func TestHarnessLineShapesNearTheDeadline(t *testing.T) {
 		{
 			"a distance under a second past the deadline is not 0s",
 			20 * time.Minute, at.Add(20*time.Minute + 999*time.Millisecond), 4,
-			"harness: time 13:20 UTC, turn 20m, timebox 20m, under 1s past the timebox, round 4",
+			"harness: time 13:20 UTC, turn 20m, timebox 20m, under 1s past the timebox, round 4. Stop reading and report: what is done, what is left, and the next step.",
 		},
 	}
 	for _, tc := range tests {

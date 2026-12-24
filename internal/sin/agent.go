@@ -1214,6 +1214,12 @@ func TimeboxLabel(d time.Duration) string {
 // exactly on the deadline names the box alone, which is the truth: it is
 // neither inside it nor past it.
 //
+// The instruction to stop rides the line and not the preamble. A preamble rule
+// about a timebox is read by every session, including the many with no box at
+// all, and a model that read it once claimed a deadline it was never given.
+// The line is the only place that knows the box and the turn's distance from
+// it, so the line is the only place that asks for the stop.
+//
 // The line is the harness speaking, not the operator, so it rides a role "user"
 // message with the harness: prefix and never reaches the log. A provider that
 // refused a mid-conversation system message would break the request outright,
@@ -1235,9 +1241,14 @@ func (a *Agent) harnessLine(t *turnSpan, round int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "harness: time %s UTC, turn %dm",
 		now.UTC().Format("15:04"), int(elapsed.Minutes()))
+	// past says the turn is over the box: the line then carries the stop
+	// instruction, and only then. A session with no box never reads the word, so
+	// it cannot claim a deadline it was not given.
+	past := false
 	if box := a.Timebox(); box > 0 {
 		switch {
 		case elapsed > box:
+			past = true
 			fmt.Fprintf(&b, ", timebox %s, %s past the timebox", TimeboxLabel(box), TimeboxLabel(elapsed-box))
 		case elapsed < box:
 			fmt.Fprintf(&b, ", timebox %s, %s left", TimeboxLabel(box), TimeboxLabel(box-elapsed))
@@ -1254,6 +1265,9 @@ func (a *Agent) harnessLine(t *turnSpan, round int) string {
 	if t != nil && t.repeat.count > 1 {
 		fmt.Fprintf(&b, ", repeated call: %s same verbatim call as round %d (%s time this turn)",
 			t.repeat.tool, t.repeat.first, ordinal(t.repeat.count))
+	}
+	if past {
+		fmt.Fprint(&b, ". Stop reading and report: what is done, what is left, and the next step.")
 	}
 	return b.String()
 }

@@ -49,9 +49,7 @@ func TestSystemPromptRules(t *testing.T) {
 		{
 			rule: "act on the harness line",
 			want: []string{
-				"When the harness line says the turn is past the timebox, stop reading and report",
-				"what is done, what is left, and the next step",
-				"When it names a repeated call, do not make that call again",
+				"When the harness line names a repeated call, do not make that call again",
 				"use what it returned already",
 			},
 		},
@@ -67,5 +65,13 @@ func TestSystemPromptRules(t *testing.T) {
 	// The plan rule has to name the tool a session can call, not a concept.
 	if !strings.Contains(base, "plan tool") {
 		t.Fatalf("system prompt does not name the plan tool; base = %q", base)
+	}
+
+	// The timebox rule lives on the harness line, which knows the box, and not in
+	// the preamble, which every session reads. A preamble that names a timebox
+	// gives a session with no box a deadline to claim: one model did exactly that
+	// and stopped a turn it had barely started.
+	if strings.Contains(strings.ToLower(base), "timebox") {
+		t.Fatalf("the preamble names a timebox, which only the harness line may do; base = %q", base)
 	}
 }
