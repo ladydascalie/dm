@@ -197,6 +197,8 @@ The log keeps paths and not bytes, so each request re-reads the files. An edit a
 
 `ctrl+v` attaches a clipboard image that the same turn carries. `SIN_IMAGE_DIR` moves where the image lands on disk.
 
+A paste longer than 512 characters lands as one placeholder painted `[pasted N characters]`, so the frame stays cheap. The line carries the whole block when you send it, `ctrl+g` opens the editor on the real text, and backspace removes a placeholder in one press.
+
 ## The annotate mode
 
 `/annotate` opens a mode over the last answer and selects its first word. The target is the last assistant answer in the log whose content is not blank. An answer still streaming is not a target, so annotate it once it settles. An earlier answer is out of reach. A second `/annotate` while the mode is open is refused, and so is one with no answer to annotate.
