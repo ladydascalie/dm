@@ -325,9 +325,8 @@ type tui struct {
 	swAt   time.Time
 	swPane string
 	// readID numbers every read request the client sends, the dashboard's
-	// preview and the pet screen's bubble alike. A read reply carries the id
-	// and no pane, so one id space keeps a reply from landing in another
-	// consumer's handler.
+	// preview. A read reply carries the id and no pane, so one id space keeps
+	// a reply from landing in another consumer's handler.
 	readID int
 	// float is the floating command, nil when closed. floatID numbers the
 	// request, so a reply to an older one opens nothing. floatGone is the id
