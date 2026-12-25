@@ -324,9 +324,9 @@ func (t *tui) petBubbleTick(now time.Time) bool {
 		if t.conn == nil {
 			continue
 		}
-		t.petID++
-		t.pet.pending[t.petID] = p.ID
-		_ = t.conn.Send(wire.Msg{Type: "req", Action: "read", Target: p.ID, ID: t.petID})
+		t.readID++
+		t.pet.pending[t.readID] = p.ID
+		_ = t.conn.Send(wire.Msg{Type: "req", Action: "read", Target: p.ID, ID: t.readID})
 	}
 	return changed || unfetched
 }

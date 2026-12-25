@@ -316,18 +316,19 @@ type tui struct {
 	// pet is the open pet screen, nil when closed. It lives in mode "pet" and
 	// owns the keyboard while it is up.
 	pet *petScreen
-	// petID numbers the pet screen's read requests, in its own space, so a
-	// reply never lands in the dashboard's preview or its screen.
-	petID int
 	// sw is the floating native switcher, nil when closed. swX and swY are
-	// the query cursor cell its last paint asked for, swAt and swPane are the
-	// last preview request, and swID numbers the next one.
+	// the query cursor cell its last paint asked for, and swAt and swPane are
+	// the last preview request.
 	sw     *switcher.Switcher
 	swX    int
 	swY    int
 	swAt   time.Time
 	swPane string
-	swID   int
+	// readID numbers every read request the client sends, the dashboard's
+	// preview and the pet screen's bubble alike. A read reply carries the id
+	// and no pane, so one id space keeps a reply from landing in another
+	// consumer's handler.
+	readID int
 	// float is the floating command, nil when closed. floatID numbers the
 	// request, so a reply to an older one opens nothing. floatGone is the id
 	// of the float last closed, so its late frames are the child's last words

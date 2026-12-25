@@ -680,3 +680,67 @@ func TestPetBubbleAskCadence(t *testing.T) {
 	tu.petBubbleTick(now.Add(time.Hour))
 	testutil.NoMsg(t, got)
 }
+
+// TestPetReadIDSharedWithDashboard proves the pet screen and the dashboard
+// preview draw their read ids from one space, so a reply can never land in the
+// other consumer's handler. A reply whose id belongs to no pet request leaves
+// the pending one pending and stores no line; and a pet read takes an id no
+// dashboard request ever used.
+func TestPetReadIDSharedWithDashboard(t *testing.T) {
+	t.Parallel()
+
+	// Part one: with one pet read pending, a reply for another id is ignored.
+	tu, got, _ := petTUI(t)
+	// Two panes hold a local terminal, so only w1p2 is asked for.
+	tu.vts["w1p1"] = testutil.TestVT(t, 40, 4, "local one\r\n")
+	tu.vts["w1p3"] = testutil.TestVT(t, 40, 4, "local three\r\n")
+	openPet(tu)
+	tu.petBubbleTick(tu.panNow())
+	ids := petReadRequests(t, got, 1)
+	id, ok := ids["w1p2"]
+	if !ok {
+		t.Fatalf("the tick asked %v, want one read request for w1p2", ids)
+	}
+	if len(tu.pet.pending) != 1 || tu.pet.pending[id] != "w1p2" {
+		t.Fatalf("pending = %v, want only %d for w1p2", tu.pet.pending, id)
+	}
+	// An id that is no pet request: the reply must not fill the bubble and the
+	// pending request must stay pending.
+	stray := id + 1000
+	tu.apply(wire.Msg{Type: "resp", Action: "read", ID: stray, OK: true,
+		Res: json.RawMessage(`{"lines":["wrong pane"]}`)})
+	if line, stored := tu.pet.lines["w1p2"]; stored {
+		t.Fatalf("a stray read reply stored %q for w1p2", line)
+	}
+	if len(tu.pet.pending) != 1 || tu.pet.pending[id] != "w1p2" {
+		t.Fatalf("pending after the stray reply = %v, want only %d for w1p2", tu.pet.pending, id)
+	}
+	if len(tu.toasts) != 0 {
+		t.Fatalf("a stray read reply raised a toast: %+v", tu.toasts)
+	}
+	cols := tu.snap.Cols
+	x, y := petSlot(1, cols)
+	if b := petBubble(petTerm(t, tu), x, y, cols); b != "" {
+		t.Fatalf("a stray read reply filled the bubble with %q", b)
+	}
+
+	// Part two: a pet read takes an id that no dashboard request ever used.
+	tu2, got2, _ := petTUI(t)
+	feed(tu2, "\x02a")
+	tu2.draw()
+	dash := petReadRequests(t, got2, 1)
+	closeSwitcher(tu2)
+	openPet(tu2)
+	tu2.petBubbleTick(tu2.panNow())
+	pet := petReadRequests(t, got2, 3)
+	for _, id := range pet {
+		for _, d := range dash {
+			if id == d {
+				t.Fatalf("the pet read reused the dashboard id %d: dashboard %v, pet %v", d, dash, pet)
+			}
+			if id <= d {
+				t.Fatalf("the pet read id %d is not past the dashboard id %d", id, d)
+			}
+		}
+	}
+}
