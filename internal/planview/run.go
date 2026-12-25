@@ -180,6 +180,13 @@ func (p *planLive) Key(k tui.Key) []tui.Cmd {
 		return []tui.Cmd{{Read: func() any { return next.reload() }}}
 	case keyFocus:
 		return []tui.Cmd{{Read: func() any { return next.focus() }}}
+	case keyExec:
+		// The program is armed by the key, not read here: the loop hands the
+		// terminal over and the notice comes back through Apply.
+		if next.exec == nil {
+			return nil
+		}
+		return []tui.Cmd{{Exec: next.exec}}
 	}
 	return nil
 }
@@ -199,6 +206,8 @@ func (p *planLive) Apply(msg any) {
 		p.m = p.m.applyRefresh(msg)
 	case focusMsg:
 		p.m = p.m.applyFocus(msg)
+	case tui.Notice:
+		p.m = p.m.applyExec(msg)
 	}
 }
 

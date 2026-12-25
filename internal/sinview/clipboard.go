@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"dm/internal/tui"
 )
 
 // clipboardImage is one image the clipboard served: its bytes, and the
@@ -122,19 +124,6 @@ func writePromptFile(text string) (string, error) {
 	return path, nil
 }
 
-// editorArgs is $EDITOR, then $VISUAL, then vi, with the file last. Fields let
-// flags travel; no editor here needs a quoted argument with a space.
-func editorArgs(path string) []string {
-	editor := os.Getenv("EDITOR")
-	if editor == "" {
-		editor = os.Getenv("VISUAL")
-	}
-	if editor == "" {
-		editor = "vi"
-	}
-	fields := strings.Fields(editor)
-	if len(fields) == 0 {
-		fields = []string{"vi"}
-	}
-	return append(fields, path)
-}
+// editorArgs is the view's name for the shared ladder: $EDITOR, then $VISUAL,
+// then vi, with the file last. tui.EditorArgs holds the one copy.
+func editorArgs(path string) []string { return tui.EditorArgs(path) }

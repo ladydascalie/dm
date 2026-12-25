@@ -62,6 +62,7 @@ func (m viewModel) helpView() string {
 		"space      then an action:",
 		"  space    fold the selected branch",
 		"  f        jump to the selected unit's pane",
+		"  w        open the unit's worktree in $EDITOR",
 		"  o        open the unit's link (a pull request, a review)",
 		"  r        re-read plan, state and the multiplexer",
 		"  t / s    tree and sections layouts",

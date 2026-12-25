@@ -13,6 +13,7 @@ import (
 var prefixMenu = []struct{ key, label string }{
 	{" ", "fold selected"},
 	{"f", "focus lane"},
+	{"w", "open worktree in $EDITOR"},
 	{"o", "open link"},
 	{"r", "reload"},
 	{"t", "tree"},
@@ -54,6 +55,8 @@ func (m viewModel) prefixKey(name string) (viewModel, keyAction) {
 			return m, keyNone
 		}
 		return m, keyFocus
+	case "w":
+		return m.editWorktree()
 	case "r":
 		return m, keyReload
 	case "t":

@@ -89,6 +89,8 @@ const (
 	keyReload
 	// keyFocus jumps to the selected unit's pane.
 	keyFocus
+	// keyExec runs the program the key armed: the unit's worktree in $EDITOR.
+	keyExec
 )
 
 // key applies one decoded key and reports what the loop must do next.
@@ -219,8 +221,9 @@ type viewModel struct {
 	choosing    []plan.Encounter // a picker is open: choose an encounter before loading
 	choice      int
 
-	notice         string // the last thing that went wrong, shown in the footer until the next key
-	overlay        string // "", "detail", "reader" or "loop"
+	notice         string    // the last thing that went wrong, shown in the footer until the next key
+	exec           *tui.Exec // the program the last key armed, handed to the loop with keyExec
+	overlay        string    // "", "detail", "reader" or "loop"
 	artIdx         int
 	cardID         string // the unit shown in a detail card opened from a loop round
 	roundIdx       int    // the selected round in the loop timeline
@@ -325,5 +328,17 @@ func (m viewModel) applyFocus(f focusMsg) viewModel {
 	if f.err != nil {
 		m.notice = "cannot focus: " + f.err.Error()
 	}
+	return m
+}
+
+// applyExec takes the answer to the editor handoff. The program is done, so the
+// armed command is dropped; a failure is a notice and the view keeps drawing.
+func (m viewModel) applyExec(n tui.Notice) viewModel {
+	m.exec = nil
+	if n.Err != nil {
+		m.notice = n.Text + ": " + n.Err.Error()
+		return m
+	}
+	m.notice = n.Text
 	return m
 }

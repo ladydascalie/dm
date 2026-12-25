@@ -159,7 +159,8 @@ Delete one. The next read converts the other.
 Run `dm plan next` until it says nothing to do. It is safe to run again.
 
 `dm plan view` opens on the graph. Press `d` for one unit, `space` for the
-actions, and `space f` to jump to that unit's pane.
+actions, `space f` to jump to that unit's pane, and `space w` to open that
+unit's worktree in `$EDITOR`.
 
 `dm plan fleet` shows every encounter under the nearest `.dungeon` in one
 pane. Add `--all` and it gathers every plan in the session, across repos: it

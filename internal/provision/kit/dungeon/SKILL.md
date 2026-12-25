@@ -658,7 +658,7 @@ The lane owns the fix. Your moves, in order:
 `d` opens the detail pane for the selected unit: goal, deps, note, history, the
 files kept with it, and its link. `j`/`k` or `tab` picks a file, `enter` reads it, `esc`
 steps back, `space o` opens the unit's link in the browser, `space f` jumps to
-its lane.
+its lane, and `space w` opens its worktree in `$EDITOR`.
 
 On a loop summary row, `d` or `enter` opens the round timeline instead of a unit
 card. From there `enter` opens a round's unit card, `esc` goes back to the
