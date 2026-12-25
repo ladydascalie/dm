@@ -263,8 +263,13 @@ func petReadsLog(p wire.AllPane) bool {
 // petBubbleTick reads each sin pane's session log, at most once per pane per
 // petBubbleEvery, and prunes the entries of panes that left the snapshot. It
 // reports whether the frame needs redrawing: a stored line changed, or a sin
-// pane has not been read yet. A pane whose read fails or finds no line stores
-// the empty string, so its row stays blank and the next read waits its turn.
+// pane has not been read yet.
+//
+// An empty read is cached as the empty string, so a pane whose log paints no
+// row keeps its entry and its row stays blank. A pane counts as unread only
+// until its first read, which the readAt stamp records before the read runs, so
+// a failed read still counts as read and a later tick reads it again on the
+// cadence rather than on every tick.
 func (t *tui) petBubbleTick(now time.Time) bool {
 	if t.pet == nil || t.snap == nil {
 		return false
@@ -291,15 +296,19 @@ func (t *tui) petBubbleTick(now time.Time) bool {
 		if !petReadsLog(p) {
 			continue
 		}
-		if _, ok := t.pet.lines[p.ID]; !ok {
+		at, read := t.pet.readAt[p.ID]
+		if !read {
 			unread = true
 		}
-		if at, read := t.pet.readAt[p.ID]; read && now.Sub(at) < petBubbleEvery {
+		if read && now.Sub(at) < petBubbleEvery {
 			continue
 		}
+		// The stamp lands before the read, so a read that fails still counts as
+		// one and the next tick waits its turn.
 		t.pet.readAt[p.ID] = now
 		line := sin.LastTranscriptLine(p.SessionFile)
-		if t.pet.lines[p.ID] != line {
+		prev, ok := t.pet.lines[p.ID]
+		if !ok || prev != line {
 			t.pet.lines[p.ID] = line
 			changed = true
 		}

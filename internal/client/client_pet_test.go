@@ -750,6 +750,84 @@ func TestPetBubbleReadCadence(t *testing.T) {
 	}
 }
 
+// TestPetBubbleCachesEmptyLine: a sin pane whose log paints no transcript row
+// caches the empty line on its first read, and no later tick reports a change.
+// This pins the bug where the empty line was never stored: the lookup on a
+// missing key gave the empty string too, so the pane counted as unread on every
+// tick and the frame stayed dirty for as long as the screen was open.
+func TestPetBubbleCachesEmptyLine(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		recs []sin.Record
+	}{
+		{"an empty log", nil},
+		{"a log whose records paint no row", []sin.Record{
+			{Kind: "think", Body: "reasoning the transcript never paints"},
+			{Kind: "usage", Note: "10 in / 5 out / 15 total, $0.00001"},
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tu, _, clk := petTUI(t)
+			petSinPane(tu, 0, petLog(t, t.TempDir(), c.recs...))
+			openPet(tu)
+			out := tu.out.(*bytes.Buffer)
+			sink := &frameSink{w: out}
+			cols := tu.snap.Cols
+			x, y := petSlot(0, cols)
+
+			// The first read finds the pane unread, so the tick reports a change,
+			// and the empty line is cached under the pane's key all the same.
+			if !tu.petBubbleTick(clk.now) {
+				t.Fatal("the first read reported no change, want a dirty frame for an unread pane")
+			}
+			line, ok := tu.pet.lines["w1p1"]
+			if !ok {
+				t.Fatal("the first read cached no entry, want the pane holding the empty line")
+			}
+			if line != "" {
+				t.Fatalf("the first read cached %q, want the empty line", line)
+			}
+			if got := petBubble(petTerm(t, tu), x, y, cols); got != "" {
+				t.Fatalf("the bubble = %q, want a blank row", got)
+			}
+
+			// Four more ticks, five seconds apart, through the screen's own tick.
+			// The log has not moved and the pane was read long ago, so no tick
+			// reports a change and the frame stays clean.
+			now := clk.now
+			for i := 0; i < 4; i++ {
+				now = now.Add(5 * time.Second)
+				clk.now = now
+				// The creature's clock starts at the tick, so nothing but the
+				// bubble read can mark the frame dirty.
+				tu.pet.openedAt = now
+				if tu.petBubbleTick(now) {
+					t.Fatalf("tick %d reported a change, want none for an unchanged empty line", i+1)
+				}
+				tu.dirty = false
+				out.Reset()
+				// The pacer is stamped at this instant, so a dirty frame waits one
+				// floor and is not drawn: tu.dirty is then the tick's own verdict
+				// rather than a flag the draw cleared again.
+				pace := &pacer{}
+				pace.drew(now)
+				tu.tick(now, pace, sink)
+				if tu.dirty {
+					t.Fatalf("tick %d left the frame dirty", i+1)
+				}
+				if out.Len() != 0 {
+					t.Fatalf("tick %d wrote %d bytes, want none", i+1, out.Len())
+				}
+				if got, stored := tu.pet.lines["w1p1"]; !stored || got != "" {
+					t.Fatalf("tick %d left the cache at %q (stored %v), want the empty line stored", i+1, got, stored)
+				}
+			}
+		})
+	}
+}
+
 // TestPetBubblePrunesDepartedPane: a pane that leaves the snapshot takes its
 // cached line and its read stamp with it.
 func TestPetBubblePrunesDepartedPane(t *testing.T) {
