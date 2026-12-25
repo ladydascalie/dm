@@ -364,6 +364,12 @@ func (t *tui) applyResp(m wire.Msg) {
 
 // applyReply routes a reply whose request named an id.
 func (t *tui) applyReply(m wire.Msg) {
+	// A read reply the pet screen asked for fills that pane's bubble. The pet
+	// screen numbers its requests in a space of its own, so an id that is not
+	// pending there is ignored and a reply after the screen closed is dropped.
+	if m.Action == "read" && t.takePetRead(m) {
+		return
+	}
 	// A read reply carries the id its request named. Only the newest read id
 	// fills the band: an older one is dropped and a failure stays silent. A
 	// screen reply numbers its request in its own space, so it never reaches

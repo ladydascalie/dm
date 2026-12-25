@@ -72,7 +72,7 @@ func (t *tui) renderFrame(win *wire.Snapshot, th theme.Theme, panes []wire.PaneI
 		t.cpX, t.cpY = drawCommandPalette(&f.pal, th, t.cp, win)
 	}
 	if t.pet != nil {
-		drawPet(&f.pet, th, win, t.panNow().Sub(t.pet.openedAt), t.glyphSet())
+		drawPet(&f.pet, th, win, t.panNow().Sub(t.pet.openedAt), t.glyphSet(), t.petLines())
 	}
 	if t.armed {
 		drawHelp(&f.help, th, helpModal{
