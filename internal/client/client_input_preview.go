@@ -25,11 +25,13 @@ func (t *tui) askPreview() {
 	if it.Pane == t.swPane && time.Since(t.swAt) < 120*time.Millisecond {
 		return
 	}
-	t.swID++
+	t.readID++
 	t.swAt = time.Now()
 	t.swPane = it.Pane
-	t.sw.SetPreview(t.swID, it.Pane)
-	_ = t.conn.Send(wire.Msg{Type: "req", Action: "read", Target: it.Pane, ID: t.swID})
+	// The dashboard's preview and the pet screen's bubble share one read id
+	// space, so the id the band was promised is the id the request carries.
+	t.sw.SetPreview(t.readID, it.Pane)
+	_ = t.conn.Send(wire.Msg{Type: "req", Action: "read", Target: it.Pane, ID: t.readID})
 }
 
 // previewEvery is the cadence the dashboard's live preview rides on: one screen
