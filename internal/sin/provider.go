@@ -157,6 +157,9 @@ type Client struct {
 	Router HostOrder
 	// custom selects the native-provider path. It never inherits Config.Key.
 	custom bool
+	// base is the custom provider's API base, empty for OpenRouter. The catalog
+	// URL and the view's separate cache path both read it.
+	base string
 }
 
 // NewClient builds a client from the resolved config.
@@ -166,9 +169,14 @@ func NewClient(cfg Config) *Client {
 		c.Key = cfg.ProviderKey
 		c.URL = providerChatEndpoint(cfg.ProviderURL)
 		c.custom = true
+		c.base = cfg.ProviderURL
 	}
 	return c
 }
+
+// ProviderBase is the custom provider's API base, or empty for OpenRouter. The
+// catalog path, the catalog fetch and the config report all key off it.
+func (c *Client) ProviderBase() string { return c.base }
 
 // providerChatEndpoint appends the chat route to an API base. Empty is the
 // existing OpenRouter endpoint, byte for byte.
@@ -199,6 +207,15 @@ func (c *Client) httpClient() *http.Client {
 	if !c.custom {
 		return hc
 	}
+	return crossOriginRedirect(hc)
+}
+
+// crossOriginRedirect wraps a client so a redirect to another origin drops the
+// Authorization header. The standard library carries the header across a
+// same-host redirect even when the port or the scheme changes, so the origin is
+// checked here and the credential stays with the origin it was configured for.
+// Both the chat client and the custom catalog fetch use this one rule.
+func crossOriginRedirect(hc *http.Client) *http.Client {
 	cc := *hc
 	prev := hc.CheckRedirect
 	cc.CheckRedirect = func(req *http.Request, via []*http.Request) error {

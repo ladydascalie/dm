@@ -330,6 +330,12 @@ func LoadConfig() (Config, error) {
 	// so the conversation is the operator's to spend.
 	if c.ProviderURL == "" {
 		c.Window = CatWindow(ModelsCachePath(), c.Model)
+	} else {
+		// The custom catalog is its own cache file, so the window a custom
+		// session measures against comes from it and never from the OpenRouter
+		// models.json. A cache nobody has fetched yet names no window, which is
+		// the honest zero until /model reads it.
+		c.Window = CatWindow(CustomModelsCachePath(c.ProviderURL), c.Model)
 	}
 	if os.Getenv("SIN_BUDGET") != "" {
 		// The setting named a fold threshold the harness no longer has. Saying

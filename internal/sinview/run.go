@@ -191,6 +191,10 @@ func Run(ctx context.Context, o Options) int {
 	}
 	m.modelID = cfg.Model
 	m.window = cfg.Window
+	// The catalog path follows the provider: a custom provider keeps its catalog
+	// in its own file keyed by its URL, so /model and /reload never touch the
+	// OpenRouter models.json.
+	m.catalogPath = sin.CatalogPath(cfg.ProviderURL)
 	m.workspace = cfg.Workspace
 	// A run with a collector can point a timetable row at its span tree; the one
 	// without says how to get there. The holder answers for all three endpoint

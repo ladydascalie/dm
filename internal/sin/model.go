@@ -37,9 +37,20 @@ func cacheHome() string {
 	return filepath.Join(homeDir(), ".cache")
 }
 
-// ModelsCachePath is where the catalog is cached.
+// ModelsCachePath is where the OpenRouter catalog is cached.
 func ModelsCachePath() string {
 	return filepath.Join(cacheHome(), "sin", "models.json")
+}
+
+// CatalogPath is the catalog cache file for a provider base: the OpenRouter
+// models.json when provider-url is unset, and the separate file keyed by the
+// provider URL otherwise, so a custom provider never overwrites the OpenRouter
+// cache.
+func CatalogPath(providerURL string) string {
+	if providerURL == "" {
+		return ModelsCachePath()
+	}
+	return CustomModelsCachePath(providerURL)
 }
 
 // readModels reads the cached catalog. A bad cache is an error the caller may

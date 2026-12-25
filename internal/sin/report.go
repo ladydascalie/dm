@@ -58,8 +58,9 @@ func ReportConfig(w io.Writer, cfg Config) {
 	carried(w, "embedded", "prompts/system.md")
 	carried(w, "fold", "prompts/fold.md")
 	// The catalog is where the window comes from, so a row that reads unknown
-	// is explained by the row beneath it being absent.
-	presence(w, "catalog", ModelsCachePath())
+	// is explained by the row beneath it being absent. A custom provider has its
+	// own catalog file keyed by its URL.
+	presence(w, "catalog", CatalogPath(cfg.ProviderURL))
 	presence(w, "key", filepath.Join(cfg.Dir, keyName))
 	if cfg.KeyFrom != "" {
 		fmt.Fprintf(w, "%-8s %s\n", "key from", cfg.KeyFrom)
@@ -101,10 +102,6 @@ func gateRow(w io.Writer, cfg Config) {
 // on it: it is the size the header warns about, so a session that reads unknown
 // has no warning to give.
 func windowRow(w io.Writer, cfg Config) {
-	if cfg.CustomProvider() {
-		fmt.Fprintf(w, "window   unknown: the custom-provider catalog is a follow-up\n")
-		return
-	}
 	if cfg.Window <= 0 {
 		fmt.Fprintf(w, "window   unknown: the catalog names no size\n")
 		return
