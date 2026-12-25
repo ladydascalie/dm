@@ -28,8 +28,8 @@ func (t *tui) askPreview() {
 	t.readID++
 	t.swAt = time.Now()
 	t.swPane = it.Pane
-	// The dashboard's preview and the pet screen's bubble share one read id
-	// space, so the id the band was promised is the id the request carries.
+	// The id the band was promised is the id the request carries, so the reply
+	// lands in the preview this request named.
 	t.sw.SetPreview(t.readID, it.Pane)
 	_ = t.conn.Send(wire.Msg{Type: "req", Action: "read", Target: it.Pane, ID: t.readID})
 }
