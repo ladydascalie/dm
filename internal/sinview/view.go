@@ -1779,7 +1779,7 @@ var commandTable = []commandEntry{
 	{Name: "/timeline", Hint: "show the session's timetable", Reads: true},
 	{Name: "/keybindings", Hint: "show the keys the frame answers", Reads: true},
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
-	{Name: "/reload", Hint: "reload skills and clear the model catalog cache"},
+	{Name: "/reload", Hint: "reload skills; refetch custom catalog, else next /model"},
 	{Name: "/model", Hint: "switch the session's model"},
 	{Name: "/route", Hint: "show the hosts this model could route to", Reads: true},
 	{Name: "/reroute", Hint: "read the host list again and pin what it ranks"},
@@ -1866,7 +1866,7 @@ func (m *model) command(text string) []tui.Cmd {
 	case "/system-prompt":
 		m.showSystemPrompt()
 	case "/reload":
-		m.reloadSkills()
+		return m.reloadSkills()
 	case "/timeline":
 		m.showTimeline()
 	case "/keybindings":
@@ -2250,15 +2250,20 @@ func (m *model) showSystemPrompt() {
 // installed while the frame was open is advertised on the next call. It also
 // drops the catalog rows and cache, so the next /model reads the provider again.
 // A catalog read still out keeps both: its old answer must not undo the clear.
-func (m *model) reloadSkills() {
+//
+// A custom provider refetches its local catalog on the spot: the cleared file
+// and rows are read again off the key path, so one /reload leaves the custom
+// catalog current without a second /model. OpenRouter keeps the clear-only
+// contract, because its catalog is a weekly fetch and not a local server.
+func (m *model) reloadSkills() []tui.Cmd {
 	if m.agent == nil {
 		m.notice, m.noticeErr = "no session open", true
-		return
+		return nil
 	}
 	loop, ok := m.agent.(skillReloader)
 	if !ok {
 		m.notice, m.noticeErr = "this session cannot reload skills", true
-		return
+		return nil
 	}
 	changed := loop.ReloadSkills()
 	msg := fmt.Sprintf("skills %d", changed.Total)
@@ -2271,8 +2276,27 @@ func (m *model) reloadSkills() {
 	if len(changed.Added) == 0 && len(changed.Removed) == 0 {
 		msg += "  unchanged"
 	}
+	if m.customProvider() {
+		catalogMsg, catalogErr := m.clearCatalog()
+		if catalogErr {
+			m.notice, m.noticeErr = msg+"; "+catalogMsg, true
+			return nil
+		}
+		fetch, path := m.catalogFetch(), m.catalogPath
+		if fetch == nil {
+			m.notice, m.noticeErr = msg+"; "+catalogMsg, false
+			return nil
+		}
+		m.catalogReads++
+		m.notice, m.noticeErr = msg+", reading the catalog", false
+		return []tui.Cmd{{Read: func() any {
+			models, err := sin.LoadModels(context.Background(), path, time.Now(), fetch)
+			return modelCatalog{models: models, err: err, quiet: true, prefix: msg}
+		}}}
+	}
 	catalogMsg, catalogErr := m.clearCatalog()
 	m.notice, m.noticeErr = msg+"; "+catalogMsg, catalogErr
+	return nil
 }
 
 // keyEntry is one key the frame answers and what it does, as the panel prints

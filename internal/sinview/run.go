@@ -155,7 +155,7 @@ func Run(ctx context.Context, o Options) int {
 	if o.Headless.Active() {
 		return runHeadless(ctx, o, id)
 	}
-	m := newModel(id)
+	m := newFrameModel(id)
 	if o.Width > 0 {
 		m.cols = o.Width
 	}
@@ -191,6 +191,10 @@ func Run(ctx context.Context, o Options) int {
 	}
 	m.modelID = cfg.Model
 	m.window = cfg.Window
+	// The catalog path follows the provider: a custom provider keeps its catalog
+	// in its own file keyed by its URL, so /model and /reload never touch the
+	// OpenRouter models.json.
+	m.catalogPath = sin.CatalogPath(cfg.ProviderURL)
 	m.workspace = cfg.Workspace
 	// A run with a collector can point a timetable row at its span tree; the one
 	// without says how to get there. The holder answers for all three endpoint
@@ -552,6 +556,11 @@ func beginResume(errOut io.Writer, c chat, workspace string) {
 	}
 	fmt.Fprintf(errOut, "sin: %s\n", r.Line())
 }
+
+// newFrameModel builds the frame Run drives. It is a variable so a test can
+// reach the view Run built and read the wiring Run set on it, which no printed
+// frame shows: the catalog path a custom provider reads is one such setting.
+var newFrameModel = newModel
 
 // tickRate is how often the loop drains a stream. A turn writes between ticks,
 // so the rate is the stream's smoothness; it never changes the result.

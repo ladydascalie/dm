@@ -23,7 +23,7 @@ The quotes are part of the line. A model is a KDL string, so an unquoted id is r
 sin: ~/.config/dm/sin.kdl: line 1: model wants a string, got "vendor/model-id"
 ```
 
-The built-in default is `DefaultModel` in `internal/sin/config.go`, and it is `deepseek/deepseek-v4.1-flash-1017`. The window and the `/model` picker both read the catalog cache at `$XDG_CACHE_HOME/sin/models.json`, so a missing cache reads as a model with no known window. `/model` needs a key; the file and `SIN_MODEL` do not. With a custom provider, `/model` is unavailable in this increment and names the local `/v1/models` catalog and picker as a follow-up.
+The built-in default is `DefaultModel` in `internal/sin/config.go`, and it is `deepseek/deepseek-v4.1-flash-1017`. For OpenRouter the window and the `/model` picker both read the catalog cache at `$XDG_CACHE_HOME/sin/models.json`, so a missing cache reads as a model with no known window, and `/model` needs a key; the file and `SIN_MODEL` do not. With a custom provider, `/model` reads the local OpenAI-compatible catalog at `<provider-base>/models` and caches it in its own file keyed by the provider URL, so the OpenRouter `models.json` is never touched. A keyless custom session may open `/model`, and the catalog request sends `Authorization: Bearer <provider-key>` only when a provider key is set, never the OpenRouter key. A llama-server row takes its window from `context_length`, else `meta.n_ctx`, and its name falls back to the id. In router mode llama-server reports `context_length` as the trained window and `meta.n_ctx` as the served slot, so the top-level value wins and the window can read larger than the slot.
 
 ## The settings file
 
@@ -142,7 +142,7 @@ The lines inside the block are key names, not nodes. `default-key` names the ent
 
 For a custom provider the separate order is `SIN_PROVIDER_KEY`, then `provider-key` in `sin.kdl`. A set `SIN_PROVIDER_KEY` wins over the file even when its value is empty, and an empty value means no `Authorization` header. The OpenRouter key is never consulted, resolved or sent to a custom provider. With no provider key, a custom-provider frame, `-p`, `--once` and reports start without an OpenRouter key.
 
-An interactive frame in a terminal needs an OpenRouter key when `provider-url` is unset. With no key it prints `sin: no OpenRouter key: set OPENROUTER_API_KEY or write <config>/sin-key` and exits 1. `--once` answers with no key, in a terminal or through a pipe, and so do `--prompt`, `--stats`, `--config`, `--tools`, `--skills`, `--mcp` and `--mcp-call`. For OpenRouter, `--routes`, `-p` and the `/model` picker need a key. A custom provider starts keyless and never installs the OpenRouter router. `--routes` refuses with `sin: --routes is unavailable with a custom provider in this increment`. `/model`, `/route`, `/reroute`, `/route-floor` and `/key` refuse clearly with a custom-provider message instead of contacting OpenRouter.
+An interactive frame in a terminal needs an OpenRouter key when `provider-url` is unset. With no key it prints `sin: no OpenRouter key: set OPENROUTER_API_KEY or write <config>/sin-key` and exits 1. `--once` answers with no key, in a terminal or through a pipe, and so do `--prompt`, `--stats`, `--config`, `--tools`, `--skills`, `--mcp` and `--mcp-call`. For OpenRouter, `--routes`, `-p` and `/model` need a key. A custom provider starts keyless, may open `/model` keyless, and never installs the OpenRouter router. `--routes` refuses with `sin: --routes is unavailable with a custom provider in this increment`. `/route`, `/reroute`, `/route-floor` and `/key` refuse clearly with a custom-provider message instead of contacting OpenRouter.
 
 ## Where sin keeps its files
 
@@ -163,9 +163,10 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm`. The state 
 | `<state>/scratch/<workspace>/<session>/` | the probe files the tools write | yes |
 | `<state>/mcp.log` | one line per MCP handshake and failure | yes |
 | `<state>/mcp-auth.json` | the MCP OAuth credential and pending sign-ins, one entry per server, at mode 0600 | yes, on a login |
-| `<cache>/sin/models.json` | the model catalog the picker and the window read | yes |
+| `<cache>/sin/models.json` | the OpenRouter model catalog the picker and the window read | yes |
+| `<cache>/sin/models-<hash>.json` | a custom provider's model catalog, keyed by the provider URL | yes |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints the config, prompt, catalog, key, agents, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`. A custom-provider run adds `provider <url>`, `route    unavailable with a custom provider`, a window row naming the local catalog follow-up, and `provider key from` when a provider key is resolved. It never prints the key. Custom errors identify the custom provider by name; OpenRouter errors keep `openrouter`.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints the config, prompt, catalog, key, agents, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`. A custom-provider run adds `provider <url>`, `route    unavailable with a custom provider`, a `window` row read from the custom catalog (or `unknown: the catalog names no size` before it is fetched), a `catalog` row naming that custom catalog file, and `provider key from` when a provider key is resolved. It never prints the key. Custom errors identify the custom provider by name; OpenRouter errors keep `openrouter`.
 
 A scratch directory written under the old flat name, `<state>/scratch/<session>/`, is orphaned: the pruner walks the workspace-keyed shape and never sees it. Delete `<state>/scratch/*` by hand once.
 
@@ -239,8 +240,8 @@ The notes column owns the keys while it is open. `alt+n` or `/notes` opens it fr
 | `/timeline` | show the session's timetable |
 | `/keybindings` | show the keys the frame answers |
 | `/fold` | fold the conversation into a summary |
-| `/reload` | reload skills and clear the model catalog cache: the next `/model` fetches it again |
-| `/model` | switch the session's model; unavailable with a custom provider in this increment |
+| `/reload` | reload skills and clear the model catalog cache; a custom provider refetches its catalog now, OpenRouter fetches on the next `/model` |
+| `/model` | switch the session's model; with a custom provider it reads the local `/v1/models` catalog |
 | `/route` | show the hosts this model could route to |
 | `/reroute` | read the host list again and pin what it ranks |
 | `/route-floor` | set the context floor: `500k`, `1m`, `250000` or `off` |
@@ -252,9 +253,9 @@ The notes column owns the keys while it is open. `alt+n` or `/notes` opens it fr
 | `/comment` | the alias that dispatches `/annotate` |
 | `/sessions` | the plural alias that dispatches `/session` |
 
-`/key` with no name opens a picker over the names the `keys` block holds: the line is the filter, `up` / `down` move, `enter` switches, `esc` closes, and the current row is marked `current`. `/key work` switches straight, and the notice names the key it landed on. With a custom provider, `/model`, `/route`, `/reroute`, `/route-floor` and `/key` refuse with `is unavailable with a custom provider in this increment`.
+`/key` with no name opens a picker over the names the `keys` block holds: the line is the filter, `up` / `down` move, `enter` switches, `esc` closes, and the current row is marked `current`. `/key work` switches straight, and the notice names the key it landed on. With a custom provider, `/route`, `/reroute`, `/route-floor` and `/key` refuse with `is unavailable with a custom provider in this increment`. `/model` instead opens the local picker over `<provider-base>/models`; a keyless custom session may open it, selecting a row switches the session model, and the window comes from that catalog. A catalog fetch failure is one error notice and no list.
 
-`/reload` walks the skill directories again, clears the session's held catalog rows, and removes `<cache>/sin/models.json` without calling the network. The next `/model` fetches and caches the catalog again. An absent cache counts as cleared. If a catalog read is in flight, `/reload` keeps the rows and cache and tells the operator to retry `/reload`, so an old answer cannot restore stale state. The notice keeps the skill report and adds the catalog result or removal error.
+`/reload` walks the skill directories again, clears the session's held catalog rows, and clears the catalog cache file. That file is `<cache>/sin/models.json` for OpenRouter, or the provider-URL-keyed custom catalog file for a custom provider. For OpenRouter the cache is removed without calling the network, and the next `/model` fetches and caches the catalog again. For a custom provider `/reload` also refetches `<provider-base>/models` in the same command, so one `/reload` leaves the local catalog current; a failed refetch is one error notice and leaves no stale rows. An absent cache counts as cleared. If a catalog read is in flight, `/reload` keeps the rows and cache and tells the operator to retry `/reload`, so an old answer cannot restore stale state. The notice keeps the skill report and adds the catalog result or removal error.
 
 `/annotate` opens a mode over the last assistant answer that has content, with its first word selected. An answer still streaming is not a target. A word is a run of letters, digits or underscore. A double click on a word of the last answer selects it and enters the mode when the mode is closed: one click does not, because focusing the pane sends one click too. While the mode is open, one click selects the word under the pointer. A click on an earlier answer changes nothing. The selection is a byte range in the answer's own text, so it survives a rewrap. A second `/annotate` while the mode is open is refused, and an empty comment is refused and stays in the line, and so is a comment on an empty selection.
 
