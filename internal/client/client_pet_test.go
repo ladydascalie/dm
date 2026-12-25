@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"dm/internal/cells"
 	"dm/internal/pet"
+	"dm/internal/sin"
 	"dm/internal/testutil"
 	"dm/internal/theme"
 	"dm/internal/vt"
@@ -510,45 +513,131 @@ func TestPetBubbleGeometry(t *testing.T) {
 	}
 }
 
-// TestPetBubbleFromLocalTerminal: a pane with a local terminal draws that
-// terminal's bottom-most non-blank row on the bubble row, and a terminal with
-// no non-blank row draws the bubble row blank. It never asks the server.
-func TestPetBubbleFromLocalTerminal(t *testing.T) {
+// petLog writes a sin session log under dir from records the bubble reads, and
+// returns its path. Each record is one JSON line, the shape internal/sin writes.
+func petLog(t *testing.T, dir string, recs ...sin.Record) string {
+	t.Helper()
+	path := filepath.Join(dir, "s.jsonl")
+	var b strings.Builder
+	for _, r := range recs {
+		line, err := json.Marshal(r)
+		if err != nil {
+			t.Fatalf("marshal %#v: %v", r, err)
+		}
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatalf("write session log: %v", err)
+	}
+	return path
+}
+
+// petAnswer is one assistant message record, the row a turn's answer paints.
+func petAnswer(text string) sin.Record {
+	return sin.Record{Kind: "msg", Msg: &sin.Message{Role: "assistant", Content: text}}
+}
+
+// petSinPane makes one fixture pane a sin pane reading the session log at path.
+func petSinPane(tu *tui, i int, path string) {
+	tu.snap.All[i].App = "sin"
+	tu.snap.All[i].SessionFile = path
+}
+
+// TestPetBubbleFromSinLog: a sin pane whose log's newest transcript line is an
+// assistant message draws that line on its bubble row, and a record the
+// transcript paints no row for does not take the line from it.
+func TestPetBubbleFromSinLog(t *testing.T) {
 	t.Parallel()
-	tu, got, _ := petTUI(t)
-	tu.vts["w1p1"] = testutil.TestVT(t, 40, 6, "first line\r\nsecond line\r\n")
+	tu, _, clk := petTUI(t)
+	path := petLog(t, t.TempDir(),
+		sin.Record{Kind: "msg", Msg: &sin.Message{Role: "user", Content: "run the suite"}},
+		petAnswer("the suite passes"),
+		sin.Record{Kind: "usage", Note: "10 in / 5 out / 15 total, $0.00001"},
+	)
+	petSinPane(tu, 0, path)
 	openPet(tu)
+	tu.petBubbleTick(clk.now)
 	screen := petTerm(t, tu)
 	cols := tu.snap.Cols
 
 	x, y := petSlot(0, cols)
-	if got, want := petBubble(screen, x, y, cols), "second line"; got != want {
-		t.Fatalf("the local entry's bubble = %q, want %q", got, want)
+	if got, want := petBubble(screen, x, y, cols), "the suite passes"; got != want {
+		t.Fatalf("the sin entry's bubble = %q, want %q", got, want)
 	}
-	// A pane with a local terminal is never asked for a read.
-	tu.petBubbleTick(tu.panNow())
-	ids := petReadRequests(t, got, 2)
-	if _, ok := ids["w1p1"]; ok {
-		t.Fatal("the tick asked for w1p1, which has a local terminal")
+	// The other two fixture panes are not sin panes, so their rows stay blank
+	// and the tick cached nothing for them.
+	for _, i := range []int{1, 2} {
+		bx, by := petSlot(i, cols)
+		if got := petBubble(screen, bx, by, cols); got != "" {
+			t.Fatalf("entry %d bubble = %q, want blank", i, got)
+		}
+		if line, ok := tu.pet.lines[tu.snap.All[i].ID]; ok {
+			t.Fatalf("the tick cached %q for the non-sin pane %q", line, tu.snap.All[i].ID)
+		}
 	}
+}
 
-	// A terminal with no non-blank row draws a blank bubble row.
-	tu.vts["w1p1"] = testutil.TestVT(t, 40, 6, "   \r\n\r\n")
-	screen = petTerm(t, tu)
+// TestPetBubbleNonSinPaneNeverReadsLog: a pane whose app is not sin draws a
+// blank bubble row even when its SessionFile names a log that holds a line, and
+// the tick never opens that log.
+func TestPetBubbleNonSinPaneNeverReadsLog(t *testing.T) {
+	t.Parallel()
+	tu, _, clk := petTUI(t)
+	path := petLog(t, t.TempDir(), petAnswer("a line a sin pane would show"))
+	tu.snap.All[0].App = "shell"
+	tu.snap.All[0].SessionFile = path
+	openPet(tu)
+	tu.petBubbleTick(clk.now)
+	screen := petTerm(t, tu)
+	cols := tu.snap.Cols
+
+	x, y := petSlot(0, cols)
 	if got := petBubble(screen, x, y, cols); got != "" {
-		t.Fatalf("the blank terminal's bubble = %q, want a blank row", got)
+		t.Fatalf("the non-sin entry's bubble = %q, want blank", got)
+	}
+	// The screen's own cache is the proof the read never ran: a read stores a
+	// line for the pane, even the empty string, and stamps readAt.
+	if line, ok := tu.pet.lines[tu.snap.All[0].ID]; ok {
+		t.Fatalf("the tick read the non-sin pane's log and cached %q", line)
+	}
+	if at, ok := tu.pet.readAt[tu.snap.All[0].ID]; ok {
+		t.Fatalf("the tick stamped a read at %v for the non-sin pane", at)
+	}
+}
+
+// TestPetBubbleSinPaneNoSessionFile: a sin pane whose SessionFile is empty
+// draws a blank bubble row and is never read.
+func TestPetBubbleSinPaneNoSessionFile(t *testing.T) {
+	t.Parallel()
+	tu, _, clk := petTUI(t)
+	tu.snap.All[0].App = "sin"
+	openPet(tu)
+	if tu.petBubbleTick(clk.now) {
+		t.Fatal("the tick reported a change for a sin pane with no session file")
+	}
+	screen := petTerm(t, tu)
+	cols := tu.snap.Cols
+
+	x, y := petSlot(0, cols)
+	if got := petBubble(screen, x, y, cols); got != "" {
+		t.Fatalf("the sin entry with no session file drew %q, want blank", got)
+	}
+	if _, ok := tu.pet.lines["w1p1"]; ok {
+		t.Fatal("the tick cached a line for a sin pane with no session file")
 	}
 }
 
 // TestPetBubbleElidesLongLine: a line longer than petBubbleText draws elided to
-// the budget with the ellipsis rune as its last non-blank cell, and the row is
-// no wider than petEntryW.
+// the budget with the ellipsis rune as its last non-blank cell, the row is no
+// wider than petEntryW, and the ASCII glyph set still draws pet.Face beside it.
 func TestPetBubbleElidesLongLine(t *testing.T) {
 	t.Parallel()
-	tu, _, _ := petTUI(t)
+	tu, _, clk := petTUI(t)
 	long := "this line is far longer than twenty cells of bubble"
-	tu.vts["w1p1"] = testutil.TestVT(t, 80, 4, long+"\r\n")
+	petSinPane(tu, 0, petLog(t, t.TempDir(), petAnswer(long)))
 	openPet(tu)
+	tu.petBubbleTick(clk.now)
 	screen := petTerm(t, tu)
 	cols := tu.snap.Cols
 	x, y := petSlot(0, cols)
@@ -563,184 +652,157 @@ func TestPetBubbleElidesLongLine(t *testing.T) {
 	if want := strings.TrimRight(cells.Pad(cells.Elide(long, petBubbleText), petEntryW), " "); got != want {
 		t.Fatalf("the bubble = %q, want %q", got, want)
 	}
-}
 
-// petReadRequests drains the read requests the pet screen sent and returns them
-// by pane id, failing on any other message.
-func petReadRequests(t *testing.T, got chan wire.Msg, want int) map[string]int {
-	t.Helper()
-	out := map[string]int{}
-	for i := 0; i < want; i++ {
-		m := testutil.NextMsg(t, got)
-		if m.Type != "req" || m.Action != "read" {
-			t.Fatalf("the pet screen sent %+v, want a read request", m)
+	// The ASCII glyph set draws the face on the creature row with the bubble
+	// line still on its own row below it.
+	tu.glyphs = theme.GlyphASCII
+	screen = petTerm(t, tu)
+	var face strings.Builder
+	for cx := 0; cx < pet.CellsW; cx++ {
+		c := screen.Grid().Cell(x+1+cx, y+1).Content
+		if c == "" {
+			c = " "
 		}
-		out[m.Target] = m.ID
+		face.WriteString(c)
 	}
-	return out
-}
-
-// TestPetBubbleFromReadReply: a pane with no local terminal draws a blank
-// bubble until a read reply lands, then draws the reply's last line. The reply
-// goes through the tui's apply path, so the routing is covered.
-func TestPetBubbleFromReadReply(t *testing.T) {
-	t.Parallel()
-	tu, got, _ := petTUI(t)
-	openPet(tu)
-	cols := tu.snap.Cols
-	x, y := petSlot(0, cols)
-
-	if b := petBubble(petTerm(t, tu), x, y, cols); b != "" {
-		t.Fatalf("the remote entry's bubble before any reply = %q, want blank", b)
+	if want := pet.Face(pet.Mood("working")); strings.TrimRight(face.String(), " ") != want {
+		t.Fatalf("the ASCII creature row = %q, want the face %q", strings.TrimRight(face.String(), " "), want)
 	}
-	// A tick asks every remote pane once, so the three fixture panes all get a
-	// read request.
-	tu.petBubbleTick(tu.panNow())
-	ids := petReadRequests(t, got, 3)
-	id, ok := ids["w1p1"]
-	if !ok {
-		t.Fatalf("the tick asked %v, want a read request for w1p1", ids)
-	}
-	tu.apply(wire.Msg{Type: "resp", Action: "read", ID: id, OK: true,
-		Res: json.RawMessage(`{"lines":["older","the newest line"]}`)})
-	if b := petBubble(petTerm(t, tu), x, y, cols); b != "the newest line" {
-		t.Fatalf("the remote entry's bubble after the reply = %q, want the last line", b)
+	if again := petBubble(screen, x, y, cols); again != got {
+		t.Fatalf("the ASCII bubble = %q, want the same line %q", again, got)
 	}
 }
 
-// TestPetReadReplyNotPendingIgnored: a read reply whose id the pet screen never
-// asked for changes nothing and raises no toast, and one that arrives after the
-// screen closed is dropped without a panic.
-func TestPetReadReplyNotPendingIgnored(t *testing.T) {
+// TestPetBubbleReadCadence: two ticks inside petBubbleEvery read a pane's log
+// once, a tick past it reads again, and a changed line marks the frame dirty.
+func TestPetBubbleReadCadence(t *testing.T) {
 	t.Parallel()
-	tu, got, _ := petTUI(t)
-	openPet(tu)
-	cols := tu.snap.Cols
-	x, y := petSlot(0, cols)
-
-	tu.apply(wire.Msg{Type: "resp", Action: "read", ID: 9999, OK: true,
-		Res: json.RawMessage(`{"lines":["stray"]}`)})
-	if len(tu.toasts) != 0 {
-		t.Fatalf("a stray read reply raised a toast: %+v", tu.toasts)
-	}
-	if b := petBubble(petTerm(t, tu), x, y, cols); b != "" {
-		t.Fatalf("a stray read reply filled the bubble with %q", b)
-	}
-	tu.apply(wire.Msg{Type: "resp", Action: "read", ID: 9998, OK: false, Error: "no pane"})
-	if len(tu.toasts) != 0 {
-		t.Fatalf("a failed stray read reply raised a toast: %+v", tu.toasts)
-	}
-	testutil.NoMsg(t, got)
-
-	// A pending reply that arrives after the screen closed is dropped.
-	tu.petBubbleTick(tu.panNow())
-	ids := petReadRequests(t, got, 3)
-	closePet(tu)
-	tu.apply(wire.Msg{Type: "resp", Action: "read", ID: ids["w1p1"], OK: true,
-		Res: json.RawMessage(`{"lines":["late"]}`)})
-	if tu.pet != nil {
-		t.Fatal("a late read reply reopened the pet screen")
-	}
-	if len(tu.toasts) != 0 {
-		t.Fatalf("a late read reply raised a toast: %+v", tu.toasts)
-	}
-}
-
-// TestPetBubbleAskCadence: two ticks inside petBubbleEvery send one read request
-// per remote pane, and one tick past it sends another. A pane with a local
-// terminal is never asked for.
-func TestPetBubbleAskCadence(t *testing.T) {
-	t.Parallel()
-	tu, got, clk := petTUI(t)
-	tu.vts["w1p1"] = testutil.TestVT(t, 40, 6, "local line\r\n")
+	tu, _, clk := petTUI(t)
+	dir := t.TempDir()
+	petSinPane(tu, 0, petLog(t, dir, petAnswer("first line")))
 	openPet(tu)
 
 	now := clk.now
-	tu.petBubbleTick(now)
-	ids := petReadRequests(t, got, 2)
-	if _, ok := ids["w1p1"]; ok {
-		t.Fatal("the tick asked for w1p1, which has a local terminal")
+	if !tu.petBubbleTick(now) {
+		t.Fatal("the first read reported no change, want a dirty frame for an unread pane")
 	}
-	for _, want := range []string{"w1p2", "w1p3"} {
-		if _, ok := ids[want]; !ok {
-			t.Fatalf("the tick asked %v, want a request for %s", ids, want)
-		}
+	if got := tu.pet.lines["w1p1"]; got != "first line" {
+		t.Fatalf("the first read cached %q, want %q", got, "first line")
 	}
-	// Inside the interval: nothing more is asked.
-	tu.petBubbleTick(now.Add(petBubbleEvery / 2))
-	testutil.NoMsg(t, got)
-	// Past it: one more request per remote pane.
-	tu.petBubbleTick(now.Add(petBubbleEvery))
-	again := petReadRequests(t, got, 2)
-	if again["w1p2"] == ids["w1p2"] || again["w1p3"] == ids["w1p3"] {
-		t.Fatalf("the second round reused an id: %v then %v", ids, again)
+	first := tu.pet.readAt["w1p1"]
+
+	// The log moves on. Inside the interval the tick reads nothing, so the
+	// cached line holds and the frame stays clean.
+	petSinPane(tu, 0, petLog(t, dir, petAnswer("second line")))
+	if tu.petBubbleTick(now.Add(petBubbleEvery / 2)) {
+		t.Fatal("a tick inside the interval reported a change")
 	}
-	// A closed screen asks nothing.
-	closePet(tu)
-	tu.petBubbleTick(now.Add(time.Hour))
-	testutil.NoMsg(t, got)
+	if got := tu.pet.lines["w1p1"]; got != "first line" {
+		t.Fatalf("a tick inside the interval cached %q, want the line it already held", got)
+	}
+	if at := tu.pet.readAt["w1p1"]; !at.Equal(first) {
+		t.Fatalf("a tick inside the interval moved readAt from %v to %v, want one read", first, at)
+	}
+
+	// Past the interval the tick reads again, sees the new line and reports it.
+	later := now.Add(petBubbleEvery)
+	if !tu.petBubbleTick(later) {
+		t.Fatal("the tick past the interval reported no change, want the new line")
+	}
+	if got := tu.pet.lines["w1p1"]; got != "second line" {
+		t.Fatalf("the tick past the interval cached %q, want %q", got, "second line")
+	}
+	if at := tu.pet.readAt["w1p1"]; !at.Equal(later) {
+		t.Fatalf("the tick past the interval left readAt at %v, want %v", at, later)
+	}
+
+	// The screen's tick marks the frame dirty on that same signal, so it draws
+	// the new line. The clock is pinned and openedAt is moved to it, so the
+	// creature has not moved and nothing else can have made the frame due.
+	petSinPane(tu, 0, petLog(t, dir, petAnswer("third line")))
+	clk.now = later.Add(petBubbleEvery)
+	tu.pet.openedAt = clk.now
+	tu.dirty = false
+	out := tu.out.(*bytes.Buffer)
+	out.Reset()
+	tu.tick(clk.now, &pacer{}, &frameSink{w: out})
+	if out.Len() == 0 {
+		t.Fatal("a tick that read a changed line drew nothing, want the new bubble")
+	}
+	if got := tu.pet.lines["w1p1"]; got != "third line" {
+		t.Fatalf("the tick cached %q, want %q", got, "third line")
+	}
+	screen := vt.NewTerm(tu.snap.Cols, tu.snap.Rows)
+	screen.Write(out.Bytes())
+	screen.Flush()
+	x, y := petSlot(0, tu.snap.Cols)
+	if got := petBubble(screen, x, y, tu.snap.Cols); got != "third line" {
+		t.Fatalf("the frame the tick drew shows %q, want %q", got, "third line")
+	}
+
+	// A tick inside the interval, with the log unchanged, draws nothing at all.
+	clk.now = clk.now.Add(petBubbleEvery / 2)
+	tu.pet.openedAt = clk.now
+	out.Reset()
+	tu.tick(clk.now, &pacer{}, &frameSink{w: out})
+	if out.Len() != 0 {
+		t.Fatalf("a tick inside the interval wrote %d bytes, want none", out.Len())
+	}
 }
 
-// TestPetReadIDSharedWithDashboard proves the pet screen and the dashboard
-// preview draw their read ids from one space, so a reply can never land in the
-// other consumer's handler. A reply whose id belongs to no pet request leaves
-// the pending one pending and stores no line; and a pet read takes an id no
-// dashboard request ever used.
-func TestPetReadIDSharedWithDashboard(t *testing.T) {
+// TestPetBubblePrunesDepartedPane: a pane that leaves the snapshot takes its
+// cached line and its read stamp with it.
+func TestPetBubblePrunesDepartedPane(t *testing.T) {
 	t.Parallel()
-
-	// Part one: with one pet read pending, a reply for another id is ignored.
-	tu, got, _ := petTUI(t)
-	// Two panes hold a local terminal, so only w1p2 is asked for.
-	tu.vts["w1p1"] = testutil.TestVT(t, 40, 4, "local one\r\n")
-	tu.vts["w1p3"] = testutil.TestVT(t, 40, 4, "local three\r\n")
+	tu, _, clk := petTUI(t)
+	petSinPane(tu, 0, petLog(t, t.TempDir(), petAnswer("still here")))
 	openPet(tu)
-	tu.petBubbleTick(tu.panNow())
-	ids := petReadRequests(t, got, 1)
-	id, ok := ids["w1p2"]
-	if !ok {
-		t.Fatalf("the tick asked %v, want one read request for w1p2", ids)
-	}
-	if len(tu.pet.pending) != 1 || tu.pet.pending[id] != "w1p2" {
-		t.Fatalf("pending = %v, want only %d for w1p2", tu.pet.pending, id)
-	}
-	// An id that is no pet request: the reply must not fill the bubble and the
-	// pending request must stay pending.
-	stray := id + 1000
-	tu.apply(wire.Msg{Type: "resp", Action: "read", ID: stray, OK: true,
-		Res: json.RawMessage(`{"lines":["wrong pane"]}`)})
-	if line, stored := tu.pet.lines["w1p2"]; stored {
-		t.Fatalf("a stray read reply stored %q for w1p2", line)
-	}
-	if len(tu.pet.pending) != 1 || tu.pet.pending[id] != "w1p2" {
-		t.Fatalf("pending after the stray reply = %v, want only %d for w1p2", tu.pet.pending, id)
-	}
-	if len(tu.toasts) != 0 {
-		t.Fatalf("a stray read reply raised a toast: %+v", tu.toasts)
-	}
-	cols := tu.snap.Cols
-	x, y := petSlot(1, cols)
-	if b := petBubble(petTerm(t, tu), x, y, cols); b != "" {
-		t.Fatalf("a stray read reply filled the bubble with %q", b)
+	tu.petBubbleTick(clk.now)
+	if got := tu.pet.lines["w1p1"]; got != "still here" {
+		t.Fatalf("the first read cached %q, want %q", got, "still here")
 	}
 
-	// Part two: a pet read takes an id that no dashboard request ever used.
-	tu2, got2, _ := petTUI(t)
-	feed(tu2, "\x02a")
-	tu2.draw()
-	dash := petReadRequests(t, got2, 1)
-	closeSwitcher(tu2)
-	openPet(tu2)
-	tu2.petBubbleTick(tu2.panNow())
-	pet := petReadRequests(t, got2, 3)
-	for _, id := range pet {
-		for _, d := range dash {
-			if id == d {
-				t.Fatalf("the pet read reused the dashboard id %d: dashboard %v, pet %v", d, dash, pet)
-			}
-			if id <= d {
-				t.Fatalf("the pet read id %d is not past the dashboard id %d", id, d)
-			}
+	// The pane leaves the snapshot: the screen keeps no line for it.
+	kept := tu.snap.All[:0]
+	for _, p := range tu.snap.All {
+		if p.ID != "w1p1" {
+			kept = append(kept, p)
 		}
 	}
+	tu.snap.All = kept
+	if !tu.petBubbleTick(clk.now) {
+		t.Fatal("the tick after a pane left reported no change, want a dirty frame")
+	}
+	if line, ok := tu.pet.lines["w1p1"]; ok {
+		t.Fatalf("the departed pane kept its cached line %q", line)
+	}
+	if _, ok := tu.pet.readAt["w1p1"]; ok {
+		t.Fatal("the departed pane kept its read stamp")
+	}
+	if lines := tu.petLines(); len(lines) != 0 {
+		t.Fatalf("petLines = %v, want no entry for the departed pane", lines)
+	}
+}
+
+// TestPetClickLandsOnSinEntry: a sin pane carrying a bubble line is still hit
+// by a click on its own entry, so the click focuses the pane it names.
+func TestPetClickLandsOnSinEntry(t *testing.T) {
+	t.Parallel()
+	tu, got, clk := petTUI(t)
+	petSinPane(tu, 1, petLog(t, t.TempDir(), petAnswer("a bubble line")))
+	openPet(tu)
+	tu.petBubbleTick(clk.now)
+	petTerm(t, tu)
+
+	const pick = 1
+	x, y := petSpan(pick, tu.snap.Cols)
+	petMouseFeed(tu, 0, x+1, y+1, false)
+	if tu.pet != nil || tu.mode != "" {
+		t.Fatalf("a left press on the sin entry left pet %v and mode %q, want the screen closed", tu.pet, tu.mode)
+	}
+	m := testutil.NextMsg(t, got)
+	if m.Type != "req" || m.Action != "focus" || m.Target != tu.snap.All[pick].ID {
+		t.Fatalf("the click sent %+v, want a focus request for %q", m, tu.snap.All[pick].ID)
+	}
+	testutil.NoMsg(t, got)
 }

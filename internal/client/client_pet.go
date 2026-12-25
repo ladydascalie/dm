@@ -11,8 +11,8 @@ import (
 	"dm/internal/panel"
 	"dm/internal/pet"
 	"dm/internal/rail"
+	"dm/internal/sin"
 	"dm/internal/theme"
-	"dm/internal/vt"
 	"dm/internal/wire"
 )
 
@@ -28,8 +28,8 @@ const (
 	petBubbleText = 20
 )
 
-// petBubbleEvery is the cadence the pet screen's remote bubbles ride on: one
-// read request per pane per interval while the screen is open.
+// petBubbleEvery is the cadence the pet screen's bubbles ride on: one read of a
+// pane's session log per pane per interval while the screen is open.
 const petBubbleEvery = time.Second
 
 // petScreen is the open pet screen. It is client-owned state: it opens on the
@@ -42,15 +42,13 @@ type petScreen struct {
 	// frames holds the frame index each drawn pane showed at the last step, so
 	// stepPet marks the frame dirty only when one moved.
 	frames map[string]int
-	// pending maps a read request id to the pane it asked about, so a reply
-	// fills the bubble of the pane the request named.
-	pending map[int]string
-	// asked is when each pane was last asked for its last line, so the screen
-	// asks at most once per pane per petBubbleEvery.
-	asked map[string]time.Time
-	// lines holds the last line each pane without a local terminal reported.
-	// It dies with the screen.
+	// lines holds the last transcript line each sin pane reported, keyed by pane
+	// id. A pane whose log said nothing stores the empty string. It dies with
+	// the screen.
 	lines map[string]string
+	// readAt is when each pane's log was last read, so the screen reads at most
+	// once per pane per petBubbleEvery. It dies with the screen.
+	readAt map[string]time.Time
 }
 
 // openPet raises the pet screen over the panes. A second call while it is open
@@ -68,9 +66,8 @@ func openPet(t *tui) {
 	p := &petScreen{
 		openedAt: t.panNow(),
 		frames:   map[string]int{},
-		pending:  map[int]string{},
-		asked:    map[string]time.Time{},
 		lines:    map[string]string{},
+		readAt:   map[string]time.Time{},
 	}
 	for _, pane := range petPanes(t.snap) {
 		p.frames[pane.ID] = pet.Frame(pet.Mood(pane.Status), 0)
@@ -240,54 +237,34 @@ func (t *tui) stepPet(now time.Time) bool {
 	return moved
 }
 
-// petLastLine returns the bottom-most non-blank line of a read reply's lines,
-// and "" when every line is blank.
-func petLastLine(lines []string) string {
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.TrimSpace(lines[i]) != "" {
-			return lines[i]
-		}
-	}
-	return ""
-}
-
-// petTermLine returns the bottom-most non-blank row of a local terminal, and ""
-// when every row is blank.
-func petTermLine(term *vt.Term) string {
-	if term == nil {
-		return ""
-	}
-	_, rows := term.Grid().Size()
-	for y := rows - 1; y >= 0; y-- {
-		if line := term.Grid().Text(y); strings.TrimSpace(line) != "" {
-			return line
-		}
-	}
-	return ""
-}
-
-// petLines is the pane id to bubble line map drawPet paints from: a pane with a
-// local terminal in t.vts says its own last line, and every other pane uses the
-// last line kept from its read reply.
+// petLines is the pane id to bubble line map drawPet paints from: the cached
+// transcript line of each sin pane. Every other pane has no entry, so its bubble
+// row draws blank.
 func (t *tui) petLines() map[string]string {
 	out := make(map[string]string)
 	if t.pet == nil || t.snap == nil {
 		return out
 	}
 	for _, p := range petPanes(t.snap) {
-		if term := t.vts[p.ID]; term != nil {
-			out[p.ID] = petTermLine(term)
-			continue
+		if petReadsLog(p) {
+			out[p.ID] = t.pet.lines[p.ID]
 		}
-		out[p.ID] = t.pet.lines[p.ID]
 	}
 	return out
 }
 
-// petBubbleTick asks each pane without a local terminal for its visible screen,
-// at most once per pane per petBubbleEvery, and prunes the lines of panes that
-// vanished. It reports whether the frame needs redrawing: a stored line changed
-// or a pane without a local terminal has not been fetched yet.
+// petReadsLog reports whether the pane's bubble comes from a sin session log: a
+// pane whose app is sin and whose log path is known. Every other pane draws a
+// blank bubble row, and its file is never opened.
+func petReadsLog(p wire.AllPane) bool {
+	return p.App == "sin" && p.SessionFile != ""
+}
+
+// petBubbleTick reads each sin pane's session log, at most once per pane per
+// petBubbleEvery, and prunes the entries of panes that left the snapshot. It
+// reports whether the frame needs redrawing: a stored line changed, or a sin
+// pane has not been read yet. A pane whose read fails or finds no line stores
+// the empty string, so its row stays blank and the next read waits its turn.
 func (t *tui) petBubbleTick(now time.Time) bool {
 	if t.pet == nil || t.snap == nil {
 		return false
@@ -300,64 +277,34 @@ func (t *tui) petBubbleTick(now time.Time) bool {
 	for id := range t.pet.lines {
 		if !live[id] {
 			delete(t.pet.lines, id)
-			delete(t.pet.asked, id)
+			delete(t.pet.readAt, id)
 			changed = true
 		}
 	}
-	for rid, id := range t.pet.pending {
+	for id := range t.pet.readAt {
 		if !live[id] {
-			delete(t.pet.pending, rid)
+			delete(t.pet.readAt, id)
 		}
 	}
-	unfetched := false
+	unread := false
 	for _, p := range petPanes(t.snap) {
-		if t.vts[p.ID] != nil {
+		if !petReadsLog(p) {
 			continue
 		}
-		if _, ok := t.pet.lines[p.ID]; !ok && !t.petAsking(p.ID) {
-			unfetched = true
+		if _, ok := t.pet.lines[p.ID]; !ok {
+			unread = true
 		}
-		if at, asked := t.pet.asked[p.ID]; asked && now.Sub(at) < petBubbleEvery {
+		if at, read := t.pet.readAt[p.ID]; read && now.Sub(at) < petBubbleEvery {
 			continue
 		}
-		t.pet.asked[p.ID] = now
-		if t.conn == nil {
-			continue
-		}
-		t.readID++
-		t.pet.pending[t.readID] = p.ID
-		_ = t.conn.Send(wire.Msg{Type: "req", Action: "read", Target: p.ID, ID: t.readID})
-	}
-	return changed || unfetched
-}
-
-// petAsking reports whether a read request for the pane is still in flight.
-func (t *tui) petAsking(pane string) bool {
-	for _, id := range t.pet.pending {
-		if id == pane {
-			return true
+		t.pet.readAt[p.ID] = now
+		line := sin.LastTranscriptLine(p.SessionFile)
+		if t.pet.lines[p.ID] != line {
+			t.pet.lines[p.ID] = line
+			changed = true
 		}
 	}
-	return false
-}
-
-// takePetRead routes a read reply whose id the pet screen asked for. A pending
-// reply stores the pane's last line and marks the frame dirty. A reply whose id
-// is not pending is ignored, and a failure toasts nothing and stores nothing.
-func (t *tui) takePetRead(m wire.Msg) bool {
-	if t.pet == nil {
-		return false
-	}
-	pane, ok := t.pet.pending[m.ID]
-	if !ok {
-		return false
-	}
-	delete(t.pet.pending, m.ID)
-	if m.OK {
-		t.pet.lines[pane] = petLastLine(previewLines(m))
-	}
-	t.dirty = true
-	return true
+	return changed || unread
 }
 
 // petGrid is where the pet screen paints: the panel's interior and the entry
