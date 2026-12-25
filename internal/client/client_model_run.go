@@ -266,6 +266,9 @@ func (t *tui) tick(now time.Time, pace *pacer, sink *frameSink) {
 	if t.stepPet(now) {
 		t.dirty = true
 	}
+	if t.petBubbleTick(now) {
+		t.dirty = true
+	}
 	t.previewTick(now)
 	t.flushBoxWatchers(now)
 	t.expireArmed(now)
