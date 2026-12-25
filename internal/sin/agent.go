@@ -343,6 +343,16 @@ func (a *Agent) CustomProvider() bool {
 	return a != nil && a.client != nil && a.client.custom
 }
 
+// ProviderURL is the custom provider's API base, empty for OpenRouter. The
+// view's /model picker reads it to build the local /models catalog URL and its
+// own cache path.
+func (a *Agent) ProviderURL() string {
+	if a == nil || a.client == nil {
+		return ""
+	}
+	return a.client.ProviderBase()
+}
+
 const customProviderCommandRefusal = " is unavailable with a custom provider in this increment"
 
 // SetModel switches the model for the rest of the session. Nothing is written

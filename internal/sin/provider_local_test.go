@@ -401,7 +401,7 @@ func TestReportConfigCustomProvider(t *testing.T) {
 		"provider http://127.0.0.1:9931/v1",
 		"route    unavailable with a custom provider",
 		"provider key from SIN_PROVIDER_KEY",
-		"window   unknown: the custom-provider catalog is a follow-up",
+		"window   unknown: the catalog names no size",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report is missing %q:\n%s", want, out)

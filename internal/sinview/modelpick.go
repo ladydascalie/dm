@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"time"
 
 	"dm/internal/palette"
@@ -17,11 +18,62 @@ import (
 	"dm/internal/tui"
 )
 
+// providerBase is a loop that names its custom provider's API base. The model
+// picker reads it to build the local /models catalog URL and its own cache
+// path. A loop over OpenRouter returns the empty string.
+type providerBase interface {
+	ProviderURL() string
+}
+
+// customProvider reports whether the loop calls a custom provider.
+func (m *model) customProvider() bool {
+	p, ok := m.agent.(providerAwareness)
+	return ok && p.CustomProvider()
+}
+
+// catalogFetch is the fetcher the session's /model and /reload read through: the
+// local /models catalog for a custom provider, with its own key and no
+// OpenRouter key, else the OpenRouter catalog with the session's key.
+func (m *model) catalogFetch() sin.ModelFetcher {
+	if m.catalog != nil {
+		return m.catalog
+	}
+	if m.customProvider() {
+		base, _ := m.agent.(providerBase)
+		key, _ := m.agent.(keyer)
+		var token, url string
+		if key != nil {
+			token = key.Key()
+		}
+		if base != nil {
+			url = base.ProviderURL()
+		}
+		return func(ctx context.Context) ([]sin.ModelEntry, error) {
+			if url == "" {
+				return nil, errors.New("custom provider: no API base")
+			}
+			return sin.FetchCustomModels(ctx, url, token)
+		}
+	}
+	k, ok := m.agent.(keyer)
+	if !ok {
+		return nil
+	}
+	key := k.Key()
+	return func(ctx context.Context) ([]sin.ModelEntry, error) {
+		return sin.FetchModels(ctx, key)
+	}
+}
+
 // modelCatalog is what the catalog read hands back: the rows it read, or the
-// reason there are none.
+// reason there are none. quiet says the read was a /reload refetch, which
+// replaces the held rows and writes no list: prefix is the skill report the
+// notice leads with.
 type modelCatalog struct {
 	models []sin.ModelEntry
 	err    error
+	quiet  bool
+	prefix string
 }
 
 // pickRefusal is why a door into the model list was refused. reason is the
@@ -59,18 +111,12 @@ func (m *model) openModel() []tui.Cmd {
 		m.showModels()
 		return nil
 	}
-	// The gate proved a key exists, so this reads it and rules nothing out: the
-	// assertion is the read, and a check here would be a second copy of the
+	// The gate proved the session can read a catalog, so the fetch is resolved
+	// here and rules nothing out: a check here would be a second copy of the
 	// gate's rule, free to disagree with it.
-	k, ok := m.agent.(keyer)
-	if !ok {
-		return nil
-	}
-	key, path, fetch := k.Key(), m.catalogPath, m.catalog
+	fetch, path := m.catalogFetch(), m.catalogPath
 	if fetch == nil {
-		fetch = func(ctx context.Context) ([]sin.ModelEntry, error) {
-			return sin.FetchModels(ctx, key)
-		}
+		return nil
 	}
 	m.catalogReads++
 	m.notice, m.noticeErr = "model: reading the catalog", false
@@ -112,14 +158,15 @@ func (m *model) canPickModel() (pickRefusal, bool) {
 	if m.agent == nil {
 		return pickRefusal{reason: "no session open"}, false
 	}
-	if why, custom := customCommandRefusal(m.agent, "/model"); custom {
-		return pickRefusal{reason: why + ": the local /v1/models catalog is a follow-up"}, false
-	}
 	if _, ok := m.agent.(modeler); !ok {
 		return pickRefusal{reason: "this session cannot switch models"}, false
 	}
-	if k, ok := m.agent.(keyer); !ok || k.Key() == "" {
-		return pickRefusal{reason: "this session has no key: the model catalog needs one"}, false
+	// A custom provider's local catalog needs no key: a keyless custom session
+	// may open the picker. OpenRouter's catalog needs one.
+	if !m.customProvider() {
+		if k, ok := m.agent.(keyer); !ok || k.Key() == "" {
+			return pickRefusal{reason: "this session has no key: the model catalog needs one"}, false
+		}
 	}
 	if m.busy {
 		return pickRefusal{reason: "busy: finish or esc first", clearable: true}, false
@@ -158,7 +205,23 @@ func (m *model) frameBusy() string {
 // command that cannot deliver.
 func (m *model) applyCatalog(c modelCatalog) {
 	if c.err != nil {
+		if c.quiet {
+			m.notice, m.noticeErr = c.prefix+"; catalog: "+c.err.Error(), true
+			return
+		}
 		m.notice, m.noticeErr = "model: "+c.err.Error(), true
+		return
+	}
+	if c.quiet {
+		m.models = c.models
+		// The refetched rows are the catalog now, so the window follows them
+		// for the model the session is on: a server that came back with a new
+		// n_ctx would otherwise leave the header on the old size.
+		if window := m.windowFor(m.modelID); window != m.window {
+			m.window = window
+			m.cache, m.cacheOrigins, m.cacheKey = nil, nil, rowsKey{}
+		}
+		m.notice, m.noticeErr = c.prefix+"; catalog "+strconv.Itoa(len(c.models))+" models", false
 		return
 	}
 	if refusal, ok := m.canPickModel(); !ok {
@@ -256,9 +319,6 @@ func (m *model) modelMatches() []int {
 // cache is read only for a model the held rows do not name, so a pick costs
 // nothing.
 func (m *model) windowFor(id string) int {
-	if p, ok := m.agent.(providerAwareness); ok && p.CustomProvider() {
-		return 0
-	}
 	if w := sin.ContextWindow(m.models, id); w != 0 {
 		return w
 	}
