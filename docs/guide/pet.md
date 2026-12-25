@@ -35,13 +35,12 @@ down the screen. A shelved pane has no entry.
 | the name row | the pane's name, clipped to the width of the creature |
 | the creature | five rows of half blocks in the pane state's colour |
 | the state word | the word the pane reported: `working`, `idle`, `blocked`, `done`, `error` or `unknown` |
-| the bubble row | the last line of the pane's visible screen, elided at about 20 cells |
+| the bubble row | the last line of a sin pane's transcript, elided at about 20 cells |
 
-The bubble reads the bottom-most line of the pane that is not blank. A pane in
-the active window is read straight from its own terminal, with no request. A
-pane in another window is asked for a read once a second while the screen is
-open, and the bubble holds the last line that reply carried. A pane that has
-reported nothing yet draws a blank bubble row, and a screen too small for an
+The bubble reads the newest transcript line from the session log sin reports for
+that pane. A pane that is not a sin pane draws a blank bubble row. The client
+re-reads the log about once a second while the screen is open. A sin pane that
+has reported no log yet draws a blank bubble row, and a screen too small for an
 entry draws its one line as before.
 
 A pane takes the theme colour of its state word as the creature's colour, and
