@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,20 +62,37 @@ func TestCustomCatalogParsesLlamaServerAndGatewayRows(t *testing.T) {
 	}
 }
 
-// TestCustomCatalogKeylessSendsNoAuthorization proves a keyless custom provider
-// fetches the catalog with no Authorization header, and never sends an
-// OpenRouter key through this door.
+// TestCustomCatalogKeylessSendsNoAuthorization proves the whole seam: with an
+// OpenRouter key sitting in the environment, a config with provider-url never
+// resolves it, and the catalog fetch carries no Authorization header at all.
+// The fetch is given cfg.ProviderKey, the only credential field a custom config
+// has, so an OpenRouter key leaking into this request would arrive here.
 func TestCustomCatalogKeylessSendsNoAuthorization(t *testing.T) {
 	var gotAuth string
 	var gotPath string
+	var gotBody string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth, gotPath = r.Header.Get("Authorization"), r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":[{"id":"m","meta":{"n_ctx":16384}}]}`))
 	}))
 	defer srv.Close()
 
-	if _, err := FetchCustomModels(context.Background(), srv.URL+"/v1", ""); err != nil {
+	seamHome(t, fmt.Sprintf("model \"local/model\"\nprovider-url \"%s/v1\"\n", srv.URL))
+	// seamHome sets OPENROUTER_API_KEY to test-key; make sure a real-looking
+	// OpenRouter key is present so a leak would be visible in the header.
+	t.Setenv("OPENROUTER_API_KEY", "sk-or-MUST-NOT-LEAK")
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Key != "" || cfg.KeyFrom != "" {
+		t.Fatalf("key = %q from %q, want the OpenRouter key never resolved for a custom provider", cfg.Key, cfg.KeyFrom)
+	}
+	if _, err := FetchCustomModels(context.Background(), cfg.ProviderURL, cfg.ProviderKey); err != nil {
 		t.Fatal(err)
 	}
 	if gotPath != "/v1/models" {
@@ -81,6 +100,9 @@ func TestCustomCatalogKeylessSendsNoAuthorization(t *testing.T) {
 	}
 	if gotAuth != "" {
 		t.Fatalf("Authorization = %q, want no header for a keyless custom provider", gotAuth)
+	}
+	if strings.Contains(gotBody, "MUST-NOT-LEAK") {
+		t.Fatalf("the OpenRouter key reached the custom catalog request body: %s", gotBody)
 	}
 }
 

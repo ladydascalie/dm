@@ -1779,7 +1779,7 @@ var commandTable = []commandEntry{
 	{Name: "/timeline", Hint: "show the session's timetable", Reads: true},
 	{Name: "/keybindings", Hint: "show the keys the frame answers", Reads: true},
 	{Name: "/fold", Hint: "fold the conversation into a summary"},
-	{Name: "/reload", Hint: "reload skills and clear the model catalog cache"},
+	{Name: "/reload", Hint: "reload skills; refetch custom catalog, else next /model"},
 	{Name: "/model", Hint: "switch the session's model"},
 	{Name: "/route", Hint: "show the hosts this model could route to", Reads: true},
 	{Name: "/reroute", Hint: "read the host list again and pin what it ranks"},

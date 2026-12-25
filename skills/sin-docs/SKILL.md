@@ -23,7 +23,7 @@ The quotes are part of the line. A model is a KDL string, so an unquoted id is r
 sin: ~/.config/dm/sin.kdl: line 1: model wants a string, got "vendor/model-id"
 ```
 
-The built-in default is `DefaultModel` in `internal/sin/config.go`, and it is `deepseek/deepseek-v4.1-flash-1017`. For OpenRouter the window and the `/model` picker both read the catalog cache at `$XDG_CACHE_HOME/sin/models.json`, so a missing cache reads as a model with no known window, and `/model` needs a key; the file and `SIN_MODEL` do not. With a custom provider, `/model` reads the local OpenAI-compatible catalog at `<provider-base>/models` and caches it in its own file keyed by the provider URL, so the OpenRouter `models.json` is never touched. A keyless custom session may open `/model`, and the catalog request sends `Authorization: Bearer <provider-key>` only when a provider key is set, never the OpenRouter key. A llama-server row takes its window from `context_length`, else `meta.n_ctx`, and its name falls back to the id.
+The built-in default is `DefaultModel` in `internal/sin/config.go`, and it is `deepseek/deepseek-v4.1-flash-1017`. For OpenRouter the window and the `/model` picker both read the catalog cache at `$XDG_CACHE_HOME/sin/models.json`, so a missing cache reads as a model with no known window, and `/model` needs a key; the file and `SIN_MODEL` do not. With a custom provider, `/model` reads the local OpenAI-compatible catalog at `<provider-base>/models` and caches it in its own file keyed by the provider URL, so the OpenRouter `models.json` is never touched. A keyless custom session may open `/model`, and the catalog request sends `Authorization: Bearer <provider-key>` only when a provider key is set, never the OpenRouter key. A llama-server row takes its window from `context_length`, else `meta.n_ctx`, and its name falls back to the id. In router mode llama-server reports `context_length` as the trained window and `meta.n_ctx` as the served slot, so the top-level value wins and the window can read larger than the slot.
 
 ## The settings file
 
@@ -240,7 +240,7 @@ The notes column owns the keys while it is open. `alt+n` or `/notes` opens it fr
 | `/timeline` | show the session's timetable |
 | `/keybindings` | show the keys the frame answers |
 | `/fold` | fold the conversation into a summary |
-| `/reload` | reload skills and clear the model catalog cache: the next `/model` fetches it again |
+| `/reload` | reload skills and clear the model catalog cache; a custom provider refetches its catalog now, OpenRouter fetches on the next `/model` |
 | `/model` | switch the session's model; with a custom provider it reads the local `/v1/models` catalog |
 | `/route` | show the hosts this model could route to |
 | `/reroute` | read the host list again and pin what it ranks |
