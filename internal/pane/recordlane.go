@@ -107,7 +107,7 @@ func (p *paneProc) pushExitRecordLocked() {
 }
 
 // scheduleRecsLocked arms the coalesced record heartbeat: the cursor, and the
-// alternate screen's picture, cost at most one record each per window. The
+// alternate screen's picture, cost at most one record each per recWindow. The
 // caller holds p.mu.
 func (p *paneProc) scheduleRecsLocked() {
 	if p.recTimer != nil || p.rec == nil {
@@ -116,7 +116,7 @@ func (p *paneProc) scheduleRecsLocked() {
 	if len(p.recordSubsLocked()) == 0 {
 		return
 	}
-	p.recTimer = time.AfterFunc(picWindow, p.flushRecords)
+	p.recTimer = time.AfterFunc(recWindow, p.flushRecords)
 }
 
 // flushRecords is the record heartbeat. It settles what the window coalesced and

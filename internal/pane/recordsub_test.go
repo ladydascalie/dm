@@ -715,3 +715,43 @@ func TestRecordSubIsLiveOnTheFirstSubscriber(t *testing.T) {
 		}
 	}
 }
+
+// TestRecordHeartbeatRunsAtRecWindow proves the record lane's coalesced
+// heartbeat runs on recWindow, not on the picture lane's picWindow. An echo on
+// the alternate screen reaches a record subscriber in one recWindow; at the
+// old shared window it took a tenth of a second, which a person typing feels.
+func TestRecordHeartbeatRunsAtRecWindow(t *testing.T) {
+	t.Parallel()
+	if recWindow >= picWindow {
+		t.Fatalf("recWindow %v is not shorter than picWindow %v", recWindow, picWindow)
+	}
+	p := recordPane(t, 20, 5)
+	msgs, _ := dialRecords(t, p)
+	// Enter the alternate screen, where the picture path is active and Sync
+	// sends no rows: the heartbeat is the only way the grid reaches a client.
+	p.mu.Lock()
+	p.publishLocked([]byte("\x1b[?1049h\x1b[H"))
+	p.mu.Unlock()
+	// Let the subscription's own records settle.
+	drainFrames(t, msgs, 3*recWindow)
+
+	start := time.Now()
+	p.mu.Lock()
+	p.publishLocked([]byte("\x1b[2;3H"))
+	p.mu.Unlock()
+	nextRecords(t, msgs, "the coalesced heartbeat's cursor record", func(got []wire.Msg) bool {
+		for _, m := range got {
+			if recordTypeOf(t, m) == RecCursor {
+				return true
+			}
+		}
+		return false
+	})
+	elapsed := time.Since(start)
+	// The bound is recWindow with slack, well inside picWindow: a heartbeat
+	// still on picWindow takes the full 100 ms for the same record and fails
+	// here.
+	if elapsed >= picWindow/2 {
+		t.Fatalf("the cursor record took %v, want about recWindow %v, well under half of picWindow %v", elapsed, recWindow, picWindow)
+	}
+}

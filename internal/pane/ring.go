@@ -25,6 +25,15 @@ const flushIdle = 16 * time.Millisecond
 // and never meets a backlog.
 const picWindow = 100 * time.Millisecond
 
+// recWindow bounds how often the record lane's coalesced heartbeat runs: the
+// pending cursor, and the alternate screen's picture when it changed. It is
+// shorter than picWindow because a record subscriber is a renderer drawing
+// live keystrokes, not a thumbnail: at picWindow's ten frames a second an echo
+// took a tenth of a second to reach the screen. A burst still coalesces to one
+// record of each per window, so the cost stays bounded at one record per 16 ms
+// rather than one per write chunk.
+const recWindow = 16 * time.Millisecond
+
 // scrollRing is the pane's history: a circular buffer over a fixed budget.
 // Writing wraps in place, so a burst never grows the daemon's heap and no trim
 // leaves a larger backing array behind. A resize copies the newest bytes into a
