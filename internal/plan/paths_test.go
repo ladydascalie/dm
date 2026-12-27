@@ -315,7 +315,7 @@ func TestCommittedWorkOutsideThePathsBlocks(t *testing.T) {
 	m := Minion{ID: "w1", Role: RoleWorker}
 
 	guarded, _ := LoadState(filepath.Join(enc, ".dungeon", "state.json"))
-	guarded.RecordLaneHead("A", head)
+	guarded.RecordLaneHead("A", head, true)
 	blocked, _ := BlockedByWorktree(planPath, p, &guarded, u, m)
 	if !blocked {
 		t.Fatal("a commit outside the paths must block")
@@ -367,7 +367,7 @@ func TestCommittedThenModifiedFileIsNamedOnce(t *testing.T) {
 	}
 
 	st, _ := LoadState(filepath.Join(enc, ".dungeon", "state.json"))
-	st.RecordLaneHead("A", head)
+	st.RecordLaneHead("A", head, true)
 	u := Unit{ID: "A", Paths: []string{"src/**"}}
 	if blocked, _ := BlockedByWorktree(planPath, p, &st, u, Minion{ID: "w1", Role: RoleWorker}); !blocked {
 		t.Fatal("want the outside change to block")
@@ -419,7 +419,7 @@ func TestReviewerCommitIsCaught(t *testing.T) {
 	}
 
 	st, _ := LoadState(filepath.Join(enc, ".dungeon", "state.json"))
-	st.RecordLaneHead(u.ID, GuardHead(p, reviewer))
+	st.RecordLaneHead(u.ID, GuardHead(p, reviewer), Writes(reviewer.Role))
 	if got := st.Units[u.ID].LaneHead; got != head {
 		t.Fatalf("recorded head %q, want the fixer's head %q", got, head)
 	}
@@ -470,6 +470,98 @@ func TestReviewerCommitIsCaught(t *testing.T) {
 		if got := GuardHead(p, m); got != "" {
 			t.Fatalf("%s reads no worktree, so it records no head, got %q", m.ID, got)
 		}
+	}
+}
+
+// A reviewer owns no lane: it reads the fixer's tree. When the fixer commits
+// and the review unit is dispatched again, the head recorded for the review is
+// the latest one, so the fixer's work is not counted as the reviewer's. Pinned
+// to the first head, a re-dispatched review blocked on files it never wrote and
+// stayed blocked for as long as the fix stayed in the tree.
+func TestRedispatchOfAReviewerCountsFromTheLatestHead(t *testing.T) {
+	repo := gitRepo(t)
+	enc := t.TempDir()
+	planPath := filepath.Join(enc, ".dungeon", "plan.yaml")
+	if err := os.MkdirAll(filepath.Dir(planPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(planPath, []byte("encounter: enc\nminions: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := Plan{Encounter: "enc", Repo: repo}
+	wt := WorktreePath(repo, p.Encounter, "w1")
+	if err := EnsureIntegrationWorktree(repo, "main", wt, "enc/w1"); err != nil {
+		t.Fatal(err)
+	}
+	reviewer := Minion{ID: "r1", Role: RoleReviewer, Of: "w1"}
+	u := Unit{ID: "review"}
+	st, _ := LoadState(filepath.Join(enc, ".dungeon", "state.json"))
+
+	// First dispatch of the review, before the fixer has written anything.
+	first := GuardHead(p, reviewer)
+	if first == "" {
+		t.Fatal("the reviewer reads the fixer's tree, so it has a head")
+	}
+	st.RecordLaneHead(u.ID, first, Writes(reviewer.Role))
+	if got := st.Units[u.ID].LaneHead; got != first {
+		t.Fatalf("recorded head %q, want %q", got, first)
+	}
+
+	// The fixer lands its fix in its own paths. The guard must not call it the
+	// reviewer's work.
+	if err := os.MkdirAll(filepath.Join(wt, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "src", "fix.go"), []byte("package src\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, wt, "fixer commits")
+
+	// The review is dispatched again against the fixer's new head.
+	second := GuardHead(p, reviewer)
+	if second == first {
+		t.Fatalf("the fixer committed, so the head must have moved from %q", first)
+	}
+	st.RecordLaneHead(u.ID, second, Writes(reviewer.Role))
+	if got := st.Units[u.ID].LaneHead; got != second {
+		t.Fatalf("a reviewer records the latest head: got %q, want %q", got, second)
+	}
+	if blocked, note := BlockedByWorktree(planPath, p, &st, u, reviewer); blocked {
+		t.Fatalf("the fixer's own commit blocked the review: %q", note)
+	}
+
+	// A commit the reviewer makes after this dispatch is still outside the
+	// review's paths: the review owns nothing.
+	if err := os.WriteFile(filepath.Join(wt, "sneak.go"), []byte("package x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, wt, "reviewer commits")
+	blocked, _ := BlockedByWorktree(planPath, p, &st, u, reviewer)
+	if !blocked {
+		t.Fatal("a commit made during the review must still block")
+	}
+	if note := st.Units[u.ID].Note; !strings.Contains(note, "sneak.go") ||
+		strings.Contains(note, "src/fix.go") {
+		t.Fatalf("note %q must name the reviewer's commit and not the fixer's", note)
+	}
+}
+
+// A writer's first head is kept: a lane re-dispatched after committing its own
+// work still counts from where it started, so the commit it made between the
+// two dispatches is still the unit's and cannot be laundered by a re-dispatch.
+func TestRedispatchOfAWriterKeepsTheFirstHead(t *testing.T) {
+	st, _ := LoadState(filepath.Join(t.TempDir(), "state.json"))
+	st.RecordLaneHead("A", "aaa", true)
+	st.RecordLaneHead("A", "bbb", true)
+	if got := st.Units["A"].LaneHead; got != "aaa" {
+		t.Fatalf("writer head %q, want the first head aaa", got)
+	}
+	// A reader keeps nothing: each dispatch records where the tree stands now.
+	st.RecordLaneHead("R", "aaa", false)
+	st.RecordLaneHead("R", "bbb", false)
+	if got := st.Units["R"].LaneHead; got != "bbb" {
+		t.Fatalf("reader head %q, want the latest head bbb", got)
 	}
 }
 

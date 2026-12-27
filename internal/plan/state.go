@@ -266,15 +266,21 @@ func (s *State) SetPromptPending(id string, pending bool) {
 	s.Units[id] = u
 }
 
-// RecordLaneHead records where the lane stood when the unit was dispatched. It
-// keeps the first head: a re-dispatch of the same unit counts from the earliest
-// one, so work the lane did between the two dispatches is still the unit's.
-func (s *State) RecordLaneHead(id, head string) {
+// RecordLaneHead records where the unit's worktree stood when the unit was
+// dispatched, for the paths guard to count the unit's changes from.
+//
+// ownLane says the unit writes, so the tree is its own lane. A writer keeps the
+// first head: work its lane committed between two dispatches is still the
+// unit's, and re-dispatching must not wipe that evidence. A reader owns no lane
+// and reads another minion's tree, so it records the latest head: commits the
+// fixer made between two dispatches are the fixer's work, and pinning a review
+// to the first head blocks it for files it never wrote.
+func (s *State) RecordLaneHead(id, head string, ownLane bool) {
 	if head == "" {
 		return
 	}
 	u := s.Units[id]
-	if u.LaneHead != "" {
+	if ownLane && u.LaneHead != "" {
 		return
 	}
 	u.LaneHead = head

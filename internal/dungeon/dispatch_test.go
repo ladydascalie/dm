@@ -1674,7 +1674,7 @@ func TestAGitErrorBlocksAndNamesIt(t *testing.T) {
 	if err := st.SetUnit("A", "working", "brief "+dispatch.BriefPath(planPath, "A")); err != nil {
 		t.Fatal(err)
 	}
-	st.RecordLaneHead("A", unreadable)
+	st.RecordLaneHead("A", unreadable, true)
 	if err := plan.SaveState(statePath, st); err != nil {
 		t.Fatal(err)
 	}
