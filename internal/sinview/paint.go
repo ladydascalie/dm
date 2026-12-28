@@ -894,6 +894,17 @@ func sweepLine(r sin.Record) string {
 	return "⤷ sweep: " + r.Note
 }
 
+// hookLine renders one lifecycle hook record as the transcript's dim line: the
+// hook command the loop ran, named so a replay says what checked the turn. A
+// hook that failed says so in its own output, so the row carries no error mark
+// and takes the quiet ink whether it passed or not.
+func hookLine(r sin.Record) string {
+	if r.Note == "" {
+		return "⚙ turn.complete"
+	}
+	return "⚙ turn.complete " + r.Note
+}
+
 // abortLine renders one aborted turn: the operator's own stop, in the quiet ink
 // so it never reads as a failure. The record's body is the message the model
 // reads, which is the conversation's business and not the row's.
@@ -1081,6 +1092,17 @@ func (m *model) buildRows(width int, recs []sin.Record) ([][]segment.Seg, []answ
 			// A routing decision is one dim line, written when the pick changes
 			// and not once a turn: the header stays identity only.
 			line(routeLine(r), th.Palette.RailDim)
+		case "hook":
+			// A lifecycle hook command is a check running, not a failure: the
+			// row names the command in the quiet ink, and the clipped output
+			// hangs under it in the same ink a shell command's output takes. A
+			// hook that fails says so in its own text, so no error mark.
+			line(hookLine(r), th.Palette.RailDim)
+			if body := strings.TrimRight(r.Body, "\n"); strings.TrimSpace(body) != "" {
+				for _, out := range strings.Split(body, "\n") {
+					line("  "+out, th.Palette.RailDim)
+				}
+			}
 		case "think":
 			if !m.showThink {
 				continue
