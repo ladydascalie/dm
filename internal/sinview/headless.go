@@ -264,9 +264,18 @@ func openOneShot(cfg sin.Config, log *sin.Session, o Options, runner sin.Runner)
 }
 
 // stepPrinter draws tool traffic on stderr, so a pipe's stdout holds the answer
-// alone.
+// alone. A lifecycle hook's result takes the same door: one clipped line
+// carrying the loop's own words, which already name the command and the exit
+// code, so a hook that failed reaches a script's stderr.
 func stepPrinter(w io.Writer) func(sin.Turn) {
 	return func(s sin.Turn) {
+		// A hook result goes out under its own mark so a script reading stderr
+		// can tell a lifecycle check from a tool result. The text already names
+		// the command and the exit code, so one clipped line carries it all.
+		if s.Kind == "result" && s.Name == "hook" {
+			fmt.Fprintf(w, "⚙ %s\n", clipLine(s.Text, 160))
+			return
+		}
 		switch s.Kind {
 		case "tool":
 			fmt.Fprintf(w, "▸ %s %s\n", s.Name, clipLine(s.Text, 160))
