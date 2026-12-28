@@ -480,6 +480,7 @@ func TestFilesConfigKDL(t *testing.T) {
 		"$XDG_CONFIG_HOME/dm/sin-mcp.json",
 		"$XDG_CONFIG_HOME/dm/sin-tools/",
 		"$XDG_CONFIG_HOME/dm/sin-allow/<name>.jsonl",
+		"<workspace>/.sin-hooks.kdl",
 		"$XDG_STATE_HOME/sin/tools/",
 		"$XDG_STATE_HOME/sin/sessions/<workspace>/<session>.jsonl",
 		"$XDG_STATE_HOME/sin/scratch/<workspace>/<session>/",
