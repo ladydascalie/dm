@@ -730,6 +730,10 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 	allowance := a.rounds
 	limit := a.limit
 	round := 0
+	// hookFedBack is the turn's one feedback round. A failing turn.complete
+	// hook buys exactly one more model call, so the loop cannot be held open
+	// by a hook that fails every time it runs.
+	hookFedBack := false
 
 	// A steer typed while the lane sat idle has no batch to land after, so it
 	// lands here, before the first model call. pi drains steering once at the
@@ -832,6 +836,24 @@ func (a *Agent) TurnTyped(ctx context.Context, input, typed string, images []str
 				return a.fail("turn", err)
 			}
 			if followed > 0 {
+				continue
+			}
+			// The turn has nothing left to say, so this is the event the
+			// repository's turn.complete hooks are for. They run after the
+			// operator's queued lines, so a line they typed is still delivered
+			// first, exactly as it was before there were hooks.
+			more, err := a.runHooks(ctx, !hookFedBack)
+			if err != nil {
+				// An esc while a hook ran is the operator's stop, not a failure,
+				// and it takes the abort path the rest of the turn takes.
+				if operatorAborted(ctx, err) {
+					return a.abortTurn()
+				}
+				a.reportHeld()
+				return a.fail("hook", err)
+			}
+			if more {
+				hookFedBack = true
 				continue
 			}
 			// A line the key path added after those drains is still waiting. It
