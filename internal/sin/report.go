@@ -69,6 +69,10 @@ func ReportConfig(w io.Writer, cfg Config) {
 		fmt.Fprintf(w, "%-8s %s\n", "provider key from", cfg.ProviderKeyFrom)
 	}
 	presence(w, "agents", filepath.Join(homeDir(), ".agents", "AGENTS.md"))
+	// The repository's own lifecycle hooks, named after the workspace the turn
+	// stands in, because the hooks belong to that repository and not the
+	// session.
+	presence(w, "hooks", hookPath(cfg.Workspace))
 	// Two tool homes, named apart: the operator's own directory, which sin
 	// only ever reads, and the shipped set dm materializes into state. The
 	// shipped row stays absent until a registry build installs the kit.
