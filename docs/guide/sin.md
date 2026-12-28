@@ -278,6 +278,51 @@ The queue paints above the line, so you see what the turn has not read yet. A sl
 
 An abort is not a failure. The turn writes one `abort` record instead of a `fail` record, and the message it carries joins the conversation, so the model reads that a person at the keyboard stopped the turn. Without that line a turn cut off mid-batch reads to the model as the environment taking its work away, and it tries to explain a crash that never happened. A cancel nobody chose, such as the screen closing or a dead host, still fails the turn and writes a `fail` record, and the model reads no abort line for it.
 
+## Lifecycle hooks
+
+A repository keeps its own commands for sin to run at a fixed event, in `<workspace>/.sin-hooks.kdl`. The file sits in the repository, so the hooks belong to that repository and not to the session. sin reads it again at every turn, so an edit lands on the next turn without a restart. A repository with no hook file runs as it did before there were hooks.
+
+The file takes one node per event, and each event holds a block of `run` lines. One `run` carries one command string, and several run one at a time in file order:
+
+```kdl
+turn.complete {
+  run "mise run lint"
+}
+```
+
+`turn.complete` is the one event sin knows. It fires when the model asks for no tools and nothing is queued, after the steer and the follow-up drains have taken what you typed. A hook that exits 0 only reports: sin writes one record, paints one line and the turn ends. A hook that exits non-zero puts its output in front of the model as one more user line and buys one more call, so the model sees what its work failed on.
+
+```
+The repository hook turn.complete failed: "mise run lint" exited with code 1.
+Fix the failure, then finish the turn.
+
+output:
+<the command's output, or (no output)>
+```
+
+The feedback round happens at most once in a turn. A hook that fails again after it writes its record and its line and the turn ends there, so a hook that fails every time cannot hold a turn open. A failing hook also stops the list for that pass: the feedback names one command, and the pass after the fix starts again from the top.
+
+One command is bounded at two minutes. A hook that outlives that bound fails as the hook's failure and not the turn's: the record ends with `error: hook timed out after 2m0s`, and the turn takes the feedback round the same way it takes a non-zero exit. `esc` while a hook runs is your stop and not a failure, so the turn writes its `abort` record and no `fail` record.
+
+One command puts at most 4000 bytes into the record and the feedback. A longer output is cut with `... N bytes clipped ...` counted inside the cap, keeping the head and the tail, so neither the log nor the model reads a clipped output as a whole one.
+
+A broken file is refused at its line and fails the turn rather than the session, so the file is the thing to go and fix:
+
+| mistake | the line sin prints |
+| --- | --- |
+| an unknown event | `unknown hook "tool.before": this sin knows turn.complete` |
+| the event set twice | `turn.complete is set twice` |
+| `run` with no value, a bare number, an empty string or two values | `run wants one non-empty command string` |
+| an event with no block | `turn.complete wants a block of run commands` |
+| a child of the block that is not `run` | `turn.complete takes run, got "exec"` |
+| a token where sin wanted a hook name | `expected a hook name, got "x"` |
+| a token where the block wanted `run` | `expected run, got "x"` |
+| an unclosed block | `turn.complete block is not closed` |
+
+Each sentence carries the file and the line first, the way a refused `sin.kdl` does: `<workspace>/.sin-hooks.kdl: line 1: unknown hook "tool.before": this sin knows turn.complete`.
+
+The frame paints the hook as one dim line naming the command, `⚙ turn.complete mise run lint`, and hangs the command's output under it indented two spaces. A hook that failed takes the same quiet ink and adds no error mark, because its own output says what it did. While a hook runs the pane's state reads `hook: <the command>`. A piped run prints one stderr line in place of the frame row, `⚙ ` then the step text clipped to 160 characters: `⚙ turn.complete: mise run lint` when it passed, `⚙ turn.complete failed (exit 1): mise run lint` when it did not. `dm sin --config` prints a `hooks` row naming the file and whether it exists, present or absent.
+
 ## Headless reports
 
 Each switch answers one report and exits. None of them calls the model. Only `--routes` and `-p` need an OpenRouter key. `--routes` refuses for a custom provider; `-p` runs keyless when the custom provider has no provider key.
@@ -382,6 +427,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm` when `XDG_C
 | `sin-key` | the OpenRouter key, or a `!command` that prints it |
 | `sin-tools/` | your own `sin-tool-*` wrappers; sin reads this and never writes it |
 | `sin-allow/<name>.jsonl` | one repository's tool gate: the toggle, then one line per allowed call, named by the sha256 head of the normalized origin upstream |
+| `<workspace>/.sin-hooks.kdl` | one repository's lifecycle hooks: one node per event, with a block of `run` commands |
 | `<state>/tools` | the wrappers dm ships, written by a registry build |
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and the timeline page beside it |
 | `<state>/notes/<workspace>/` | one `.md` file per note the notes column lists, kept outside the pruner's walk |
@@ -390,7 +436,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm` when `XDG_C
 | `<cache>/sin/models.json` | the OpenRouter model catalog, which the model picker reads |
 | `<cache>/sin/models-<hash>.json` | a custom provider's catalog, keyed by the provider URL |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`. A run that took its key from the `keys` block adds a `key from` row reading `<config>/sin.kdl (keys:work)`. That row already answered for `sin-key` and for pi's store, so no row changed; only this value can. A custom-provider run adds a `provider <url>` row, a `route` row reading `unavailable with a custom provider`, a `window` row read from the custom catalog (or `unknown: the catalog names no size` before it is fetched), a `catalog` row naming that custom catalog file, and a `provider key from` row when a provider key is resolved. It does not print the key. Custom-provider errors read `custom provider <status>: ...` or `custom provider: ...`. The `gate` row names the tool gate: `gate off`, `gate on <repo>, <n> allowed`, or `gate refused: <why>`. It is not one of the six, because it reports a state and not whether a path exists.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints six of these rows and whether each exists: `sin.kdl`, `sin-system.md`, `sin-key`, `sin-tools/`, `<state>/tools` and the catalog. It adds the agents file, the hooks file of the workspace, the state directory, the scratch root, the directory, the embedded prompt and the fold prompt. It does not print `sin-mcp.json`, the themes, the sessions tree or `mcp.log`. A run that took its key from the `keys` block adds a `key from` row reading `<config>/sin.kdl (keys:work)`. That row already answered for `sin-key` and for pi's store, so no row changed; only this value can. A custom-provider run adds a `provider <url>` row, a `route` row reading `unavailable with a custom provider`, a `window` row read from the custom catalog (or `unknown: the catalog names no size` before it is fetched), a `catalog` row naming that custom catalog file, and a `provider key from` row when a provider key is resolved. It does not print the key. Custom-provider errors read `custom provider <status>: ...` or `custom provider: ...`. The `gate` row names the tool gate: `gate off`, `gate on <repo>, <n> allowed`, or `gate refused: <why>`. It is not one of the six, because it reports a state and not whether a path exists.
 
 A scratch directory written under the old flat name, `<state>/scratch/<session>/`, is orphaned: the pruner walks the workspace-keyed shape and never sees it. Delete `<state>/scratch/*` by hand once.
 

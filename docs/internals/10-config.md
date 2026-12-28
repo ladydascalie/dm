@@ -193,6 +193,12 @@ settings that outlive a session whichever harness reads them:
 node per line, the same KDL `internal/kdl` reads. sin's prompt override and its
 settings are separate files because a prompt is prose and the settings are names.
 
+The one sin file outside the config root is `<workspace>/.sin-hooks.kdl`, the
+repository's own lifecycle hooks. It sits in the workspace because it belongs
+to the repository, not the session, and sin re-reads it every turn through the
+same scanner. `dm sin --config` prints it as the `hooks` row. [The sin
+guide](../guide/sin.md) owns the shape, the event and the refusals.
+
 The nodes are `model`, `turn-limit`, `rounds`, `route-context`, `runtime`,
 `mcp-config`, `skills-hide`, `keys` and `default-key`
 (`internal/sin/config.go#parseSettings`). A node sin does not know is refused at

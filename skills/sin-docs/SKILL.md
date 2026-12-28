@@ -96,6 +96,24 @@ The frame re-reads `rounds` and `SIN_ROUNDS` at the start of each turn, so a rai
 
 `state-days-kept` is the one setting that deletes anything. A prune runs in the background at every sin start, at most once a day, and it removes by modification time alone: a session log nobody opened inside the window goes whole, because opening a log touches it, so the window counts from the last time a run opened it, the timeline page beside it goes with it, the workspace directory goes once it holds no log and everything left inside it is older than the window, so a page younger than the window holds its directory, and a timeline page with no log beside it goes on its own age, and a scratch directory old enough goes with everything under it. The log this run opened is never touched, and neither is its scratch directory or, on `--resume`, any log in the workspace the picker is offering. A symlink is never followed, never written through and never removed, and the target it names is never touched; a directory holding one is left alone. The touch is at open and not a heartbeat: a pane left idle longer than the window after it opened still ages out. There is no trash. Zero is refused at its line, and so is a window past 36500 days. sin keeps state for at least one day, and a window that wide would wrap the arithmetic and delete everything.
 
+## The repository's hooks
+
+A repository keeps its own commands for sin to run at a fixed event, in `<workspace>/.sin-hooks.kdl`, in the repository and not in the config directory. sin re-reads it every turn, so an edit lands on the next turn, and an absent file is no hooks and no error.
+
+The one event sin knows is `turn.complete`: the model asked for no tools and nothing is queued. One node per event holds a block of `run` lines, each with one command string, and several run one at a time in file order:
+
+```
+turn.complete {
+  run "mise run lint"
+}
+```
+
+A hook that exits 0 only reports: one `hook` record in the log, one `⚙ turn.complete <cmd>` dim line in the transcript with the command's output indented two spaces under it, and the turn ends. A non-zero exit feeds the output back to the model as one user line, `The repository hook turn.complete failed: "<cmd>" exited with code N.`, and buys exactly one more model call. A hook that fails again after that feedback writes its record and the turn ends there. A failing hook also stops the remaining commands for that pass, so the feedback names one command.
+
+One command is bounded at two minutes and its output is clipped to 4000 bytes, with `... N bytes clipped ...` counted inside the cap. `esc` while a hook runs aborts the turn and writes no `fail` record. A broken file fails the turn and never the session, naming the file and the line: `unknown hook "x": this sin knows turn.complete`, `turn.complete is set twice`, `run wants one non-empty command string`, `turn.complete wants a block of run commands`, `turn.complete takes run, got "exec"`, `turn.complete block is not closed`.
+
+While a hook runs the state row reads `hook: <cmd>`. A piped run prints one stderr line, the `⚙` mark and then the step text clipped to 160 characters, so a script tells a hook from a tool result. `dm sin --config` prints a `hooks` row naming the file, present or absent.
+
 ## The environment doors
 
 The environment wins over the file, for one run.
@@ -156,6 +174,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm`. The state 
 | `<config>/sin-key` | the OpenRouter key, or a `!command` that prints it | no, you do |
 | `<config>/sin-tools/` | your own `sin-tool-*` wrappers | no, it only reads |
 | `<config>/sin-allow/<name>.jsonl` | one repository's tool gate: a toggle record, then one record per allowed call | yes, when you allow a call forever or run `/gate on` |
+| `<workspace>/.sin-hooks.kdl` | one repository's lifecycle hooks, in the repository and not the config directory: one event node, with a block of `run` commands | no, you do |
 | `<config>/themes/` | dm's themes, beside `config.kdl` | no |
 | `<state>/tools/` | the `sin-tool-*` wrappers dm ships | yes, on a registry build |
 | `<state>/sessions/<workspace>/` | one `.jsonl` log per session, and its `*.timeline.html` page | yes |

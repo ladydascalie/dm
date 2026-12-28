@@ -302,6 +302,11 @@ var Files = []File{
 		Write: true,
 	},
 	{
+		Path:  "<workspace>/.sin-hooks.kdl",
+		Desc:  "One repository's lifecycle hooks: one event node, turn.complete, with a block of run commands sin runs at the end of a turn. sin reads it every turn and never writes it.",
+		Write: false,
+	},
+	{
 		Path:  "$XDG_STATE_HOME/sin/tools/",
 		Desc:  "The sin-tool-* wrappers sin ships, materialized on first use.",
 		Write: true,
