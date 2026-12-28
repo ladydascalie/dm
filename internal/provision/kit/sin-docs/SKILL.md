@@ -114,6 +114,8 @@ One command is bounded at two minutes and its output is clipped to 4000 bytes, w
 
 While a hook runs the state row reads `hook: <cmd>`. A piped run prints one stderr line, the `⚙` mark and then the step text clipped to 160 characters, so a script tells a hook from a tool result. `dm sin --config` prints a `hooks` row naming the file, present or absent.
 
+A hook command does not pass through the tool gate. The gate covers tool calls, and a hook goes straight to the runner, so the command runs with your uid, with no question asked and no `kind=gate` mark. The file is in the working tree, so a cloned repository can carry one: read `.sin-hooks.kdl` before you run sin in a repository you do not trust.
+
 ## The environment doors
 
 The environment wins over the file, for one run.
@@ -185,7 +187,7 @@ The config directory is `$XDG_CONFIG_HOME/dm`, or `$HOME/.config/dm`. The state 
 | `<cache>/sin/models.json` | the OpenRouter model catalog the picker and the window read | yes |
 | `<cache>/sin/models-<hash>.json` | a custom provider's model catalog, keyed by the provider URL | yes |
 
-A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints the config, prompt, catalog, key, agents, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`. A custom-provider run adds `provider <url>`, `route    unavailable with a custom provider`, a `window` row read from the custom catalog (or `unknown: the catalog names no size` before it is fetched), a `catalog` row naming that custom catalog file, and `provider key from` when a provider key is resolved. It never prints the key. Custom errors identify the custom provider by name; OpenRouter errors keep `openrouter`.
+A workspace directory under the sessions tree writes the workspace path with its separators as dashes: `/home/b/dm` becomes `--home-b-dm--`. The scratch tree spells a workspace the same way and for the same reason: two checkouts that open a session in the same second mint the same id, so the workspace key is what keeps their probe files apart. `dm sin --config` prints the model, route, window, turn, rounds, runtime, gate and dir rows, then the config, prompt, embedded, fold, catalog, key, agents, hooks, tools, shipped, state and scratch paths, each marked present or absent. It does not print `sin-mcp.json`, `themes`, `sessions` or `mcp.log`. A custom-provider run adds `provider <url>`, `route    unavailable with a custom provider`, a `window` row read from the custom catalog (or `unknown: the catalog names no size` before it is fetched), a `catalog` row naming that custom catalog file, and `provider key from` when a provider key is resolved. It never prints the key. Custom errors identify the custom provider by name; OpenRouter errors keep `openrouter`.
 
 A scratch directory written under the old flat name, `<state>/scratch/<session>/`, is orphaned: the pruner walks the workspace-keyed shape and never sees it. Delete `<state>/scratch/*` by hand once.
 

@@ -131,7 +131,7 @@ With a custom provider, `/route`, `/reroute`, `/route-floor` and `/key` each ref
 
 The tool gate asks before every tool call. A call runs without a question only once the operator has allowed that exact call forever. The gate is off by default and turned on per repository, so an ordinary code repository keeps its silence.
 
-It sits on `callTool`, the one path every door shares, so the model's own call, a script's `tools.<name>` and an MCP tool all pass it, and no tool is exempt.
+It sits on `callTool`, the one path every door shares, so the model's own call, a script's `tools.<name>` and an MCP tool all pass it, and no tool is exempt. It covers tool calls and nothing else: a repository's lifecycle hook runs as a command and not as a tool call, so the gate never sees it. The Lifecycle hooks section below says what that means.
 
 `/gate` reports the gate for this repository and `/gate on` or `/gate off` writes the toggle. A turn in flight refuses the command, the way it refuses `/model` and `/key`, because the write touches the file the session hashed. A third word is refused: `gate wants on or off, got "bogus"`. While the gate is on, the header carries one more field after the model, `gate 2` for two allowed calls, and the field is whole or absent: a narrow pane drops it before the name. The notice reads `gate off`, or `gate on, github.com/b/dm, 3 allowed` for a repository with three allowed calls. The gate is on only for a repository, so the notice names one whenever it reports on. A toggle the store refused is one error notice, `gate: <the reason>`.
 
@@ -281,6 +281,8 @@ An abort is not a failure. The turn writes one `abort` record instead of a `fail
 ## Lifecycle hooks
 
 A repository keeps its own commands for sin to run at a fixed event, in `<workspace>/.sin-hooks.kdl`. The file sits in the repository, so the hooks belong to that repository and not to the session. sin reads it again at every turn, so an edit lands on the next turn without a restart. A repository with no hook file runs as it did before there were hooks.
+
+A hook command does not pass through the tool gate. The gate sits on the tool call, and a hook is not a tool call: the command runs as you, with no question asked, no allowlist entry and no `kind=gate` mark on the pane. The file lives in the working tree, so a repository you cloned can carry one, and it is read with no confirmation the first time you run sin there. Read `.sin-hooks.kdl` before you run sin in a repository you do not trust. The gate still covers every tool call, which is what the word "tool" means throughout this page.
 
 The file takes one node per event, and each event holds a block of `run` lines. One `run` carries one command string, and several run one at a time in file order:
 
