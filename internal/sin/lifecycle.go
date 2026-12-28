@@ -32,8 +32,10 @@ const hookTurnComplete = "turn.complete"
 var hookEvents = []string{hookTurnComplete}
 
 // hookTimeout bounds one hook command. A turn can wait two minutes for a lint
-// the operator asked for; it does not wait forever on a command that hung.
-const hookTimeout = 120 * time.Second
+// the operator asked for; it does not wait forever on a command that hung. It
+// is a var so a test can shorten the bound it proves without sleeping two
+// minutes, the way codeTimeout is.
+var hookTimeout = 120 * time.Second
 
 // hookOutputCap is what one hook may put in the log and in the feedback.
 const hookOutputCap = 4000
@@ -115,13 +117,27 @@ func parseHooks(src string) ([]lifecycleHook, error) {
 		if i+1 >= len(toks) || toks[i+1].Kind != kdl.LBrace {
 			return nil, refusal(t.Line, "%s wants a block of run commands", t.Value)
 		}
-		next, err := parseRuns(&hooks, toks, i+2, t.Line, t.Value)
+		runs := &hookRuns{event: t.Value, openLine: t.Line, toks: toks, i: i + 2}
+		next, err := parseRuns(runs)
 		if err != nil {
 			return nil, err
 		}
+		hooks = append(hooks, runs.hooks...)
 		i = next
 	}
 	return hooks, nil
+}
+
+// hookRuns is the parse state of one hook block: the event it belongs to, the
+// line the block opened on, the token stream, where the cursor sits, and the
+// commands read so far. A struct because the five travel together and a five
+// argument call is what AGENTS.md asks to group.
+type hookRuns struct {
+	event    string
+	openLine int
+	toks     []kdl.Token
+	i        int
+	hooks    []lifecycleHook
 }
 
 // parseRuns reads the children of one hook block: each child is a run node with
@@ -129,7 +145,9 @@ func parseHooks(src string) ([]lifecycleHook, error) {
 // block opened on, which is where an unclosed block is named: the end of the
 // file is no place to send an operator. The return value is the index of the
 // token after the closing brace.
-func parseRuns(hooks *[]lifecycleHook, toks []kdl.Token, i, openLine int, event string) (int, error) {
+func parseRuns(state *hookRuns) (int, error) {
+	toks, event, openLine := state.toks, state.event, state.openLine
+	i := state.i
 	for i < len(toks) {
 		t := toks[i]
 		if t.Kind == kdl.EOF {
@@ -164,7 +182,7 @@ func parseRuns(hooks *[]lifecycleHook, toks []kdl.Token, i, openLine int, event 
 		if i < len(toks) && !toks[i].Bol && toks[i].Kind != kdl.RBrace && toks[i].Kind != kdl.EOF {
 			return i - 1, refusal(line, "run wants one non-empty command string")
 		}
-		*hooks = append(*hooks, lifecycleHook{Event: event, Command: v.Value})
+		state.hooks = append(state.hooks, lifecycleHook{Event: event, Command: v.Value})
 	}
 	return i, refusal(openLine, "%s block is not closed", event)
 }
@@ -223,16 +241,18 @@ func (a *Agent) runHooks(ctx context.Context, allowFeedback bool) (more bool, er
 		hctx, cancel := context.WithTimeout(ctx, hookTimeout)
 		out, code, herr := a.tools.sh.Exec(hctx, h.Command)
 		// An esc while a hook runs is the operator's stop, not the hook's
-		// failure, so it goes up for the turn to honour. The check reads the
-		// turn's own context, because a runner that killed the child reports a
-		// plain exit code and no error at all.
+		// failure, so it goes up for the turn to honour. The turn's own cause
+		// is what says an operator stopped it, so a hook that timed out on its
+		// own bound is never mistaken for one.
 		if errors.Is(context.Cause(ctx), ErrOperatorAbort) {
 			cancel()
 			return false, context.Cause(ctx)
 		}
 		// A hook that outlived its own timeout is the hook's failure: the turn
-		// is fine and the command is not.
-		if herr == nil && code < 0 && hctx.Err() != nil {
+		// is fine and the command is not. The runner hands back the deadline,
+		// so the message names the bound the operator set rather than a bare
+		// "context deadline exceeded".
+		if errors.Is(herr, context.DeadlineExceeded) && ctx.Err() == nil {
 			herr = fmt.Errorf("hook timed out after %s", hookTimeout)
 		}
 		cancel()
